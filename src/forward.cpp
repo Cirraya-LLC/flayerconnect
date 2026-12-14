@@ -334,10 +334,10 @@ void Forwarder::probe(Time now) {
         links_[i]->maintain(now);
         auto& path = paths_[i];
         const bool was_live = path.live;
-        health_[i].probe(path, now, ping_);
+        const bool sent = transmit(i, Frame{Kind::ping, local_, {}, 0, ping_, {}, {}});
+        health_[i].probe(path, now, ping_, sent);
         if (was_live && !path.live)
             std::cout << "path-down id=" << +path.id << '\n';
-        transmit(i, Frame{Kind::ping, local_, {}, 0, ping_, {}, {}});
     }
 }
 
@@ -351,17 +351,19 @@ void Forwarder::drain_early(Time now) {
     for (const auto& path : paths_)
         if (path.live)
             live |= bit(path.id);
-    std::erase_if(early_, [&](Early& item) {
+    std::vector<Early> pending;
+    pending.swap(early_);
+    for (auto& item : pending) {
         auto& frame = item.frame;
         if (now >= item.deadline || (remote_ && *remote_ != frame.source)) {
             ++rejected_;
-            return true;
+            continue;
         }
         if (!remote_ || !(live & enabled_ & frame.policy.allowed))
-            return false;
-        receive(std::move(frame));
-        return true;
-    });
+            early_.push_back(std::move(item));
+        else
+            receive(std::move(frame));
+    }
 }
 
 bool Forwarder::incoming(std::size_t i, std::span<const Byte> packet) {

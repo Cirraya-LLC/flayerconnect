@@ -9,12 +9,14 @@ bool ReplayWindow::admit(std::uint64_t serial) {
     return fc_admit(&window_, serial) != 0;
 }
 
-void Health::probe(Path& path, Time now, std::uint64_t serial) {
+void Health::probe(Path& path, Time now, std::uint64_t serial, bool sent) {
     auto& slot = pending_[serial % pending_.size()];
     if (slot.serial)
         path.loss += (1.0 - path.loss) * 0.2;
-    slot = {serial, now};
-    // Count unanswered probes, not elapsed idle time between requests.
+    // A TCP link may still be connecting. Only transmitted requests can
+    // contribute to probe loss or receive an authenticated answer.
+    slot = sent ? Outstanding{serial, now} : Outstanding{};
+    // Unusable queues must still age out, even if no new probe could be sent.
     if (path.live && serial > latest_ && serial - latest_ > pending_.size())
         path.live = false;
 }

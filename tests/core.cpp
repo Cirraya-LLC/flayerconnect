@@ -154,6 +154,16 @@ void health() {
     }
     h.probe(path, t + Millis{120000}, 12);
     CHECK(!path.live);
+    Health opening(Millis{100});
+    Path connecting{2, "b", 0};
+    for (unsigned i = 1; i <= 6; ++i)
+        opening.probe(connecting, t + Millis{100 * i}, i, false);
+    CHECK(connecting.loss == 0 && !opening.reply(connecting, t + Millis{601}, 6));
+    opening.probe(connecting, t + Millis{700}, 7);
+    CHECK(opening.reply(connecting, t + Millis{703}, 7));
+    for (unsigned i = 8; i <= 12; ++i)
+        opening.probe(connecting, t + Millis{100 * i}, i, false);
+    CHECK(!connecting.live && connecting.loss == 0);
 }
 
 Config parse(const std::string& content) {

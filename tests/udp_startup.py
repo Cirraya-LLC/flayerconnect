@@ -7,7 +7,7 @@ import sys
 import tempfile
 import time
 
-from integration import LOCAL, Lab, check, expect_quiet
+from integration import LOCAL, Lab, check
 from services import backend
 
 
@@ -69,6 +69,13 @@ path 1 loop {LOCAL}:{right} {LOCAL}:{middle}""",
                         dest = right
                     proxy.sendto(packet, (LOCAL, dest))
 
+            def quiet(block):
+                # Keep forwarding probes while verifying silence. Freezing
+                # this relay twice for 150 ms would create a second outage.
+                end = time.monotonic() + 0.15
+                pump(lambda: time.monotonic() >= end, block)
+                check(not select.select([target], [], [], 0)[0], "unexpected delivery")
+
             pump(lambda: "path-up id=1 " in lab.entry.log.read_text())
             if not initial:
                 for i in range(68):
@@ -77,13 +84,13 @@ path 1 loop {LOCAL}:{right} {LOCAL}:{middle}""",
             else:
                 pump(lambda: captured >= 64)
             check("path-up" not in lab.exit.log.read_text(), "exit was paired too soon")
-            expect_quiet(target)
+            quiet(True)
             if scenario == "expired":
                 end = time.monotonic() + 1.03
                 pump(lambda: time.monotonic() >= end)
             pump(lambda: "path-up id=1 " in lab.exit.log.read_text(), block=False)
             if scenario == "expired":
-                expect_quiet(target)
+                quiet(False)
             else:
                 received = []
                 for _ in range(64):
@@ -93,7 +100,7 @@ path 1 loop {LOCAL}:{right} {LOCAL}:{middle}""",
                     received == [bytes([i]) for i in range(64)],
                     "malformed or reordered first burst",
                 )
-                expect_quiet(target)
+                quiet(False)
             s.send(b"now")
             pump(lambda: bool(select.select([target], [], [], 0)[0]), block=False)
             msg, peer = target.recvfrom(32)
@@ -101,6 +108,10 @@ path 1 loop {LOCAL}:{right} {LOCAL}:{middle}""",
             target.sendto(b"ok", peer)
             pump(lambda: bool(select.select([s], [], [], 0)[0]), block=False)
             check(s.recv(32) == b"ok", "post-handshake echo failed")
+            check(
+                "path-down" not in lab.entry.log.read_text(),
+                "the test relay interrupted the healthy direction",
+            )
             a, b = lab.finish()
             check(
                 a["rejected"] + b["rejected"] == (68 if scenario == "expired" else 4),

@@ -73,7 +73,7 @@ struct Path {
 class Health {
 public:
     explicit Health(Millis interval) : interval_(interval) {}
-    void probe(Path& path, Time now, std::uint64_t serial);
+    void probe(Path& path, Time now, std::uint64_t serial, bool sent = true);
     bool reply(Path& path, Time now, std::uint64_t serial);
     void down(Path& path);
 
