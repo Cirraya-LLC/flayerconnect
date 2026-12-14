@@ -348,6 +348,8 @@ def services(n):
         if s.get("mode") == "economy":
             reserve = s.get("reserve_path") or "无"
             print(f"    补发候选 {reserve}  确认等待 {s['recovery_ms']} ms")
+            if s.get("cooldown_ms"):
+                print(f"    暂避线路 {s['deferred_path']}，还剩 {s['cooldown_ms']} ms")
         if "carrier" in s:
             quality = (
                 f"客户端 {s['client_rtt_ms']:.1f} ms  重传 {s.get('client_retransmits', 0)}"

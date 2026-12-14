@@ -48,7 +48,11 @@ protected:
     void send(Route& flow, Kind kind, std::uint64_t serial, std::span<const Byte> data = {},
               PathId reply_on = 0, bool repair = false);
     Millis recovery_wait(PathId id) const;
-    void received_feedback(PathId path) { confirmed_ |= bit(path); }
+    void received_feedback(Route& route, PathId path) {
+        confirmed_ |= bit(path);
+        if (path == route.choice.primary)
+            route.selector.confirmed(path);
+    }
     bool recover(Route& route, PathId delayed, Time now, Trigger trigger = Trigger::timeout);
     void follow_handoff(Route& route, PathId path);
     void repair(Route& route, Kind kind, std::uint64_t serial, std::span<const Byte> data) {

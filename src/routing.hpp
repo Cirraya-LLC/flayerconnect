@@ -139,10 +139,17 @@ public:
         return select(table, policy, now);
     }
     PathId stripe(std::span<const Path> paths, Mask pool, std::size_t bytes);
-    void bypass(PathId id, Time until) {
-        bypass_ = id;
-        bypass_until_ = until;
+    void bypass(PathId id, Time now, Millis initial);
+    void confirmed(PathId id) {
+        if (id == bypass_)
+            bypass_ = 0;
     }
+    Millis cooldown(Time now) const {
+        if (!bypass_ || now >= bypass_until_)
+            return {};
+        return std::chrono::ceil<Millis>(bypass_until_ - now);
+    }
+    PathId deferred() const { return bypass_; }
     void drop_credits() {
         credits_.reset();
         stripe_pool_ = 0;
@@ -154,6 +161,7 @@ public:
 
 private:
     PathId primary_ = 0, bypass_ = 0;
+    std::uint8_t repeats_ = 0;
     Mask stripe_pool_ = 0;
     Time bypass_until_{};
     Time hold_until_{};

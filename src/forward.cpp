@@ -852,8 +852,10 @@ void Forwarder::follow_handoff(Route& route, PathId path) {
 }
 
 bool Forwarder::recover(Route& route, PathId delayed, Time now, Trigger trigger) {
+    if (!bit(delayed))
+        return false;
     select(route, now);
-    if (!route.choice.primary || !delayed)
+    if (!route.choice.primary)
         return false;
     if (route.choice.primary != delayed)
         return true;
@@ -861,7 +863,7 @@ bool Forwarder::recover(Route& route, PathId delayed, Time now, Trigger trigger)
         return false;
     // One flow's missing receipts do not blacklist a whole server. Both
     // permission and quota checks run again when the new path is selected.
-    route.selector.bypass(delayed, now + std::max(Millis{1000}, cfg_.interval * 5));
+    route.selector.bypass(delayed, now, std::max(Millis{1000}, cfg_.interval * 5));
     select(route, now, trigger);
     if (!route.choice.primary || route.choice.primary == delayed)
         return false;
@@ -974,6 +976,9 @@ void Forwarder::report_route(const Route& r, const Address& client) const {
     if (r.policy.mode == Mode::economy) {
         std::cout << " reserve_path=" << +r.choice.reserve
                   << " recovery_ms=" << recovery_wait(r.choice.primary).count();
+        if (auto remaining = r.selector.cooldown(Clock::now()); remaining.count() > 0)
+            std::cout << " deferred_path=" << +r.selector.deferred()
+                      << " cooldown_ms=" << remaining.count();
         if (r.choice.reserve)
             std::cout << " independent="
                       << paths_[table_.index(r.choice.primary)].independent(

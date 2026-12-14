@@ -382,7 +382,7 @@ private:
             const auto& p = h.pending.front();
             const auto age = datagram_distance(high, p.serial);
             if (high == p.serial && path == p.path)
-                received_feedback(path);
+                received_feedback(f.route, path);
             // Never infer a hole outside the authenticated bitmap. A repair
             // consumes the record even when the link fails a quota check.
             if (age < 64 && !(bits[age / 8] & (1u << (age % 8))) && now - p.sent < 1s &&

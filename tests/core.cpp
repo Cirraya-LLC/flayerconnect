@@ -217,12 +217,28 @@ void economy() {
     CHECK(Selector{}.select(table, {Mode::best, 7}, t, bit(2)).primary == 2);
     p[0].live = true;
     Selector lost;
-    lost.bypass(1, t + Millis{800});
+    lost.bypass(33, t, Millis{800});
+    CHECK(lost.select(p, economical, t).primary == 1);
+    lost.bypass(1, t, Millis{800});
     CHECK(lost.select(p, economical, t).primary == 3);
+    CHECK(lost.cooldown(t) == Millis{800});
+    lost.confirmed(3);
+    lost.bypass(1, t + Millis{1000}, Millis{800});
+    CHECK(lost.cooldown(t + Millis{1000}) == Millis{1600});
+    lost.confirmed(1);
+    CHECK(lost.cooldown(t + Millis{1000}) == Millis{0});
+    Time next = t + Millis{3000};
+    for (const auto ms : {1000, 2000, 4000, 8000, 16000, 30000, 30000}) {
+        lost.bypass(1, next, Millis{1000});
+        CHECK(lost.cooldown(next) == Millis{ms});
+        next += Millis{ms};
+    }
+    lost.bypass(1, next + Millis{31000}, Millis{1000});
+    CHECK(lost.cooldown(next + Millis{31000}) == Millis{1000});
     p[2].standby = true;
     CHECK(s.select(p, economical, t).reserve == 2);
     CHECK(!s.select(p, {Mode::economy, 5}, t).reserve);
-    s.bypass(1, t + Millis{800});
+    s.bypass(1, t, Millis{800});
     CHECK(s.select(p, economical, t).primary == 2);
     CHECK(s.select(p, {Mode::economy, 1}, t).primary == 1);
     p[0].live = p[1].live = false;

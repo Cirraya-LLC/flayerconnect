@@ -312,7 +312,7 @@ private:
         while (!f->pending.empty() && f->pending.front().serial <= serial) {
             const auto& item = f->pending.front();
             if (item.serial == serial && item.path == path && !item.requested)
-                received_feedback(path);
+                received_feedback(f->route, path);
             f->pending.pop_front();
         }
         f->progress = Clock::now();

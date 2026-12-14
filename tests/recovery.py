@@ -115,6 +115,55 @@ def silence():
         check(lab.entry.traffic(2)["probes_saved"] > 0, "busy backup")
 
 
+def persistent_failure():
+    # A successful ping does not prove the path can carry a full payload.
+    # Repeated failures extend this flow's hold, without any new copies.
+    with network() as (lab, fast, c, target, peer, _):
+        time.sleep(0.15)
+        fast.data_only_outage = True
+
+        def exchange_one():
+            packet = os.urandom(888)
+            c.send(packet)
+            check(target.recvfrom(2048) == (packet, peer), "failed to repair datagram")
+
+        def snapshot():
+            lab.entry.traffic(2)
+            line = next(
+                line
+                for line in reversed(lab.entry.log.read_text().splitlines())
+                if line.startswith("session ")
+            )
+            return dict(item.split("=", 1) for item in line.split()[1:])
+
+        exchange_one()
+        lab.entry.wait("from_path=2 reason=quality")
+        exchange_one()
+        status = snapshot()
+        check(
+            status.get("deferred_path") == "1" and int(status["cooldown_ms"]) > 1200,
+            "no backoff for repeated data outage",
+        )
+        time.sleep(1.1)
+        exchange_one()
+        check(lab.entry.traffic(2)["repairs"] == 2, "oscillating on healthy pings")
+        check("path-down id=1" not in lab.entry.log.read_text(), "probe failure")
+        fast.data_only_outage = False
+        deadline = time.monotonic() + 4
+        while snapshot()["main_path"] != "1":
+            check(time.monotonic() < deadline, "failed to retry primary")
+            time.sleep(0.1)
+        exchange_one()
+        time.sleep(0.15)
+        fast.data_only_outage = True
+        exchange_one()
+        check(
+            0 < int(snapshot()["cooldown_ms"]) <= 1000,
+            "successful payload receipt did not reset backoff",
+        )
+        expect_quiet(target)
+
+
 def standby():
     with network(standby=True) as (lab, fast, c, target, peer, _):
         time.sleep(0.1)
@@ -251,6 +300,7 @@ if __name__ == "__main__":
     for scenario in (
         interleave,
         silence,
+        persistent_failure,
         standby,
         restricted,
         metered,

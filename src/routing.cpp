@@ -123,6 +123,20 @@ PathId RouteTable::best(Mask allowed) const {
     return first ? static_cast<PathId>(std::countr_zero(first) + 1) : PathId{0};
 }
 
+void Selector::bypass(PathId id, Time now, Millis initial) {
+    if (!bit(id))
+        return;
+    // Tiny probes may succeed through a long payload outage. Only repeated
+    // failures of this flow on the same path extend its wait. A real receipt
+    // or a long quiet period clears the history.
+    if (bypass_ != id || now > bypass_until_ + Millis{30000})
+        repeats_ = 0;
+    else if (repeats_ < 5)
+        ++repeats_;
+    bypass_ = id;
+    bypass_until_ = now + std::min(Millis{30000}, initial * (1 << repeats_));
+}
+
 Choice Selector::select(const RouteTable& table, Policy policy, Time now, Mask overdue) {
     const Mask regular = policy.allowed & table.regular_;
     Mask pool = regular ? regular : (policy.allowed & table.live_);
