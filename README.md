@@ -2,7 +2,7 @@
 
 # FlayerConnect
 
-[纯终端入门](docs/terminal.zh-CN.md) · [图形控制台](docs/panel.zh-CN.md) · [多 IP 自动选路](docs/ip-pool.zh-CN.md) · [配置与运行](docs/guide.zh-CN.md) · [自动组网与多跳](docs/mesh.zh-CN.md) · [NAT 与中继](docs/nat.zh-CN.md) · [Relay outage experiment](docs/relay-test.md)
+[纯终端入门](docs/terminal.zh-CN.md) · [图形控制台](docs/panel.zh-CN.md) · [多 IP 自动选路](docs/ip-pool.zh-CN.md) · [服务器流量包](docs/traffic.zh-CN.md) · [配置与运行](docs/guide.zh-CN.md) · [自动组网与多跳](docs/mesh.zh-CN.md) · [NAT 与中继](docs/nat.zh-CN.md) · [Relay outage experiment](docs/relay-test.md)
 
 FlayerConnect forwards TCP or UDP ports over a pool of paths. Tunnels use
 [XChaCha20-Poly1305 by default](docs/guide.zh-CN.md#流量保护).
@@ -119,6 +119,14 @@ only probes while any permitted ordinary path is healthy. This saves traffic
 at the cost of a detection window. UDP packets sent during that window can
 be lost. Each endpoint can also limit encrypted bytes sent per path and
 probe less often when no flows are open.
+
+[Persistent transfer allowances](docs/traffic.zh-CN.md) can group paths and
+processes on one machine, stop an entire group at a threshold and resume it
+after a top-up or a monthly reset. Choose tunnel bytes or an OS interface
+counter, set a billing direction and reserve headroom. The local meter can
+differ from a provider's invoice. In the demo, use **流量包** under **线路设置**
+or press `b` in the terminal. For scripts, use `flayer quota create`, `show`
+and `update`.
 
 Numbered ports can share one set of encrypted paths and one probe schedule.
 Entry rules select a pool and mode by service ID and source CIDR. Send `SIGUSR2`
