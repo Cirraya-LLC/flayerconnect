@@ -191,7 +191,7 @@ def manifest(values, hardware, plaintext):
     if cipher == "none" and plaintext is not True:
         raise Problem("关闭加密后内容可被读取，需要明确确认")
     policy = values.get("policy", "best")
-    if policy not in ("best", "adaptive", "duplicate", "stripe"):
+    if policy not in ("best", "adaptive", "duplicate", "stripe", "economy"):
         raise Problem("请指定选路策略")
     probe = number(str(values.get("probe", "250")), 50, 5000)
     idle = number(str(values.get("idle", "10000")), probe, 60000)

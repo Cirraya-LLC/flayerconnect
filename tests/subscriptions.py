@@ -9,7 +9,7 @@ import time
 from contextlib import ExitStack
 from pathlib import Path
 
-from integration import LOCAL, check, read_exact
+from integration import LOCAL, Child, check, read_exact
 from menu import Menu
 from mesh import reserve
 
@@ -42,7 +42,7 @@ def wizard(root, app, service, src, dst, gate):
             app,
             "",
             service,
-            1,
+            "",
             "local",
             1,
             2,
@@ -65,8 +65,33 @@ def wizard(root, app, service, src, dst, gate):
         menu.finish()
 
 
+def late_registration(root):
+    """A sleeping client still renews registration if the first hop starts last."""
+    with ExitStack() as stack:
+
+        def start(name):
+            child = Child(
+                BINARY, root, "late-" + name, "", ["run", root / "owner/v1" / name]
+            )
+            stack.callback(child.stop)
+            child.wait("ready")
+            return child
+
+        entry = start("entry")
+        origin = start("exit")
+        for endpoint in (entry, origin):
+            endpoint.wait("probe-mode idle interval_ms=10000")
+        start("node-gate")
+        for endpoint in (entry, origin):
+            endpoint.wait("path-up id=1 ", timeout=4)
+
+
 def bundle(root, app, target):
     owner = root / "owner"
+    check(
+        "economy all" in (owner / "v1/entry/flayer.local.conf").read_text(),
+        "missing recovery default",
+    )
     graph = owner / "topology.local.conf"
     previous = graph.read_text()
     check("layers 2" in previous and "1 1 gate" in previous, "invalid wizard topology")
@@ -193,6 +218,7 @@ def run():
         service = target.getsockname()[1]
         app, src, dst, gate, source = reserve(5, 2, [service])
         wizard(root, app, service, src, dst, gate)
+        late_registration(root)
         bundle(root, app, target)
         if "pool_https=1" not in subprocess.check_output(
             [BINARY, "hardware"], text=True

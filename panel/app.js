@@ -29,7 +29,13 @@ const duration = (v) =>
         : `${v} 秒`;
 const ms = (v) => (Number.isFinite(v) ? `${Number(v).toFixed(v < 1 ? 2 : 1)} ms` : "—");
 const loss = (v) => (v > 0 && v < 0.001 ? "<0.1%" : `${(100 * (v || 0)).toFixed(1)}%`);
-const modes = { best: "优选", duplicate: "双发", stripe: "分流", adaptive: "自适应" };
+const modes = {
+  best: "优选",
+  duplicate: "双发",
+  stripe: "分流",
+  adaptive: "自适应",
+  economy: "省流补发",
+};
 const roles = {
   entry: "入口",
   exit: "出口",
@@ -143,6 +149,7 @@ function selectedAs(n, p) {
     return ["分流", "info"];
   if (rows.some((r) => r.main_path === p.id)) return ["主路", "good"];
   if (rows.some((r) => r.copy_path === p.id)) return ["副本", "info"];
+  if (rows.some((r) => r.reserve_path === p.id)) return ["补发候选", "info"];
   return p.standby ? ["备用", "muted"] : ["就绪", "good"];
 }
 function pathLabel(p) {
@@ -406,13 +413,26 @@ function services(n) {
   );
   const b = table(
     "活跃会话",
-    ["会话", "服务", "策略", "主路", "副本", "来源分类", "客户端时延", "重传"],
+    [
+      "会话",
+      "服务",
+      "策略",
+      "主路",
+      "副本",
+      "补发候选",
+      "确认等待",
+      "来源分类",
+      "客户端时延",
+      "重传",
+    ],
     (n.session || []).map((s) => [
       "#" + esc(s.flow),
       s.service || "默认",
       badge(modes[s.mode] || s.mode, "info"),
       s.main_path || "—",
       s.copy_path || "—",
+      s.reserve_path || "—",
+      s.recovery_ms ? s.recovery_ms + " ms" : "—",
       esc(s.carrier === "unknown" ? "未匹配" : s.carrier || "—"),
       ms(s.client_rtt_ms),
       s.client_retransmits ?? "—",
@@ -645,11 +665,30 @@ function traffic(n) {
     quotaTable(n) +
     chart(n) +
     detail +
+    (n.paths.some((p) => p.repairs || p.feedback_bytes || p.probes_saved) ||
+    n.session?.some((s) => s.mode === "economy")
+      ? table(
+          "省流补发（计入线路使用量）",
+          ["线路", "缺包反馈", "随包确认", "补发帧数", "补发流量", "省去探测"],
+          n.paths.map((p) => [
+            p.id,
+            bytes(p.feedback_bytes),
+            format(p.piggybacks),
+            format(p.repairs),
+            bytes(p.repair_bytes),
+            format(p.probes_saved),
+          ]),
+          "",
+          "compact",
+        )
+      : "") +
     kernelTables(n) +
     facts("运行计数", {
       累计连接: s.opened,
       去重帧: s.duplicates,
       重传: s.retries,
+      确认超时换路: s.early_switches,
+      补发缓存超限: s.cache_evictions,
       发送失败: s.unsent,
       拒绝: s.rejected,
       无效帧: s.invalid,

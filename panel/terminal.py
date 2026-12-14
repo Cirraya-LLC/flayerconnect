@@ -43,7 +43,13 @@ STATUS = {
     "starting": "启动中",
     "failed": "启动或运行失败",
 }
-MODE = {"best": "优选", "adaptive": "自适应", "duplicate": "双发", "stripe": "分流"}
+MODE = {
+    "best": "优选",
+    "adaptive": "自适应",
+    "duplicate": "双发",
+    "stripe": "分流",
+    "economy": "省流补发",
+}
 DEMO = {
     "access": "接入端",
     "origin": "业务端",
@@ -184,6 +190,8 @@ def status(path, node):
         return "主路"
     if any(r["copy_path"] == path["id"] for r in sessions):
         return "副本"
+    if any(r.get("reserve_path") == path["id"] for r in sessions):
+        return "补发候选"
     return "备用" if path["standby"] else "就绪"
 
 
@@ -335,6 +343,9 @@ def services(n):
         print(
             f"  会话 {s['flow']}  服务 {s['service'] or '默认'}  {mode}  使用线路 {paths}"
         )
+        if s.get("mode") == "economy":
+            reserve = s.get("reserve_path") or "无"
+            print(f"    补发候选 {reserve}  确认等待 {s['recovery_ms']} ms")
         if "carrier" in s:
             quality = (
                 f"客户端 {s['client_rtt_ms']:.1f} ms  重传 {s.get('client_retransmits', 0)}"
@@ -544,8 +555,14 @@ def traffic(n):
         print(
             f"  探测 {amount(p['tx_probe_bytes'])}  登记 {amount(p['tx_punch_bytes'])}  业务封装 {amount(p['tx_flow_bytes'])}  载荷 {amount(p['tx_payload_bytes'])}"
         )
+        if p.get("feedback_bytes") or p.get("repairs") or p.get("probes_saved"):
+            print(
+                f"  缺包反馈 {amount(p['feedback_bytes'])}  随包确认 {p['piggybacks']} 次  补发 {p['repairs']} 帧 {amount(p['repair_bytes'])}  省去探测 {p['probes_saved']} 次"
+            )
     s = n.get("summary", {})
     labels = {
+        "early_switches": "确认超时换路",
+        "cache_evictions": "补发缓存超限",
         "duplicates": "去重",
         "retries": "重传",
         "unsent": "发送失败",
@@ -1147,12 +1164,18 @@ def new_tunnel(console):
         "destination": dest,
         "sources": "",
         "cipher": DEFAULT_CIPHER,
-        "policy": "best",
+        "policy": "economy",
     }
     if custom:
         values["cipher"] = choose_cipher(console.binary)
         values["policy"] = list(MODE)[
-            int(choice("1 自动优选   2 自适应   3 双发   4 分流", list("1234"), "1"))
+            int(
+                choice(
+                    "1 自动优选   2 自适应   3 双发   4 分流   5 省流补发",
+                    list("12345"),
+                    "5",
+                )
+            )
             - 1
         ]
         values["listen"] = address("入口监听 IP")
@@ -1221,12 +1244,12 @@ def protected_wizard(binary):
     if cipher == "none" and not yes("两层流量都会明文传输，仍要关闭加密？"):
         return
     policy = choice(
-        "1 自动优选   2 自适应   3 双发   4 分流   5 只在故障时启用第二路",
-        list("12345"),
-        "2",
+        "1 自动优选   2 自适应   3 双发   4 分流   5 仅故障备用   6 省流补发",
+        list("123456"),
+        "6",
     )
-    mode = {"1": "best", "2": "adaptive", "3": "duplicate", "4": "stripe", "5": "best"}[
-        policy
+    mode = ("best", "adaptive", "duplicate", "stripe", "best", "economy")[
+        int(policy) - 1
     ]
     lines = [
         f"access-ip {access}",
@@ -1235,6 +1258,7 @@ def protected_wizard(binary):
         f"cipher {cipher}",
         f"service 1 {LOCAL}:{listen} {endpoint(target, dest)}",
         f"rule 1 {LOCAL}/32 {mode} all",
+        "idle-probe-ms 10000",
     ]
     if policy == "5":
         lines.append("standby 2")
@@ -1349,9 +1373,9 @@ def initial_profile():
     local = integer("客户应用要连的本地端口", 1, 65535, 10801)
     remote = address("从业务端访问的目标 IP")
     port = integer("目标端口", 1, 65535)
-    print("1 自适应   2 优选   3 双发（增加流量）   4 分流")
-    mode = ("adaptive", "best", "duplicate", "stripe")[
-        int(integer("选路", 1, 4, 1)) - 1
+    print("1 自适应   2 优选   3 双发（增加流量）   4 分流   5 省流补发")
+    mode = ("adaptive", "best", "duplicate", "stripe", "economy")[
+        int(integer("选路", 1, 5, 5)) - 1
     ]
     print("只有本机演练可选 local。跨机器时请填固定的 HTTPS 清单地址。")
     while True:
@@ -1362,7 +1386,7 @@ def initial_profile():
     return (
         f"group {group}\nprotocol {protocol}\n"
         f"service {LOCAL}:{local} {endpoint(remote, port)}\n"
-        f"rule {LOCAL}/32 {mode} all\npool-source {feed}\n"
+        f"rule {LOCAL}/32 {mode} all\nidle-probe-ms 10000\npool-source {feed}\n"
     )
 
 
