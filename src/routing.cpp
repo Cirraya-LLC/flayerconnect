@@ -123,24 +123,30 @@ Choice Selector::select(const RouteTable& table, Policy policy, Time now) {
 PathId Selector::stripe(std::span<const Path> paths, Mask pool, std::size_t bytes) {
     // Each frame earns every eligible leg its weighted share in bytes.
     // Never build up credit on a path while it is unavailable or on standby.
-    if (stripe_pool_ != pool) {
-        credits_.fill(0);
+    if (!pool || std::has_single_bit(pool)) {
         stripe_pool_ = pool;
+        return pool ? static_cast<PathId>(std::countr_zero(pool) + 1) : PathId{0};
     }
+    if (!credits_)
+        credits_ = std::make_unique<Credits>();
+    else if (stripe_pool_ != pool)
+        credits_->fill(0);
+    stripe_pool_ = pool;
+    auto& credits = *credits_;
     std::int64_t total = 0;
     PathId next = 0;
     for (const auto& path : paths) {
         if (!(bit(path.id) & pool))
             continue;
-        auto& credit = credits_[path.id - 1];
+        auto& credit = credits[path.id - 1];
         const auto share = static_cast<std::int64_t>(bytes) * path.weight;
         total += share;
         credit += share;
-        if (!next || credit > credits_[next - 1])
+        if (!next || credit > credits[next - 1])
             next = path.id;
     }
     if (next)
-        credits_[next - 1] -= total;
+        credits[next - 1] -= total;
     return next;
 }
 } // namespace flayer

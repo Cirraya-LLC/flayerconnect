@@ -22,7 +22,7 @@ struct Segment {
 };
 
 struct Stream {
-    Stream(Tcp::socket s, Route r) : socket(std::move(s)), route(r) {}
+    Stream(Tcp::socket s, Route r) : socket(std::move(s)), route(std::move(r)) {}
     Tcp::socket socket;
     Address source;
     Route route;
@@ -147,7 +147,7 @@ private:
             send(route, Kind::reset, 0);
             return;
         }
-        auto f = std::make_shared<Stream>(Tcp::socket(io_), route);
+        auto f = std::make_shared<Stream>(Tcp::socket(io_), std::move(route));
         opened(message.policy.service);
         flows_.emplace(message.flow, f);
         if (cfg_.target_source) {
@@ -325,9 +325,13 @@ private:
         f->socket.close(ignored);
         if (closed_.size() >= 2048)
             closed_.erase(closed_.begin());
-        closed_.emplace(f->route.id,
-                        Closed{f->route, complete ? f->rx : 0, Clock::now() + stall_limit});
-        flows_.erase(f->route.id);
+        // Completed flows only send late control records. Keep hysteresis
+        // but release the data scheduling counters before caching the route.
+        const auto id = f->route.id;
+        f->route.selector.drop_credits();
+        closed_.emplace(
+            id, Closed{std::move(f->route), complete ? f->rx : 0, Clock::now() + stall_limit});
+        flows_.erase(id);
     }
 
     void tick(Time now) override {

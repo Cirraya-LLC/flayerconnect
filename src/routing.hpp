@@ -5,6 +5,7 @@
 #include <array>
 #include <chrono>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -122,6 +123,10 @@ public:
         return select(table, policy, now);
     }
     PathId stripe(std::span<const Path> paths, Mask pool, std::size_t bytes);
+    void drop_credits() {
+        credits_.reset();
+        stripe_pool_ = 0;
+    }
     void protect(Time until) {
         if (until > protect_until_)
             protect_until_ = until;
@@ -129,9 +134,11 @@ public:
 
 private:
     PathId primary_ = 0;
+    Mask stripe_pool_ = 0;
     Time hold_until_{};
     Time protect_until_{};
-    Mask stripe_pool_ = 0;
-    std::array<std::int64_t, max_paths> credits_{};
+    // Only flows sending striped data need the per-path counters.
+    using Credits = std::array<std::int64_t, max_paths>;
+    std::unique_ptr<Credits> credits_;
 };
 } // namespace flayer

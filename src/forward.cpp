@@ -455,8 +455,8 @@ void Forwarder::report() const {
                   << " weight=" << path.weight << " available=" << cfg_.links[i].available;
         if (!path.chain.empty())
             std::cout << " chain=" << path.chain;
-        if (cfg_.links[i].tx_limit)
-            std::cout << " limit=" << *cfg_.links[i].tx_limit;
+        if (const auto limit = cfg_.links[i].tx_limit)
+            std::cout << " limit=" << *limit;
         std::cout << '\n';
         std::cout << "traffic id=" << +path.id << " tx_bytes=" << usage.tx
                   << " rx_bytes=" << usage.rx << " exhausted=" << usage.exhausted

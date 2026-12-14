@@ -98,7 +98,7 @@ std::vector<Pair> compile(const Plan& p) {
     std::set<Endpoint> listeners;
     std::set<std::string> domains;
     std::vector<Pair> out;
-    auto add_listener = [&listeners](Endpoint address) {
+    auto add_listener = [&listeners](const Endpoint& address) {
         if (!listeners.insert(address).second)
             throw Error("protected TCP listeners overlap");
     };

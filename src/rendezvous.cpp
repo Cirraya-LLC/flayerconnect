@@ -387,7 +387,7 @@ void PunchClient::receive(std::span<const Byte> packet) {
         stage_ = Stage::idle;
         next_ = now + std::min(refresh_, Millis{1000});
         bool changed = false;
-        if (relayed()) {
+        if (!scope_) {
             if (m->action != Action::relayed)
                 return;
             changed = received_.set(m->session, key_) || !peer_;

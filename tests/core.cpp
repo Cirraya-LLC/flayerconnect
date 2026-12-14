@@ -116,6 +116,14 @@ void routing() {
     CHECK(!bytes[0] && std::abs(bytes[1] * 2 - bytes[2]) <= 3000);
     CHECK(std::abs(bytes[1] - bytes[3]) <= 2000);
     CHECK(s.stripe(p, 4, 500) == 3);
+    CHECK(s.stripe(p, 0, 500) == 0);
+    CHECK(s.stripe(p, 7, 500) == 2);
+    s.drop_credits();
+    CHECK(s.stripe(p, 7, 500) == 2);
+    auto moved = std::move(s);
+    CHECK(moved.stripe(p, 7, 500) == 1);
+    CHECK(moved.stripe(p, 4, 500) == 3);
+    CHECK(moved.stripe(p, 7, 500) == 2);
 }
 
 void health() {
@@ -147,7 +155,7 @@ void health() {
     CHECK(!path.live);
 }
 
-Config parse(std::string content) {
+Config parse(const std::string& content) {
     std::istringstream stream(content);
     return read_config(stream);
 }

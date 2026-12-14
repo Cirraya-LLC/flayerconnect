@@ -16,6 +16,12 @@ struct DatagramFlow {
     Time last = Clock::now();
     Udp::endpoint client;
     Udp::socket upstream;
+};
+
+// Entry flows share the listener's buffer. Each exit flow needs a buffer
+// that stays alive until its independent application read completes.
+struct TargetFlow final : DatagramFlow {
+    using DatagramFlow::DatagramFlow;
     alignas(64) Buffer input;
 };
 
@@ -91,7 +97,7 @@ private:
         send(f.route, Kind::datagram, ++serial_, bytes);
     }
 
-    void read_target(const Ptr& f) {
+    void read_target(const std::shared_ptr<TargetFlow>& f) {
         f->upstream.async_receive(asio::buffer(f->input), [this, f](Error ec, std::size_t n) {
             if (!f->upstream.is_open())
                 return;
@@ -108,7 +114,7 @@ private:
         const auto dest = cfg_.services.find(message.policy.service);
         if (dest == cfg_.services.end() || flows_.size() >= capacity)
             return {};
-        auto f = std::make_shared<DatagramFlow>(io_);
+        auto f = std::make_shared<TargetFlow>(io_);
         f->route = {message.flow, message.policy};
         auto address = udp_endpoint(dest->second);
         Error ec;
