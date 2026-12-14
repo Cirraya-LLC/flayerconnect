@@ -27,8 +27,8 @@ struct Endpoint {
     }
 };
 
-enum class Role { entry, exit, relay, forward, transit, rendezvous };
-enum class KernelMode { off, automatic, required };
+enum class Role : std::uint8_t { entry, exit, relay, forward, transit, rendezvous };
+enum class KernelMode : std::uint8_t { off, automatic, required };
 enum class Protocol : std::uint8_t { udp = 1, tcp = 2 };
 // The values below are part of the wire key derivation. They are never
 // selected by a received packet or negotiated down to a weaker mode.

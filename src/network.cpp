@@ -143,6 +143,22 @@ Interfaces snapshot() {
         throw std::runtime_error("cannot read local interface counters");
     return links;
 }
+
+void print_rate(const Interface& before, const Interface& after, std::int64_t elapsed) {
+    if (!before.traffic || !after.traffic || before.index != after.index || elapsed <= 0 ||
+        ((before.flags ^ after.flags) & (IFF_UP | IFF_RUNNING)))
+        return;
+    const auto& old = *before.traffic;
+    const auto& now = *after.traffic;
+    if (old.tx > now.tx || old.rx > now.rx || old.rx_errors > now.rx_errors ||
+        old.tx_errors > now.tx_errors || old.rx_drops > now.rx_drops)
+        return;
+    const auto tx = now.tx - old.tx, rx = now.rx - old.rx;
+    const auto rate = 1000.0 / static_cast<double>(elapsed);
+    std::cout << " sample_ms=" << elapsed << " tx_delta=" << tx << " rx_delta=" << rx << std::fixed
+              << std::setprecision(0) << " tx_Bps=" << static_cast<double>(tx) * rate
+              << " rx_Bps=" << static_cast<double>(rx) * rate;
+}
 } // namespace
 
 std::optional<InterfaceUsage> interface_usage(const char* device) {
@@ -207,20 +223,8 @@ int network_command(int argc, char** argv) {
             std::cout << " tx_bytes=" << t.tx << " rx_bytes=" << t.rx
                       << " tx_errors=" << t.tx_errors << " rx_errors=" << t.rx_errors
                       << " rx_drops=" << t.rx_drops;
-            const auto prev = before.find(name);
-            if (prev != before.end() && prev->second.index == link.index && prev->second.traffic &&
-                !((link.flags ^ prev->second.flags) & (IFF_UP | IFF_RUNNING))) {
-                const auto& old = *prev->second.traffic;
-                if (old.tx <= t.tx && old.rx <= t.rx && old.rx_errors <= t.rx_errors &&
-                    old.tx_errors <= t.tx_errors && old.rx_drops <= t.rx_drops && elapsed > 0) {
-                    const auto tx = t.tx - old.tx, rx = t.rx - old.rx;
-                    const auto rate = 1000.0 / static_cast<double>(elapsed);
-                    std::cout << " sample_ms=" << elapsed << " tx_delta=" << tx
-                              << " rx_delta=" << rx << std::fixed << std::setprecision(0)
-                              << " tx_Bps=" << static_cast<double>(tx) * rate
-                              << " rx_Bps=" << static_cast<double>(rx) * rate;
-                }
-            }
+            if (const auto prev = before.find(name); prev != before.end())
+                print_rate(prev->second, link, elapsed);
         }
         std::cout << '\n';
     }

@@ -222,11 +222,18 @@ std::pair<PoolTrust, PoolUpdate> sign(const fs::path& file, const std::string& g
 } // namespace pool_files
 using namespace pool_files;
 
+static const PoolTrust& require_trust(const Config& cfg) {
+    if (!cfg.pool)
+        throw Error("missing pool trust");
+    return *cfg.pool;
+}
+
 std::shared_ptr<const Mesh> load_pool(const Config& cfg) {
-    const auto seed = verify(read_file(cfg.mesh_file), *cfg.pool);
+    const auto& trust = require_trust(cfg);
+    const auto seed = verify(read_file(cfg.mesh_file), trust);
     if (!fs::exists(fs::symlink_status(state(cfg))))
         return seed.mesh;
-    auto cached = verify(read_file(state(cfg)), *cfg.pool);
+    auto cached = verify(read_file(state(cfg)), trust);
     check_next(*seed.mesh, *cached.mesh);
     if (cfg.role == Role::transit) {
         const auto before = seed.mesh->nodes.find(cfg.self);
@@ -238,7 +245,7 @@ std::shared_ptr<const Mesh> load_pool(const Config& cfg) {
     return cached.mesh;
 }
 void store_pool(const Config& cfg, const PoolUpdate& next) {
-    install(state(cfg), *cfg.pool, next);
+    install(state(cfg), require_trust(cfg), next);
 }
 PoolDownload::~PoolDownload() {
     stop_ = true;
@@ -247,8 +254,10 @@ bool PoolDownload::ready() const {
     return pending() && fetch_.wait_for(Millis{0}) == std::future_status::ready;
 }
 void PoolDownload::start(const Config& cfg) {
+    if (!cfg.mesh)
+        throw Error("missing current pool");
     fetch_ = std::async(
-        std::launch::async, [this, old = cfg.mesh, trust = *cfg.pool, cache = state(cfg)] {
+        std::launch::async, [this, old = cfg.mesh, trust = require_trust(cfg), cache = state(cfg)] {
             PoolUpdate chosen;
             bool received = false, conflict = false;
             std::string reason;

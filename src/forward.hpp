@@ -39,7 +39,7 @@ protected:
     void closed(ServiceId);
     void delivered(ServiceId, std::size_t bytes);
     void sent(ServiceId, std::size_t bytes);
-    enum class Trigger { automatic, timeout, peer };
+    enum class Trigger : std::uint8_t { automatic, timeout, peer };
     bool select(Route& flow, Time now, Trigger trigger = Trigger::automatic);
     bool allowed(const Policy& policy) {
         check_expiry();
@@ -77,6 +77,8 @@ protected:
 private:
     void change_link(std::size_t i, const Link&, Mask active);
     void apply(Mask);
+    Permit read_permit() const;
+    void apply_permit(Permit next);
     void refresh_addresses(Time now);
     void check_expiry();
     void refresh_quotas();

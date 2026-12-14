@@ -35,7 +35,7 @@ public:
     bool relayed() const { return !scope_; }
 
 private:
-    enum class Stage { idle, waiting, confirming };
+    enum class Stage : std::uint8_t { idle, waiting, confirming };
     Udp::socket& socket_;
     Receiver& receiver_;
     PathId id_;

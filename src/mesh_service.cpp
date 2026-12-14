@@ -277,7 +277,7 @@ private:
                 failures_ = 0;
                 succeeded_ = checked_;
             }
-            if (!download_.pending() && now >= next_fetch_) {
+            if (cfg_.pool && !download_.pending() && now >= next_fetch_) {
                 next_fetch_ = now + std::chrono::seconds(cfg_.pool->interval);
                 if (!cfg_.pool->sources.empty())
                     download_.start(cfg_);

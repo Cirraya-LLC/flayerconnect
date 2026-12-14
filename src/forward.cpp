@@ -56,7 +56,7 @@ Forwarder::Forwarder(Loop& io, const Config& cfg)
     for (const auto& [id, address] : cfg_.services)
         ports_.try_emplace(id);
     if (cfg_.permit)
-        reload();
+        apply_permit(read_permit());
     timer_.expires_after(Millis{1});
     timer_.async_wait([this](Error ec) {
         if (!ec)
@@ -277,22 +277,28 @@ void Forwarder::apply(Mask enabled) {
     }
 }
 
-void Forwarder::reload() {
+Permit Forwarder::read_permit() const {
     if (!cfg_.permit)
         throw std::runtime_error("no permit configured");
+    return verify_permit(*cfg_.permit, codec_.service_id(), cfg_.mask(),
+                         permit_ ? permit_->revision : 0, PermitUse::install);
+}
+
+void Forwarder::apply_permit(Permit next) {
+    permit_ = next;
+    apply(next.allowed & cfg_.eligible());
+    std::cout << "permit revision=" << next.revision << " mask=" << next.allowed << '\n';
+}
+
+void Forwarder::reload() {
     // Verify the whole replacement before touching a live path or a timer.
-    auto next = verify_permit(*cfg_.permit, codec_.service_id(), cfg_.mask(),
-                              permit_ ? permit_->revision : 0, PermitUse::install);
-    const bool replacing = permit_.has_value();
-    if (replacing && unix_seconds() >= permit_->expires) {
+    const auto next = read_permit();
+    if (permit_ && unix_seconds() >= permit_->expires) {
         check_expiry();
         tick(Clock::now());
     }
-    permit_ = next;
-    apply(next.allowed & cfg_.eligible());
-    if (replacing)
-        tick(Clock::now());
-    std::cout << "permit revision=" << next.revision << " mask=" << next.allowed << '\n';
+    apply_permit(next);
+    tick(Clock::now());
 }
 
 void Forwarder::check_expiry() {

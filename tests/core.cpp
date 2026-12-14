@@ -265,36 +265,38 @@ void configs() {
                              "path 32 dc2 [::1]:1101 [::1]:1102 20\n";
     const std::string rules =
         "rule 127.0.0.2/32 best 32\nrule 127.0.0.0/24 duplicate 1,32 # fallback\n";
-    auto c = parse(base + rules);
+    const auto configured = base + rules;
+    auto c = parse(configured);
     CHECK(c.cipher == Cipher::xchacha20);
     for (auto suite : {Cipher::xchacha20, Cipher::xsalsa20, Cipher::aes256gcm, Cipher::none})
-        CHECK(parse(base + rules + "cipher " + std::string(cipher_name(suite))).cipher == suite);
-    rejects([&] { parse(base + rules + "cipher auto"); });
-    rejects([&] { parse(base + rules + "cipher none\ncipher none"); });
+        CHECK(parse(configured + "cipher " + std::string(cipher_name(suite))).cipher == suite);
+    rejects([&] { parse(configured + "cipher auto"); });
+    rejects([&] { parse(configured + "cipher none\ncipher none"); });
     rejects([&] { parse("role forward\nmap tcp 127.0.0.1:1 127.0.0.1:2\ncipher none"); });
     const std::string fixed = "role exit\nprotocol udp\nkey-file x\nservice 127.0.0.1:9999\npath 1 "
                               "a 127.0.0.1:5001 127.0.0.1:5002\ntarget-source ";
     CHECK(parse(fixed + "127.0.0.1").target_source == asio::ip::make_address("127.0.0.1"));
     for (const auto* ip : {"::1", "0.0.0.0", "224.0.0.1", "bad"})
         rejects([&] { parse(fixed + ip); });
-    rejects([&] { parse(base + rules + "target-source 127.0.0.1"); });
+    rejects([&] { parse(configured + "target-source 127.0.0.1"); });
     const std::string punch = "punch 1 registry.key 127.0.0.1/32 500\n";
-    CHECK(parse(base + rules + punch).punches.at(1).refresh == Millis{500});
-    CHECK(parse(base + rules + "punch 32 registry.key ::1/128").punches.at(32).refresh ==
+    const auto with_punch = configured + punch;
+    CHECK(parse(with_punch).punches.at(1).refresh == Millis{500});
+    CHECK(parse(configured + "punch 32 registry.key ::1/128").punches.at(32).refresh ==
           Millis{10000});
     for (const auto* extra :
          {"punch 1 file 127.0.0.1/32", "punch 2 file 127.0.0.0/8", "punch 32 file 127.0.0.1/32",
           "punch 32 file ::1/128 249", "punch 32 file ::1/128 30001", "permit issuer grant",
           "transport tcp", "transport tcp\ntransport udp"})
-        rejects([&] { parse(base + rules + punch + extra); });
+        rejects([&] { parse(with_punch + extra); });
     const std::string registry =
         "role rendezvous\nprotocol udp\nkey-file registration\nlisten 127.0.0.1:8101\n";
     CHECK(parse(registry).role == Role::rendezvous);
     CHECK(parse(registry + "relay-paths 1,2\nrelay-limit 1000").relay_paths == 3);
-    CHECK(parse(base + rules + "via 32 file 300").punches.at(32).relayed());
+    CHECK(parse(configured + "via 32 file 300").punches.at(32).relayed());
     for (const auto* extra : {"relay-paths 1", "relay-limit 10", "via 2 file"})
         rejects([&] { parse(registry + extra); });
-    rejects([&] { parse(base + rules + punch + "via 1 file"); });
+    rejects([&] { parse(configured + punch + "via 1 file"); });
     for (const auto* extra : {"rule 127.0.0.1/32 best all", "transport udp", "probe-ms 80",
                               "path 1 r 127.0.0.1:8102 127.0.0.1:8103", "service 127.0.0.1:8080"})
         rejects([&] { parse(registry + extra); });
@@ -305,16 +307,15 @@ void configs() {
     CHECK(!c.policy_for(asio::ip::make_address("::1")));
     CHECK(!c.links.front().tx_limit);
     CHECK(!c.links.front().path.standby);
-    CHECK(parse(base + rules + "weight 32 3").links.back().path.weight == 3);
+    CHECK(parse(configured + "weight 32 3").links.back().path.weight == 3);
     for (const auto* weight :
          {"weight 1 0", "weight 2 1", "weight 32 1001", "weight 1 1\nweight 1 2"})
-        rejects([&] { parse(base + rules + weight); });
-    CHECK(parse(base + rules + "standby 32").links.back().path.standby);
-    rejects([&] { parse(base + rules + "standby 2"); });
-    rejects([&] { parse(base + rules + "standby 1,1"); });
-    CHECK(parse(base + rules + "idle-probe-ms 30000").idle_interval == Millis{30000});
-    const auto metered =
-        parse(base + rules + "path 2 a 127.0.0.1:3141 127.0.0.1:3142 33 8589934592");
+        rejects([&] { parse(configured + weight); });
+    CHECK(parse(configured + "standby 32").links.back().path.standby);
+    rejects([&] { parse(configured + "standby 2"); });
+    rejects([&] { parse(configured + "standby 1,1"); });
+    CHECK(parse(configured + "idle-probe-ms 30000").idle_interval == Millis{30000});
+    const auto metered = parse(configured + "path 2 a 127.0.0.1:3141 127.0.0.1:3142 33 8589934592");
     CHECK(metered.links.back().tx_limit == 8589934592ULL);
     CHECK(metered.links.back().path.penalty_ms == 33);
     CHECK(parse(base + "rule ::1/128 best 1").policy_for(asio::ip::make_address("::1")));
@@ -326,7 +327,7 @@ void configs() {
           "path 2 b ::1:201 [::1]:20", "path 2 a 127.0.0.1:2 127.0.0.1:3 0 -1",
           "path 2 a 127.0.0.1:2 127.0.0.1:3 0 18446744073709551616",
           "path 2 a 127.0.0.1:0 127.0.0.1:3"}) {
-        rejects([&] { parse(base + rules + extra); });
+        rejects([&] { parse(configured + extra); });
     }
     CHECK(parse("role relay\nprotocol tcp\nlisten 127.0.0.1:44\nleft 127.0.0.1:0\nright [::1]:33")
               .role == Role::relay);
@@ -338,10 +339,11 @@ void configs() {
         parse(
             "role relay\nprotocol tcp\nlisten 127.0.0.1:22\nleft 127.0.0.1:0\nright 127.0.0.1:22");
     });
+    const auto second_path = configured + "path 2 b ";
     for (const std::string path :
          {"127.0.0.1:1101 127.0.0.1:44", "0.0.0.0:1101 127.0.0.1:44", "127.0.0.1:43 127.0.0.1:43",
           "127.0.0.1:42 127.0.0.1:8100", "127.0.0.1:8100 127.0.0.1:44"}) {
-        rejects([&] { parse(base + rules + "path 2 b " + path); });
+        rejects([&] { parse(second_path + path); });
     }
     rejects([] {
         parse("role exit\nprotocol tcp\nservice 0.0.0.0:80\nkey-file k\npath 1 a [::1]:22 [::1]:0");
@@ -349,7 +351,8 @@ void configs() {
     const std::string entry = "role entry\nprotocol tcp\nkey-file k\n"
                               "path 1 a 127.0.0.1:0 127.0.0.1:5500\n"
                               "rule 192.0.2.0/24 best 1\n";
-    const auto host = parse(entry + "service 192.0.2.10:18080");
+    const auto listener = entry + "service ";
+    const auto host = parse(listener + "192.0.2.10:18080");
     CHECK(host.policy_for(asio::ip::make_address("192.0.2.11")));
     CHECK(!host.policy_for(asio::ip::make_address("198.51.100.1")));
     CHECK(parse("role exit\nprotocol udp\nservice [2001:db8::2]:8080\nkey-file k\n"
@@ -357,7 +360,7 @@ void configs() {
               .role == Role::exit);
     for (const std::string bad : {"[::]:8080", "0.0.0.0:8080", "192.0.2.2:0", "224.0.0.1:80",
                                   "[ff02::1]:80", "[::ffff:127.0.0.1]:80"})
-        rejects([&] { parse(entry + "service " + bad); });
+        rejects([&] { parse(listener + bad); });
 }
 
 void service_config() {
@@ -383,9 +386,9 @@ void service_config() {
 void direct_config() {
     const std::string head = "role forward\n";
     const std::string first = "map both 127.0.0.1:3001 127.0.0.1:3002\n";
-    const auto c = parse(head + first +
-                         "map tcp [::1]:3003 127.0.0.1:3004 ::1/128\n"
-                         "max-flows 10\nconnect-ms 1000\nudp-idle-ms 4000\n");
+    const auto mapped = head + first;
+    const auto c = parse(mapped + "map tcp [::1]:3003 127.0.0.1:3004 ::1/128\n"
+                                  "max-flows 10\nconnect-ms 1000\nudp-idle-ms 4000\n");
     CHECK(c.role == Role::forward && c.direct.mappings.size() == 3);
     CHECK(c.direct.connect_timeout == Millis{1000} && c.direct.udp_idle == Millis{4000});
     CHECK(c.direct.max_flows == 10);
@@ -415,7 +418,7 @@ void direct_config() {
           "map udp 127.0.0.1:1 127.0.0.1:2 127.0.0.1/32,",
           "map tcp [::1]:1 127.0.0.1:2 127.0.0.1/32",
           "map tcp 127.0.0.1:3002 127.0.0.1:3003\nmap tcp 127.0.0.1:3003 127.0.0.1:3001"})
-        rejects([&] { parse(head + first + extra); });
+        rejects([&] { parse(mapped + extra); });
 }
 
 void mesh_planner(const fs::path& temp) {

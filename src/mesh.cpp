@@ -118,7 +118,7 @@ Circuit circuit(const Mesh& m, std::vector<std::string> names, unsigned cost) {
     Path path{static_cast<PathId>(m.routes.size() + 1), "direct", cost};
     for (const auto& name : names) {
         if (!path.chain.empty())
-            path.chain += ">";
+            path.chain += '>';
         path.chain += name;
         const auto& node = m.nodes.at(name);
         if (!node.domain.empty()) {
