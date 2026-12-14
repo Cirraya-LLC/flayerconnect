@@ -147,6 +147,8 @@ Config read_config(std::istream& input) {
                 c.right = endpoint(args[0]);
             else if (key == "probe-ms")
                 c.interval = Millis{number(args[0], 50, 5000)};
+            else if (key == "idle-probe-ms")
+                c.idle_interval = Millis{number(args[0], 50, 60000)};
             else
                 throw Error("unknown directive or invalid value");
         } catch (const std::exception& e) {
@@ -157,6 +159,8 @@ Config read_config(std::istream& input) {
         throw Error("reading config failed");
     if (!fields.contains("role") || !fields.contains("protocol"))
         throw Error("role and protocol required");
+    if (fields.contains("idle-probe-ms") && c.idle_interval < c.interval)
+        throw Error("idle-probe-ms must be at least probe-ms");
     const bool tcp = c.protocol == Protocol::tcp;
     if (c.role == Role::relay) {
         if (!c.links.empty() || !c.rules.empty() || fields.size() != 5 ||

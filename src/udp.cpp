@@ -30,6 +30,8 @@ public:
     }
 
 private:
+    bool has_flows() const override { return !flows_.empty(); }
+
     void read_client() {
         listener_.async_receive_from(
             asio::buffer(buffer_), client_, [this](Error ec, std::size_t n) {

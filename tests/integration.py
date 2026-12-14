@@ -102,11 +102,13 @@ left {LOCAL}:{client}
 right {LOCAL}:{server}""",
         )
 
-    def start(self, rules, first_budget=None, external_a=False, issuer=None):
+    def start(self, rules, first_budget=None, external_a=False, issuer=None, idle=None):
         if not external_a:
             self.a = self.relay(0, "a")
         self.b = self.relay(1, "b")
         base = "key-file test.key\nprobe-ms 75\n"
+        if idle is not None:
+            base += f"idle-probe-ms {idle}\n"
         if issuer:
             base += f"permit {issuer} test.permit\n"
         entry = f"role entry\nservice {LOCAL}:{self.app}\n{base}{rules}\n"
@@ -303,6 +305,55 @@ def quota_test(lab, target):
         "budget overflow or further probes after quota exhaustion",
     )
     print("First path stopped at", final, "of", budget, "encrypted bytes")
+
+
+def idle_test(lab, target):
+    lab.start("rule 127.0.0.1/32 adaptive 1,2", idle=10000)
+    for child in (lab.entry, lab.exit):
+        child.wait("probe-mode idle interval_ms=10000")
+    tcp = lab.protocol == "tcp"
+    # Exceed the TCP transport's normal 3 s no-response timeout. The quiet
+    # interval must not evict a healthy link or defer the return to fast probes.
+    time.sleep(3.2 if tcp else 1.0)
+    if tcp:
+        lab.a.process.send_signal(signal.SIGSTOP)
+    else:
+        lab.a.stop()
+        count = lab.a.stats()["relayed"]
+        check(0 < count <= 16, f"unexpected probe traffic while idle: {count}")
+        print(f"{count} UDP probe records forwarded on path 1 including warmup")
+    with (
+        socket.socket(socket.AF_INET, lab.kind) as client,
+        contextlib.ExitStack() as stack,
+    ):
+        client.settimeout(2)
+        client.connect((LOCAL, lab.app))
+        if tcp:
+            origin = stack.enter_context(target.accept()[0])
+            origin.settimeout(2)
+
+        def exchange(payload):
+            if not tcp:
+                return udp_roundtrip(client, target, payload)
+            client.sendall(payload)
+            check(read_exact(origin, len(payload)) == payload, "TCP wake-up")
+            origin.sendall(payload)
+            check(read_exact(client, len(payload)) == payload, "TCP wake-up reply")
+
+        first = exchange(b"wake")
+        for child in (lab.entry, lab.exit):
+            child.wait("probe-mode active interval_ms=75", timeout=2)
+            child.wait("path-down id=1", timeout=2)
+            child.wait("primary=2 secondary=0", timeout=2)
+            check(
+                "path-down id=2" not in child.log.read_text(), "healthy path timed out"
+            )
+        check(exchange(b"after cut") == first, "flow changed after waking")
+        if tcp:
+            lab.a.stop(crash=True)
+            expect_quiet(target)
+    for stats in lab.finish():
+        check(stats["opened"] == 1 and stats["unsent"] == 0, "wake-up lost a flow")
 
 
 def users_test(lab, target):
@@ -613,7 +664,9 @@ def expiry_test(lab, target):
 
 def main(scenario):
     protocol = (
-        "tcp" if scenario in ("tcp", "blackhole", "concurrent", "permit") else "udp"
+        "tcp"
+        if scenario in ("tcp", "blackhole", "concurrent", "permit", "idle_tcp")
+        else "udp"
     )
     with tempfile.TemporaryDirectory(prefix="flayer-") as root:
         lab = Lab(root, protocol)
@@ -624,6 +677,9 @@ def main(scenario):
                 target.settimeout(6)
                 if protocol == "tcp":
                     target.listen()
+                if scenario in ("idle_udp", "idle_tcp"):
+                    idle_test(lab, target)
+                elif protocol == "tcp":
                     if scenario == "permit":
                         permit_test(lab, target)
                     elif scenario == "concurrent":

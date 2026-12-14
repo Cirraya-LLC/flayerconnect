@@ -52,6 +52,8 @@ public:
     }
 
 private:
+    bool has_flows() const override { return !flows_.empty(); }
+
     void accept() {
         listener_.async_accept([this](Error ec, Tcp::socket socket) {
             if (!ec) {

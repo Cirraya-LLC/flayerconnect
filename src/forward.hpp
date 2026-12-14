@@ -22,6 +22,7 @@ public:
 protected:
     virtual void receive(Frame) = 0;
     virtual void tick(Time) = 0;
+    virtual bool has_flows() const = 0;
     bool select(Route& flow, Time now);
     bool allowed(const Policy& policy) {
         check_expiry();
@@ -38,6 +39,7 @@ private:
     void apply(Mask);
     void check_expiry();
     void heartbeat();
+    void probe(Time now);
     bool incoming(std::size_t index, std::span<const Byte> packet);
     void down(std::size_t index);
     bool transmit(std::size_t index, const Frame& frame);
@@ -58,6 +60,9 @@ private:
     std::array<Usage, max_paths> usage_{};
     std::vector<std::unique_ptr<Transport>> links_;
     asio::steady_timer timer_;
+    unsigned warmup_probes_ = 4;
+    Time next_probe_{};
+    bool idle_ = false;
     std::uint64_t ping_ = 0, packets_ = 0, copies_ = 0, failed_ = 0, invalid_ = 0;
 };
 std::unique_ptr<Service> make_udp_forwarder(Loop&, const Config&);

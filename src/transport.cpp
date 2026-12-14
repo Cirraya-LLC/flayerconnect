@@ -68,8 +68,10 @@ public:
     void maintain(Time now) override {
         if (!enabled_)
             return;
-        if (pipe_ && now - pipe_->last_received > timeout_)
+        // A scheduled quiet interval alone is not a stalled connection.
+        if (pipe_ && last_probe_ - pipe_->last_received > timeout_)
             close(pipe_);
+        last_probe_ = now;
         if (acceptor_.is_open() || pipe_ || now < retry_)
             return;
         Tcp::socket s(io_);
@@ -167,6 +169,7 @@ private:
     Millis timeout_;
     bool enabled_ = true;
     Time retry_{};
+    Time last_probe_{};
     Tcp::acceptor acceptor_{io_};
     Ptr pipe_;
 };

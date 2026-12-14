@@ -26,7 +26,8 @@ void Health::probe(Path& path, Time now, std::uint64_t serial) {
     if (slot.serial)
         path.loss += (1.0 - path.loss) * 0.2;
     slot = {serial, now};
-    if (path.live && now - last_reply_ >= interval_ * 4)
+    // Count unanswered probes, not elapsed idle time between requests.
+    if (path.live && serial > latest_ && serial - latest_ > pending_.size())
         path.live = false;
 }
 
@@ -41,7 +42,6 @@ bool Health::reply(Path& path, Time now, std::uint64_t serial) {
     latest_ = serial;
     path.rtt_ms = path.live ? path.rtt_ms * 0.8 + sample * 0.2 : sample;
     path.loss *= 0.8;
-    last_reply_ = now;
     path.live = true;
     return true;
 }

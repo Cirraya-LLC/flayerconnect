@@ -95,6 +95,14 @@ void health() {
     CHECK(path.rtt_ms == 10);
     h.down(path);
     CHECK(!path.live && !h.reply(path, t + Millis{540}, 4));
+    h.probe(path, t + Millis{600}, 7);
+    CHECK(h.reply(path, t + Millis{610}, 7));
+    for (unsigned i = 8; i <= 11; ++i) {
+        h.probe(path, t + Millis{i * 10000}, i);
+        CHECK(path.live);
+    }
+    h.probe(path, t + Millis{120000}, 12);
+    CHECK(!path.live);
 }
 
 Config parse(std::string content) {
@@ -114,6 +122,7 @@ void configs() {
     CHECK(!c.policy_for(asio::ip::make_address("127.0.1.2")));
     CHECK(!c.policy_for(asio::ip::make_address("::1")));
     CHECK(!c.links.front().tx_limit);
+    CHECK(parse(base + rules + "idle-probe-ms 30000").idle_interval == Millis{30000});
     const auto metered =
         parse(base + rules + "path 2 a 127.0.0.1:3141 127.0.0.1:3142 33 8589934592");
     CHECK(metered.links.back().tx_limit == 8589934592ULL);
@@ -123,8 +132,8 @@ void configs() {
     for (const std::string extra :
          {"path 1 dc 127.0.0.1:2 127.0.0.1:3", "rule 0.0.0.0/0 best 2", "rule ::/0 best 1,1",
           "rule ::/0 best 1,", "role exit", "protocol tfp", "probe-ms -1", "probe-ms 0",
-          "rule 127.0.0.1/32 flood 1", "foo yes", "path 2 b ::1:201 [::1]:20",
-          "path 2 a 127.0.0.1:2 127.0.0.1:3 0 -1",
+          "idle-probe-ms 100", "idle-probe-ms 60001", "rule 127.0.0.1/32 flood 1", "foo yes",
+          "path 2 b ::1:201 [::1]:20", "path 2 a 127.0.0.1:2 127.0.0.1:3 0 -1",
           "path 2 a 127.0.0.1:2 127.0.0.1:3 0 18446744073709551616",
           "path 2 a 127.0.0.1:0 127.0.0.1:3"}) {
         rejects([&] { parse(base + rules + extra); });

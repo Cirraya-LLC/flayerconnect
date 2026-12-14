@@ -24,6 +24,8 @@ Forwarder::Forwarder(Loop& io, const Config& cfg)
 
 void Forwarder::apply(Mask enabled) {
     const Mask changed = enabled_ ^ enabled;
+    if (changed & enabled)
+        warmup_probes_ = 4;
     enabled_ = enabled;
     for (std::size_t i = 0; i < paths_.size(); ++i) {
         const Mask path = bit(paths_[i].id);
@@ -101,6 +103,28 @@ bool Forwarder::transmit(std::size_t i, const Frame& frame) {
 void Forwarder::heartbeat() {
     check_expiry();
     const auto now = Clock::now();
+    const bool idle = cfg_.idle_interval > cfg_.interval && !warmup_probes_ && !has_flows();
+    if (idle_ != idle) {
+        idle_ = idle;
+        std::cout << "probe-mode " << (idle ? "idle" : "active")
+                  << " interval_ms=" << (idle ? cfg_.idle_interval : cfg_.interval).count() << '\n';
+    }
+    if (!idle || now >= next_probe_) {
+        probe(now);
+        if (warmup_probes_)
+            --warmup_probes_;
+        next_probe_ = now + cfg_.idle_interval;
+    }
+    // Never slow down authorization, retransmissions or flow cleanup.
+    tick(now);
+    timer_.expires_after(cfg_.interval);
+    timer_.async_wait([this](Error ec) {
+        if (!ec)
+            heartbeat();
+    });
+}
+
+void Forwarder::probe(Time now) {
     ++ping_;
     for (std::size_t i = 0; i < paths_.size(); ++i) {
         if (!room(i, wire_bytes(overhead)))
@@ -113,12 +137,6 @@ void Forwarder::heartbeat() {
             std::cout << "path-down id=" << +path.id << '\n';
         transmit(i, Frame{Kind::ping, local_, {}, 0, ping_, {}, {}});
     }
-    tick(now);
-    timer_.expires_after(cfg_.interval);
-    timer_.async_wait([this](Error ec) {
-        if (!ec)
-            heartbeat();
-    });
 }
 
 bool Forwarder::incoming(std::size_t i, std::span<const Byte> packet) {

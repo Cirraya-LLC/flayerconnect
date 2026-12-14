@@ -45,6 +45,7 @@ struct Config {
     std::filesystem::path key;
     std::optional<PermitFile> permit;
     Millis interval{250};
+    Millis idle_interval{};
     std::vector<Link> links;
     std::vector<Rule> rules;
     Endpoint listen{}, left{}, right{};

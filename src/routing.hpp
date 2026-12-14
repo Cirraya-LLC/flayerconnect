@@ -61,7 +61,6 @@ private:
     };
     std::array<Outstanding, 4> pending_{};
     Millis interval_;
-    Time last_reply_{};
     std::uint64_t latest_ = 0;
 };
 
