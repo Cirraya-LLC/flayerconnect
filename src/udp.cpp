@@ -25,6 +25,14 @@ public:
     UdpForwarder(Loop& io, const Config& c) : Forwarder(io, c) { remap(c); }
 
 private:
+    void forget_peer() override {
+        while (!flows_.empty()) {
+            auto f = flows_.begin()->second;
+            close(*f);
+        }
+        window_ = {};
+    }
+
     void remap(const Config& next) override {
         if (entry())
             replace_listeners(

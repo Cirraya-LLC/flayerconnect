@@ -138,8 +138,9 @@ right {LOCAL}:{server}""",
         standby=None,
         entry_services=None,
         exit_services=None,
+        direct_a=False,
     ):
-        if not external_a:
+        if not external_a and not direct_a:
             self.a = self.relay(0, "a")
         self.b = self.relay(1, "b")
         base = "key-file test.key\nprobe-ms 75\n"
@@ -158,6 +159,8 @@ right {LOCAL}:{server}""",
             prefix = f"path {i + 1} dc-{i} {LOCAL}:"
             port = 0 if self.protocol == "tcp" else client
             source = 0 if self.protocol == "tcp" else relay
+            if direct_a and i == 0:
+                relay, source = server, port
             limit = f" {first_budget}" if first_budget is not None and i == 0 else ""
             entry += f"{prefix}{port} {LOCAL}:{relay} {i * 100}{limit}\n"
             exit_cfg += f"{prefix}{server} {LOCAL}:{source} {i * 100}\n"

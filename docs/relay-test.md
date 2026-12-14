@@ -1,8 +1,8 @@
 # Relay outage experiment
 
-This is a narrow continuity test. Both application endpoints stay up. It does not
-test recovery of a crashed endpoint, moving a public IP address or replacing an
-application server.
+Both application endpoints stay up during the field experiment. Separate
+loopback tests exercise endpoint restarts. None of these tests move a public
+IP address or replace an application server transparently.
 
 ## Reproduce on loopback
 
@@ -44,11 +44,21 @@ unprivileged processes. They do not change host routes or firewall rules.
   and renewal with UDP.
 - `concurrent` exercises 12 simultaneous TCP streams, including independent
   half-closes, while one relay disappears.
+- `services_tcp` and `services_udp` check port isolation, source rules and
+  different path choices while several services use the same tunnel.
+- `reconfigure_tcp` and `reconfigure_udp` change live services, rules, standby
+  flags and budgets. They check rollback after a failed bind or key change.
+- `restart_tcp` and `restart_udp` kill and restart one endpoint at a time.
+  The surviving process must recover for new sessions. The TCP case combines a
+  direct path with a relay. A local UDP fixture replays old probes and data
+  after a restart, including when both current paths are down.
+- `direct` tests plain port mappings, shared TCP and UDP listeners, source
+  restrictions, limits, reloads and half-close behavior without a tunnel.
 - `users` uses three Linux loopback addresses on one entry. It checks independent
   route sets, default denial, and the surviving client's original target socket.
 - `metered_loopback` runs the small field-test fixture below on the local machine.
-  All scenarios except this fixture and the delayed leg of `latency` use the
-  native relay where a relay is needed.
+  The custom relays in this fixture, `restart_udp` and `latency` are Python.
+  The other relays run the native executable.
 
 ## Sustained duplex transfer
 

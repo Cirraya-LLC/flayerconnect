@@ -128,9 +128,25 @@ void Forwarder::check_expiry() {
 
 void Forwarder::down(std::size_t i) {
     auto& path = paths_[i];
-    if (path.live)
+    if (path.live) {
         std::cout << "path-down id=" << +path.id << '\n';
+        if (cfg_.protocol == Protocol::tcp)
+            wake_probes();
+    }
     health_[i].down(path);
+}
+
+bool Forwarder::any_live() const {
+    return std::ranges::any_of(paths_, [](const Path& p) { return p.live; });
+}
+
+void Forwarder::wake_probes() {
+    // Bound wakeups even when a relay repeats a valid but old initial probe.
+    const auto now = Clock::now();
+    if (now >= next_wake_) {
+        warmup_probes_ = 8;
+        next_wake_ = now + std::max(cfg_.idle_interval, cfg_.interval * 8);
+    }
 }
 
 std::size_t Forwarder::wire_bytes(std::size_t size) const {
@@ -191,6 +207,8 @@ void Forwarder::heartbeat() {
 
 void Forwarder::probe(Time now) {
     ++ping_;
+    if (any_live())
+        pinned_through_ = ping_;
     for (std::size_t i = 0; i < paths_.size(); ++i) {
         if (!room(i, wire_bytes(overhead)))
             continue;
@@ -213,21 +231,44 @@ bool Forwarder::incoming(std::size_t i, std::span<const Byte> packet) {
         return false;
     }
     auto f = codec_.open(path.id, packet);
-    if (!f || (f->kind != Kind::ping && f->destination != local_) ||
-        (remote_ && *remote_ != f->source)) {
+    if (!f) {
         ++invalid_;
         return false;
     }
+    const bool changed = remote_ && *remote_ != f->source;
     if (f->kind == Kind::ping) {
+        if (changed || (!remote_ && idle_))
+            wake_probes();
+        // An old ping can be replayed. Never replace a peer on this evidence.
+        if (changed)
+            return true;
         transmit(i, Frame{Kind::pong, local_, f->source, 0, f->serial, {}, {}});
+        return true;
+    }
+    if (f->destination != local_) {
+        ++rejected_;
         return true;
     }
     if (f->kind == Kind::pong) {
         if (usage_[i].exhausted)
             return true;
+        // Only a response to a probe issued after all paths went down can
+        // replace the paired epoch. The local epoch and probe sequence stay
+        // unique for the life of this process, including across peer restarts.
+        if (changed && (f->serial <= pinned_through_ || any_live()))
+            return true;
         const bool live = path.live;
         if (health_[i].reply(path, Clock::now(), f->serial)) {
+            if (changed) {
+                forget_peer();
+                for (std::size_t other = 0; other < paths_.size(); ++other)
+                    if (other != i)
+                        down(other);
+                warmup_probes_ = 4;
+                std::cout << "peer-restarted\n";
+            }
             remote_ = f->source;
+            pinned_through_ = ping_;
             if (!live)
                 std::cout << "path-up id=" << +path.id << " rtt_ms=" << path.rtt_ms << '\n';
         }
@@ -235,7 +276,7 @@ bool Forwarder::incoming(std::size_t i, std::span<const Byte> packet) {
     }
     // A process restart changes the epoch. Old application frames must never
     // create a new target connection after either endpoint has restarted.
-    if (!remote_ || (f->policy.allowed & ~cfg_.mask())) {
+    if (!remote_ || changed || (f->policy.allowed & ~cfg_.mask())) {
         ++rejected_;
         return true;
     }

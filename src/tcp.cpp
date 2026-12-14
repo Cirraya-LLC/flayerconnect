@@ -49,6 +49,15 @@ public:
     TcpForwarder(Loop& io, const Config& c) : Forwarder(io, c) { remap(c); }
 
 private:
+    void forget_peer() override {
+        while (!flows_.empty()) {
+            auto f = flows_.begin()->second;
+            close(f, false);
+        }
+        closed_.clear();
+        opened_ids_ = {};
+    }
+
     void remap(const Config& next) override {
         if (entry())
             replace_listeners(

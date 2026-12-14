@@ -4,7 +4,7 @@
 
 [中文配置与运行指南](docs/guide.zh-CN.md) · [Relay outage experiment](docs/relay-test.md)
 
-FlayerConnect forwards a local TCP or UDP port over a pool of encrypted paths.
+FlayerConnect forwards TCP or UDP ports over a pool of encrypted paths.
 An entry and an exit keep the application sockets open while relays fail, recover
 or trade places. Each endpoint measures and selects paths locally. A relay has
 two fixed peers and no service key. No online controller is required.
@@ -15,7 +15,9 @@ control on 14 December 2026.
 This is a **research prototype** for trusted endpoints. Bind the entry to a specific
 local IP and restrict its source CIDRs. The exit connects only to its configured
 target. The encrypted portion runs between entry and exit. Losing either endpoint,
-the target application or all paths can still interrupt service.
+the target application or all paths can still interrupt service. If one endpoint
+restarts with the original configuration, the pair recovers automatically for
+new connections. Applications must reconnect interrupted TCP streams.
 
 ## Build and test
 
@@ -77,7 +79,9 @@ be lost. Each endpoint can also limit encrypted bytes sent per path and
 probe less often when no flows are open.
 
 Numbered ports can share one set of encrypted paths and one probe schedule.
-Entry rules select a pool and mode by service ID and source CIDR. Optional signed permits
+Entry rules select a pool and mode by service ID and source CIDR. Send `SIGUSR2`
+to reload port mappings, source rules and path costs on a running endpoint.
+Unaffected connections stay open. Optional signed permits
 let a locally trusted issuer narrow or revoke access to paths without an
 online lookup. Both the peer list and the initial trust configuration are
 local. The [guide](docs/guide.zh-CN.md) covers configuration, counter semantics,

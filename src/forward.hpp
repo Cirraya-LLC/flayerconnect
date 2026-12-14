@@ -25,6 +25,7 @@ protected:
     virtual void tick(Time) = 0;
     virtual bool has_flows() const = 0;
     virtual void remap(const Config&) = 0;
+    virtual void forget_peer() = 0;
     std::uint64_t opened(ServiceId);
     void closed(ServiceId);
     void delivered(ServiceId, std::size_t bytes);
@@ -46,6 +47,8 @@ private:
     void check_expiry();
     void heartbeat();
     void probe(Time now);
+    bool any_live() const;
+    void wake_probes();
     bool incoming(std::size_t index, std::span<const Byte> packet);
     void down(std::size_t index);
     bool transmit(std::size_t index, const Frame& frame);
@@ -64,6 +67,8 @@ private:
     Mask enabled_ = 0;
     Epoch local_ = random_epoch();
     std::optional<Epoch> remote_;
+    std::uint64_t pinned_through_ = 0;
+    Time next_wake_{};
     std::vector<Path> paths_;
     std::vector<Health> health_;
     std::array<Usage, max_paths> usage_{};
