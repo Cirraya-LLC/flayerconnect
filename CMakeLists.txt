@@ -115,10 +115,12 @@ if(BUILD_TESTING)
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/affinity.py"
                     "$<TARGET_FILE:flayer>")
         set_tests_properties(affinity PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 10)
-        add_test(NAME ip_events
-            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/ip_events.py"
-                    "$<TARGET_FILE:flayer>")
-        set_tests_properties(ip_events PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60 RUN_SERIAL TRUE)
+        foreach(scenario IN ITEMS ip_events ip_network)
+            add_test(NAME ${scenario}
+                COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/${scenario}.py"
+                        "$<TARGET_FILE:flayer>")
+            set_tests_properties(${scenario} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60 RUN_SERIAL TRUE)
+        endforeach()
     endif()
     add_test(NAME metered_loopback
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/path_smoke.py"
