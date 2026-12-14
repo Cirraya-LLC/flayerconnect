@@ -56,7 +56,7 @@ public:
         : io_(io), link_(link), receiver_(std::move(receiver)),
           timeout_(std::max(Millis{3000}, config.interval * 8)) {
         if (config.role == Role::exit) {
-            acceptor_.emplace(io_, tcp_endpoint(link.bind));
+            acceptor_ = Tcp::acceptor(io_, tcp_endpoint(link.bind));
             accept();
         }
     }
@@ -70,7 +70,7 @@ public:
             return;
         if (pipe_ && now - pipe_->last_received > timeout_)
             close(pipe_);
-        if (acceptor_ || pipe_ || now < retry_)
+        if (acceptor_.is_open() || pipe_ || now < retry_)
             return;
         Tcp::socket s(io_);
         const auto local = tcp_endpoint(link_.bind);
@@ -99,7 +99,7 @@ public:
     }
 
 private:
-    void close(Ptr p) {
+    void close(const Ptr& p) {
         if (pipe_ != p)
             return;
         Error ignored;
@@ -109,7 +109,7 @@ private:
         receiver_.down();
     }
     void accept() {
-        acceptor_->async_accept([this](Error ec, Tcp::socket s) {
+        acceptor_.async_accept([this](Error ec, Tcp::socket s) {
             if (!ec && enabled_ && !pipe_ &&
                 s.remote_endpoint(ec).address() == link_.peer.address && !ec) {
                 pipe_ = std::make_shared<Pipe>(std::move(s));
@@ -119,7 +119,7 @@ private:
                 accept();
         });
     }
-    void start(Ptr p) {
+    void start(const Ptr& p) {
         Error ec;
         p->socket.set_option(Tcp::no_delay(true), ec);
         if (ec)
@@ -167,7 +167,7 @@ private:
     Millis timeout_;
     bool enabled_ = true;
     Time retry_{};
-    std::optional<Tcp::acceptor> acceptor_;
+    Tcp::acceptor acceptor_{io_};
     Ptr pipe_;
 };
 
@@ -272,7 +272,8 @@ private:
 };
 } // namespace
 
-std::unique_ptr<Transport> connect_link(Loop& io, const Config& c, Link link, Receiver receiver) {
+std::unique_ptr<Transport> connect_link(Loop& io, const Config& c, const Link& link,
+                                        Receiver receiver) {
     if (c.protocol == Protocol::udp)
         return std::make_unique<UdpLink>(io, link, std::move(receiver));
     return std::make_unique<TcpLink>(io, c, link, std::move(receiver));

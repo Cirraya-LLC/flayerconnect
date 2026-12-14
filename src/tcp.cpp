@@ -46,14 +46,14 @@ class TcpForwarder final : public Forwarder {
 public:
     TcpForwarder(Loop& io, const Config& c) : Forwarder(io, c) {
         if (entry()) {
-            listener_.emplace(io, tcp_endpoint(c.service));
+            listener_ = Tcp::acceptor(io, tcp_endpoint(c.service));
             accept();
         }
     }
 
 private:
     void accept() {
-        listener_->async_accept([this](Error ec, Tcp::socket socket) {
+        listener_.async_accept([this](Error ec, Tcp::socket socket) {
             if (!ec) {
                 const auto remote = socket.remote_endpoint(ec);
                 const auto policy = cfg_.policy_for(remote.address());
@@ -278,7 +278,7 @@ private:
         }
     }
 
-    std::optional<Tcp::acceptor> listener_;
+    Tcp::acceptor listener_{io_};
     ReplayWindow opened_ids_;
     std::map<std::uint64_t, Ptr> flows_;
     std::map<std::uint64_t, Closed> closed_;

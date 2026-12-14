@@ -55,8 +55,9 @@ void Forwarder::reload() {
 
 void Forwarder::check_expiry() {
     if (permit_ && enabled_ && unix_seconds() >= permit_->expires) {
+        const auto revision = permit_->revision;
         apply(0);
-        std::cout << "permit-expired revision=" << permit_->revision << '\n';
+        std::cout << "permit-expired revision=" << revision << '\n';
     }
 }
 

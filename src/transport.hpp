@@ -16,10 +16,10 @@ using Tcp = asio::ip::tcp;
 using Udp = asio::ip::udp;
 using Error = std::error_code;
 using Loop = asio::io_context;
-inline Tcp::endpoint tcp_endpoint(Endpoint ep) {
+inline Tcp::endpoint tcp_endpoint(const Endpoint& ep) {
     return {ep.address, ep.port};
 }
-inline Udp::endpoint udp_endpoint(Endpoint ep) {
+inline Udp::endpoint udp_endpoint(const Endpoint& ep) {
     return {ep.address, ep.port};
 }
 
@@ -35,7 +35,7 @@ public:
     virtual void maintain(Time) {}
     virtual void enable(bool) {}
 };
-std::unique_ptr<Transport> connect_link(Loop&, const Config&, Link, Receiver);
+std::unique_ptr<Transport> connect_link(Loop&, const Config&, const Link&, Receiver);
 
 class Service {
 public:
