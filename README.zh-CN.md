@@ -1,0 +1,48 @@
+<img src="assets/icon.svg" width="48" height="48" alt="">
+
+# FlayerConnect
+
+[English](README.md) · 简体中文
+
+FlayerConnect 用多条线路连接私有网络中的 TCP 和 UDP 服务。应用只需连接一个固定的本地端口。两端分别测量线路质量，切换中继时可以保留原有的应用连接。
+
+- **按服务和来源选路**。可单路优选、主备切换、双路复制，也可按权重分流。
+- **控制流量开销**。默认按需补发，服务器的流量包接近上限时可自动换路。
+- **在线更新节点池**。发布带签名的入口、中转和出口池变更，客户端继续使用原来的端口。
+
+## 编译
+
+需要 CMake 3.22+、Ninja、支持 C11 和 C++23 的编译器、独立版 Asio、pkg-config 和 libsodium 1.0.18+。控制台和测试还需要 Python 3.10+。
+
+- **Debian 13** 执行 `sudo apt install g++ cmake ninja-build pkg-config libasio-dev libsodium-dev libcurl4-openssl-dev python3`。
+- **macOS** 安装 Xcode 命令行工具后执行 `brew install cmake ninja pkgconf asio libsodium python`。
+
+```sh
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+```
+
+## 在本机体验故障切换
+
+```sh
+./build/flayer gui --demo
+```
+
+控制台会启动两条回环线路和一条持续收发的 TCP 连接。停掉其中一个网关，观察拓扑图和流量计数，确认另一条线路接手。整个演示不需要公网服务器。在终端按 Ctrl+C 结束。
+
+| 用途 | 命令 |
+| --- | --- |
+| 新建加密隧道 | `./build/flayer gui` |
+| 打开纯终端菜单 | `./build/flayer menu` |
+| 对比省流补发与持续双发 | `./build/flayer lab tcp` |
+| 在本机直接转发 TCP 和 UDP，不附加加密 | `./build/flayer forward both 127.0.0.1:18080 127.0.0.1:8080` |
+| 运行测试 | `ctest --test-dir build --output-on-failure` |
+
+**部署边界**。当前版本是面向可信端点的研究原型。隧道默认使用 XChaCha20-Poly1305 加密入口到出口的流量，应用到入口、出口到目标的两段需另行保护。端点退出或所有路径同时失效仍可能中断会话。
+
+## 使用指南
+
+- **开始使用**　[图形控制台](docs/panel.zh-CN.md) · [纯终端](docs/terminal.zh-CN.md) · [配置与运行](docs/guide.zh-CN.md)
+- **管理线路**　[节点池订阅与逐段选路](docs/pool.zh-CN.md) · [多 IP 自动选路](docs/ip-pool.zh-CN.md) · [服务器流量包](docs/traffic.zh-CN.md)
+- **组网与容错**　[多跳组网](docs/mesh.zh-CN.md) · [NAT 与中继](docs/nat.zh-CN.md) · [网关故障保护](docs/protect.zh-CN.md) · [省流与恢复](docs/economy.zh-CN.md)
+- **诊断与性能**　[本机网络与故障预演](docs/diagnostics.zh-CN.md) · [硬件优化](docs/hardware.zh-CN.md) · [Linux eBPF 与 XDP](docs/kernel.zh-CN.md) · [中继故障实验记录（英文）](docs/relay-test.md)

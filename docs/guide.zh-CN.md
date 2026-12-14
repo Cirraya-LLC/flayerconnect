@@ -55,7 +55,7 @@ PID=$!
 
 ## 先试一次切换
 
-按 [README](../README.md) 编译，在仓库根目录执行。整个演示都使用本机回环。
+按 [README](../README.zh-CN.md#编译) 编译，在仓库根目录执行。整个演示都使用本机回环。
 
 1. 在第一个终端运行 `python3 -m http.server 8080 --bind 127.0.0.1 --directory docs`。
 2. 在第二个终端运行 `python3 examples/loopback.py tcp 18080 8080`。脚本创建临时密钥和配置，启动两个中继、出口和入口，等入口和出口的两条线路都显示 `path-up`。

@@ -1,6 +1,6 @@
 # 纯终端入门
 
-先按 [README](../README.md) 编译。在仓库根目录执行
+先按 [README](../README.zh-CN.md#编译) 编译。在仓库根目录执行
 
 ```sh
 ./build/flayer
