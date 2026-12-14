@@ -9,6 +9,9 @@ An entry and an exit keep the application sockets open while relays fail, recove
 or trade places. Each endpoint measures and selects paths locally. A relay has
 two fixed peers and no service key. No online controller is required.
 
+Planning began around September 2026. The first prototype entered version
+control on 14 December 2026.
+
 This is a **research prototype** for trusted endpoints. Bind the entry to a specific
 local IP and restrict its source CIDRs. The exit connects only to its configured
 target. The encrypted portion runs between entry and exit. Losing either endpoint,
