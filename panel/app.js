@@ -690,6 +690,7 @@ function traffic(n) {
       重传: s.retries,
       确认超时换路: s.early_switches,
       补发缓存超限: s.cache_evictions,
+      空闲跳过轮数: s.idle_ticks,
       发送失败: s.unsent,
       拒绝: s.rejected,
       无效帧: s.invalid,

@@ -565,6 +565,7 @@ def traffic(n):
     labels = {
         "early_switches": "确认超时换路",
         "cache_evictions": "补发缓存超限",
+        "idle_ticks": "空闲跳过轮数",
         "duplicates": "去重",
         "retries": "重传",
         "unsent": "发送失败",

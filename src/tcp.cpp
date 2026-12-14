@@ -139,6 +139,13 @@ private:
     }
 
     bool has_flows() const override { return !flows_.empty(); }
+    bool can_idle() const override {
+        return std::ranges::all_of(flows_, [](const auto& item) {
+            const auto& f = *item.second;
+            return f.route.policy.mode == Mode::economy && f.connected && f.pending.empty() &&
+                   !f.writing && f.waiting.empty();
+        });
+    }
 
     void accept(ServiceId id, Tcp::socket socket, const Address& source) {
         const auto policy = cfg_.policy_for(source, id);
@@ -296,13 +303,17 @@ private:
         });
     }
 
-    void confirm(const Ptr& f, std::uint64_t serial) {
+    void confirm(const Ptr& f, std::uint64_t serial, PathId path) {
         if (serial > f->tx)
             return abort(f);
         if (f->pending.empty() || serial < f->pending.front().serial)
             return;
-        while (!f->pending.empty() && f->pending.front().serial <= serial)
+        while (!f->pending.empty() && f->pending.front().serial <= serial) {
+            const auto& item = f->pending.front();
+            if (item.serial == serial && item.path == path && !item.requested)
+                received_feedback(path);
             f->pending.pop_front();
+        }
         f->progress = Clock::now();
         f->backoff = Millis{500};
         f->retry = f->progress + f->backoff;
@@ -390,7 +401,7 @@ private:
         case Kind::reset:
             return close(f, false);
         case Kind::ack:
-            return confirm(f, message.serial);
+            return confirm(f, message.serial, path);
         case Kind::gap: {
             auto found = std::ranges::find(f->pending, message.serial, &Segment::serial);
             if (found == f->pending.end() || found->requested)
@@ -401,9 +412,9 @@ private:
             // TCP acknowledgements are cumulative. Segments queued behind
             // this gap cannot be acknowledged before the repair arrives.
             const auto ready = Clock::now() + recovery_wait(f->route.choice.primary);
-            for (auto it = found; it != f->pending.end(); ++it)
-                if (it->deadline != Time{} && it->path == found->path)
-                    it->deadline = std::max(it->deadline, ready);
+            for (auto next = found; next != f->pending.end(); ++next)
+                if (next->deadline != Time{} && next->path == found->path)
+                    next->deadline = std::max(next->deadline, ready);
             return;
         }
         case Kind::open:

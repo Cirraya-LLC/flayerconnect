@@ -97,6 +97,13 @@ private:
     }
 
     bool has_flows() const override { return !flows_.empty(); }
+    bool can_idle() const override {
+        return waiting_.empty() && !cached_ && std::ranges::all_of(flows_, [](const auto& item) {
+                   const auto& f = *item.second;
+                   return f.route.policy.mode == Mode::economy &&
+                          (!f.recovery || !f.recovery->batch);
+               });
+    }
 
     void read_client(ServiceId id, const Udp::endpoint& client, std::span<const Byte> bytes) {
         const auto policy = cfg_.policy_for(client.address(), id);
@@ -359,7 +366,8 @@ private:
         arm(f, h);
     }
 
-    void receipt(const Frame& message, std::uint64_t high, std::span<const Byte> bits) {
+    void receipt(const Frame& message, std::uint64_t high, std::span<const Byte> bits,
+                 PathId path) {
         auto it = flows_.find(message.flow);
         if (it == flows_.end() || it->second->route.policy != message.policy ||
             !it->second->recovery)
@@ -373,6 +381,8 @@ private:
         while (!h.pending.empty() && h.pending.front().serial <= high) {
             const auto& p = h.pending.front();
             const auto age = datagram_distance(high, p.serial);
+            if (high == p.serial && path == p.path)
+                received_feedback(path);
             // Never infer a hole outside the authenticated bitmap. A repair
             // consumes the record even when the link fails a quota check.
             if (age < 64 && !(bits[age / 8] & (1u << (age % 8))) && now - p.sent < 1s &&
@@ -387,7 +397,7 @@ private:
 
     void receive(Frame message, PathId path) override {
         if (message.kind == Kind::receipt)
-            return receipt(message, message.serial, message.body);
+            return receipt(message, message.serial, message.body, path);
         // Check the serial before allocating a socket or touching the target.
         const auto index =
             message.policy.mode == Mode::economy ? datagram_index(message.serial) : message.serial;
@@ -404,7 +414,7 @@ private:
         f->last = Clock::now();
         std::span<const Byte> body = message.body;
         if (message.kind == Kind::datagram_receipt) {
-            receipt(message, decode(body), body.subspan(8, 8));
+            receipt(message, decode(body), body.subspan(8, 8), path);
             body = body.subspan(receipt_prefix);
         }
         bool success;

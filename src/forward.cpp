@@ -65,6 +65,7 @@ Forwarder::Forwarder(Loop& io, const Config& cfg)
 }
 
 std::uint64_t Forwarder::opened(ServiceId id) {
+    active_since_tick_ = true;
     auto& stats = ports_.at(id);
     ++stats.opened;
     ++stats.active;
@@ -76,11 +77,13 @@ void Forwarder::closed(ServiceId id) {
 }
 
 void Forwarder::delivered(ServiceId id, std::size_t bytes) {
+    active_since_tick_ = true;
     ++delivered_;
     ports_.at(id).delivered += bytes;
 }
 
 void Forwarder::sent(ServiceId id, std::size_t bytes) {
+    active_since_tick_ = true;
     ports_.at(id).sent += bytes;
 }
 
@@ -302,6 +305,7 @@ void Forwarder::check_expiry() {
 
 void Forwarder::down(std::size_t i) {
     auto& path = paths_[i];
+    suspect_ &= ~bit(path.id);
     if (path.live) {
         std::cout << "path-down id=" << +path.id << '\n';
         if (cfg_.outer() == Protocol::tcp)
@@ -511,7 +515,14 @@ void Forwarder::heartbeat() {
     notify_peer(now);
     if (!early_.empty())
         drain_early(now);
-    const bool idle = cfg_.idle_interval > cfg_.interval && !warmup_probes_ && !has_flows();
+    if (active_since_tick_) {
+        quiet_after_ = now + std::clamp(cfg_.interval * 8, Millis{1000}, Millis{5000});
+        active_since_tick_ = false;
+    }
+    // An open shell or an idle UDP mapping need not keep sending probes
+    // at the busy rate. Never sleep through queued traffic or a handshake.
+    const bool idle = cfg_.idle_interval > cfg_.interval && !warmup_probes_ && !suspect_ &&
+                      early_.empty() && (!has_flows() || (now >= quiet_after_ && can_idle()));
     if (idle_ != idle) {
         idle_ = idle;
         std::cout << "probe-mode " << (idle ? "idle" : "active")
@@ -522,14 +533,18 @@ void Forwarder::heartbeat() {
         if (warmup_probes_)
             --warmup_probes_;
         next_probe_ = now + cfg_.idle_interval;
-    } else if (!cfg_.access_key.empty() || !cfg_.punches.empty()) {
-        // Discovery and NAT leases have their own deadlines. A late first
-        // hop may miss the first registration just before the tunnel idles.
-        for (std::size_t i = 0; i < paths_.size(); ++i) {
-            const auto id = paths_[i].id;
-            if ((!cfg_.access_key.empty() || cfg_.punches.contains(id)) &&
-                !(peer_paused_ & bit(id)) && room(i, 0))
-                links_[i]->maintain(now);
+    } else {
+        ++idle_ticks_;
+        confirmed_ = 0;
+        if (!cfg_.access_key.empty() || !cfg_.punches.empty()) {
+            // Discovery and NAT leases have their own deadlines. A late first
+            // hop may miss the first registration just before the tunnel idles.
+            for (std::size_t i = 0; i < paths_.size(); ++i) {
+                const auto id = paths_[i].id;
+                if ((!cfg_.access_key.empty() || cfg_.punches.contains(id)) &&
+                    !(peer_paused_ & bit(id)) && room(i, 0))
+                    links_[i]->maintain(now);
+            }
         }
     }
     // Never slow down authorization, retransmissions or flow cleanup.
@@ -568,8 +583,10 @@ void Forwarder::observe_transport(std::size_t i, Time now) {
 void Forwarder::probe(Time now) {
     ++ping_;
     rank_dirty_ = true;
-    const Mask quiet = economical_ & ~busy_;
-    economical_ = busy_ = 0;
+    const Mask flexible = economical_ & ~(standard_ | suspect_);
+    const Mask quiet = flexible & ~busy_;
+    const Mask active = flexible & busy_ & confirmed_;
+    economical_ = busy_ = confirmed_ = standard_ = 0;
     if (any_live())
         pinned_through_ = ping_;
     for (std::size_t i = 0; i < paths_.size(); ++i) {
@@ -578,19 +595,28 @@ void Forwarder::probe(Time now) {
             continue;
         links_[i]->maintain(now);
         auto& u = usage_[i];
-        if ((quiet & bit(paths_[i].id)) && !warmup_probes_ && paths_[i].live &&
-            paths_[i].loss < 0.02 && now < u.verify_at) {
-            ++u.quiet_skips;
-            continue;
-        }
-        u.verify_at = now + std::max(cfg_.interval, Millis{1000});
+        const auto b = bit(paths_[i].id);
         if (cfg_.outer() == Protocol::tcp && Kernel::active())
             observe_transport(i, now);
+        // Fresh end-to-end progress on this same leg can replace some
+        // liveness probes. Keep measuring RTT on a separate clock. One
+        // missed feedback interval restores normal probing immediately.
+        if (((quiet | active) & b) && !warmup_probes_ && paths_[i].live && paths_[i].loss < 0.02 &&
+            paths_[i].segment_loss < 0.02 && paths_[i].kernel_penalty_ms == 0) {
+            const auto interval =
+                quiet & b ? Millis{1000} : std::min(Millis{1000}, cfg_.interval * 4);
+            if (now - u.probed < interval) {
+                ++u.quiet_skips;
+                continue;
+            }
+        }
+        u.probed = now;
         auto& path = paths_[i];
         const bool was_live = path.live;
         const bool sent = transmit(i, Frame{Kind::ping, local_, {}, 0, ping_, {}, {}});
         health_[i].probe(path, now, ping_, sent);
         if (was_live && !path.live) {
+            suspect_ &= ~bit(path.id);
             links_[i]->lost_probes();
             std::cout << "path-down id=" << +path.id << '\n';
         }
@@ -670,6 +696,8 @@ bool Forwarder::incoming(std::size_t i, std::span<const Byte> packet) {
             return true;
         const bool live = path.live;
         if (health_[i].reply(path, Clock::now(), f->serial)) {
+            if (f->serial > usage_[i].verify_after)
+                suspect_ &= ~bit(path.id);
             rank_dirty_ = true;
             if (changed) {
                 clear_early();
@@ -730,13 +758,13 @@ bool Forwarder::select(Route& flow, Time now, bool silence) {
         rank_dirty_ = false;
     }
     const Choice next = flow.selector.select(table_, effective, now);
-    // Lower the cadence only on healthy, unused repair candidates.
-    // A single shared mask avoids a per-frame walk over large pools.
+    // One non-economy user keeps the configured cadence for shared paths.
+    // Shared masks avoid a per-frame walk over large pools.
     if (flow.policy.mode == Mode::economy) {
         economical_ |= effective.allowed;
         busy_ |= next.mask();
     } else
-        busy_ |= effective.allowed;
+        standard_ |= effective.allowed;
     if (next == flow.choice)
         return false;
     const auto old = flow.choice.primary;
@@ -805,6 +833,12 @@ bool Forwarder::recover(Route& route, PathId delayed, Time now) {
     select(route, now, true);
     if (!route.choice.primary || route.choice.primary == delayed)
         return false;
+    // Do not let the just-demoted path become a quiet reserve until
+    // a *new* probe confirms it or its normal health horizon expires.
+    if (!(suspect_ & bit(delayed))) {
+        usage_[table_.index(delayed)].verify_after = ping_;
+        suspect_ |= bit(delayed);
+    }
     ++early_switches_;
     return true;
 }
@@ -973,6 +1007,8 @@ void Forwarder::report() const {
               << " duplicates=" << duplicates_ << " packets=" << packets_
               << " duplicated=" << copies_ << " retries=" << retries_ << " unsent=" << failed_
               << " early_switches=" << early_switches_ << " cache_evictions=" << cache_evictions_
+              << " idle_probe=" << idle_ << " idle_ticks=" << idle_ticks_
+              << " probe_ms=" << (idle_ ? cfg_.idle_interval : cfg_.interval).count()
               << " rejected=" << rejected_ << " invalid=" << invalid_ << '\n';
 }
 

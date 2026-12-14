@@ -338,6 +338,12 @@ def diagnose(node, now=None):
                     f"线路 {p['id']}",
                     f"进程累计发送 {size(p['tx_bytes'])}，其中探测 {size(p['tx_probe_bytes'])}、补发 {size(p['repair_bytes'])}。含过去承载业务的用量。",
                 )
+    if summary.get("idle_probe"):
+        add(
+            "info",
+            "空闲探测",
+            f"当前每 {summary['probe_ms']} ms 检查一次线路。新业务到来后自动恢复活跃频率，登记与续租单独运行。",
+        )
     if summary.get("cache_evictions"):
         add(
             "warn",

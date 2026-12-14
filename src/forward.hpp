@@ -30,6 +30,7 @@ protected:
     virtual void receive(Frame, PathId) = 0;
     virtual void tick(Time) = 0;
     virtual bool has_flows() const = 0;
+    virtual bool can_idle() const = 0;
     virtual void remap(const Config&) = 0;
     virtual void forget_peer() = 0;
     virtual void report_flows() const = 0;
@@ -46,6 +47,7 @@ protected:
     void send(Route& flow, Kind kind, std::uint64_t serial, std::span<const Byte> data = {},
               PathId reply_on = 0, bool repair = false);
     Millis recovery_wait(PathId id) const;
+    void received_feedback(PathId path) { confirmed_ |= bit(path); }
     bool recover(Route& route, PathId delayed, Time now);
     void repair(Route& route, Kind kind, std::uint64_t serial, std::span<const Byte> data) {
         send(route, kind, serial, data, 0, true);
@@ -95,7 +97,8 @@ private:
         std::uint64_t header_tx{}, header_rx{}, cookie{};
         unsigned retransmits{}, timeouts{};
         std::uint64_t feedback_bytes{}, piggybacks{}, repair_bytes{}, repairs{}, quiet_skips{};
-        Time protect_until{}, verify_at{};
+        std::uint64_t verify_after{};
+        Time protect_until{}, probed{};
         bool exhausted = false;
     };
     struct PortUsage {
@@ -141,7 +144,10 @@ private:
     unsigned warmup_probes_ = 4;
     Time next_probe_{};
     bool idle_ = false;
-    Mask economical_ = 0, busy_ = 0;
+    bool active_since_tick_ = false;
+    Time quiet_after_{};
+    std::uint64_t idle_ticks_{};
+    Mask economical_ = 0, busy_ = 0, confirmed_ = 0, standard_ = 0, suspect_ = 0;
     std::uint64_t ping_ = pause_support, packets_ = 0, copies_ = 0, failed_ = 0, invalid_ = 0;
 };
 std::unique_ptr<Tunnel> make_udp_forwarder(Loop&, const Config&);
