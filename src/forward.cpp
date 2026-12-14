@@ -463,7 +463,8 @@ bool Forwarder::room(std::size_t i, std::size_t size) {
     return true;
 }
 
-bool Forwarder::transmit(std::size_t i, const Frame& frame, std::span<const Byte> data) {
+bool Forwarder::transmit(std::size_t i, const Frame& frame, std::span<const Byte> data,
+                         bool repair) {
     const auto size = wire_bytes(overhead + data.size()) + links_[i]->extra();
     if (!room(i, size) || !claim(i, size, 0))
         return false;
@@ -474,10 +475,24 @@ bool Forwarder::transmit(std::size_t i, const Frame& frame, std::span<const Byte
             q->refund(size);
         return false;
     }
-    usage_[i].tx += size;
-    usage_[i].payload += data.size();
+    auto& used = usage_[i];
+    used.tx += size;
     if (frame.kind == Kind::ping || frame.kind == Kind::pong)
-        usage_[i].probes += size;
+        used.probes += size;
+    else {
+        if (frame.kind == Kind::gap || frame.kind == Kind::receipt)
+            used.feedback_bytes += size;
+        else if (frame.kind == Kind::datagram_receipt) {
+            used.feedback_bytes += receipt_prefix;
+            used.payload += data.size() - receipt_prefix;
+            ++used.piggybacks;
+        } else
+            used.payload += data.size();
+        if (repair) {
+            used.repair_bytes += size;
+            ++used.repairs;
+        }
+    }
     return true;
 }
 
@@ -504,6 +519,15 @@ void Forwarder::heartbeat() {
         if (warmup_probes_)
             --warmup_probes_;
         next_probe_ = now + cfg_.idle_interval;
+    } else if (!cfg_.access_key.empty() || !cfg_.punches.empty()) {
+        // Discovery and NAT leases have their own deadlines. A late first
+        // hop may miss the first registration just before the tunnel idles.
+        for (std::size_t i = 0; i < paths_.size(); ++i) {
+            const auto id = paths_[i].id;
+            if ((!cfg_.access_key.empty() || cfg_.punches.contains(id)) &&
+                !(peer_paused_ & bit(id)) && room(i, 0))
+                links_[i]->maintain(now);
+        }
     }
     // Never slow down authorization, retransmissions or flow cleanup.
     tick(now);
@@ -541,6 +565,8 @@ void Forwarder::observe_transport(std::size_t i, Time now) {
 void Forwarder::probe(Time now) {
     ++ping_;
     rank_dirty_ = true;
+    const Mask quiet = economical_ & ~busy_;
+    economical_ = busy_ = 0;
     if (any_live())
         pinned_through_ = ping_;
     for (std::size_t i = 0; i < paths_.size(); ++i) {
@@ -548,6 +574,13 @@ void Forwarder::probe(Time now) {
             !room(i, wire_bytes(overhead) + links_[i]->extra()))
             continue;
         links_[i]->maintain(now);
+        auto& u = usage_[i];
+        if ((quiet & bit(paths_[i].id)) && !warmup_probes_ && paths_[i].live &&
+            paths_[i].loss < 0.02 && now < u.verify_at) {
+            ++u.quiet_skips;
+            continue;
+        }
+        u.verify_at = now + std::max(cfg_.interval, Millis{1000});
         if (cfg_.outer() == Protocol::tcp && Kernel::active())
             observe_transport(i, now);
         auto& path = paths_[i];
@@ -582,7 +615,7 @@ void Forwarder::drain_early(Time now) {
         if (!remote_ || !(live & enabled_ & frame.policy.allowed))
             early_.push_back(std::move(item));
         else
-            receive(std::move(frame));
+            receive(std::move(frame), item.path);
     }
 }
 
@@ -603,7 +636,7 @@ bool Forwarder::incoming(std::size_t i, std::span<const Byte> packet) {
     }
     const bool changed = remote_ && *remote_ != f->source;
     if (f->kind == Kind::ping) {
-        if (changed || (!remote_ && idle_))
+        if (changed || (idle_ && (!remote_ || !path.live)))
             wake_probes();
         // An old ping can be replayed. Never replace a peer on this evidence.
         if (changed)
@@ -666,10 +699,11 @@ bool Forwarder::incoming(std::size_t i, std::span<const Byte> packet) {
     // A fast entry may have received our authenticated pong before our own
     // probe reached it. Only hold authenticated UDP for this fresh local
     // epoch. A matching pong is still required before any target is opened.
-    if (!entry() && f->kind == Kind::datagram && (!remote_ || (cfg_.ip_pool && !path.live))) {
+    if (!entry() && (f->kind == Kind::datagram || f->kind == Kind::datagram_receipt) &&
+        (!remote_ || (cfg_.ip_pool && !path.live))) {
         const auto now = Clock::now();
         if (early_.size() < startup_limit)
-            early_.push_back({now + startup_wait, std::move(*f)});
+            early_.push_back({now + startup_wait, std::move(*f), path.id});
         else
             ++rejected_;
         if (remote_)
@@ -680,11 +714,11 @@ bool Forwarder::incoming(std::size_t i, std::span<const Byte> packet) {
         ++rejected_;
         return true;
     }
-    receive(std::move(*f));
+    receive(std::move(*f), path.id);
     return true;
 }
 
-bool Forwarder::select(Route& flow, Time now) {
+bool Forwarder::select(Route& flow, Time now, bool silence) {
     check_expiry();
     Policy effective = flow.policy;
     effective.allowed &= enabled_ & ~paused_ & ~peer_paused_;
@@ -693,20 +727,87 @@ bool Forwarder::select(Route& flow, Time now) {
         rank_dirty_ = false;
     }
     const Choice next = flow.selector.select(table_, effective, now);
+    // Lower the cadence only on healthy, unused repair candidates.
+    // A single shared mask avoids a per-frame walk over large pools.
+    if (flow.policy.mode == Mode::economy) {
+        economical_ |= effective.allowed;
+        busy_ |= next.mask();
+    } else
+        busy_ |= effective.allowed;
     if (next == flow.choice)
         return false;
+    const auto old = flow.choice.primary;
+    if (old && next.primary != old) {
+        const auto i = table_.index(old);
+        const auto mask = bit(old);
+        flow.previous = old;
+        ++flow.switches;
+        if (silence)
+            flow.reason = "feedback";
+        else if (!(enabled_ & mask))
+            flow.reason = "policy";
+        else if (paused_ & mask)
+            flow.reason = "quota";
+        else if (peer_paused_ & mask)
+            flow.reason = "peer-quota";
+        else if (usage_[i].exhausted)
+            flow.reason = "limit";
+        else if ((unavailable_devices_ & mask) || !cfg_.links[i].available)
+            flow.reason = "unavailable";
+        else if (!paths_[i].live)
+            flow.reason = "offline";
+        else if (paths_[i].standby)
+            flow.reason = "preferred";
+        else
+            flow.reason = "quality";
+    }
     flow.choice = next;
     std::cout << "route flow=" << flow.id << " primary=" << +next.primary
               << " secondary=" << +next.backup;
+    if (next.reserve)
+        std::cout << " reserve=" << +next.reserve;
     if (flow.policy.service)
         std::cout << " service=" << flow.policy.service;
     if (next.pool)
         std::cout << " stripe_mask=" << next.pool;
+    if (old && old != next.primary)
+        std::cout << " from_path=" << +old << " reason=" << flow.reason;
+    else if (!old && next.primary && flow.previous)
+        std::cout << " from_path=0 reason=restored";
     std::cout << '\n';
     return true;
 }
 
-void Forwarder::send(Route& route, Kind kind, std::uint64_t serial, std::span<const Byte> data) {
+Millis Forwarder::recovery_wait(PathId id) const {
+    // Allow for a full data/feedback round trip plus scheduling jitter.
+    // UDP batches receipts. Reserve an additional interval for that batch.
+    if (!id)
+        return Millis{250};
+    const auto& path = paths_[table_.index(id)];
+    const double margin = cfg_.protocol == Protocol::udp ? 45.0 : 16.0;
+    return Millis{static_cast<Millis::rep>(std::clamp(path.rtt_ms * 1.5 + margin, 60.0, 4000.0))};
+}
+
+bool Forwarder::recover(Route& route, PathId delayed, Time now) {
+    select(route, now);
+    if (!route.choice.primary || !delayed)
+        return false;
+    if (route.choice.primary != delayed)
+        return true;
+    if (!route.choice.reserve)
+        return false;
+    // One flow's missing receipts do not blacklist a whole server. Both
+    // permission and quota checks run again when the new path is selected.
+    route.selector.bypass(delayed, now + std::max(Millis{1000}, cfg_.interval * 5));
+    select(route, now, true);
+    if (!route.choice.primary || route.choice.primary == delayed)
+        return false;
+    ++early_switches_;
+    return true;
+}
+
+void Forwarder::send(Route& route, Kind kind, std::uint64_t serial, std::span<const Byte> data,
+                     PathId reply_on, bool repair) {
     if (route.policy.mode == Mode::stripe) {
         // Opening, acknowledgement and close records prefer the best RTT.
         // Charge only a selected leg, then try another on a full queue or cap.
@@ -738,6 +839,8 @@ void Forwarder::send(Route& route, Kind kind, std::uint64_t serial, std::span<co
     // Preflight all copies. Each failed check removes a path from consideration
     // so the datagram crossing a budget boundary can still use another route.
     auto mask = route.choice.mask();
+    if (route.policy.mode == Mode::economy && reply_on && reply_on == route.choice.reserve)
+        mask = bit(reply_on);
     for (;;) {
         bool reselect = false;
         for (Mask b = mask; b; b &= b - 1) {
@@ -761,7 +864,7 @@ void Forwarder::send(Route& route, Kind kind, std::uint64_t serial, std::span<co
     unsigned sent = 0;
     for (Mask b = mask; b; b &= b - 1) {
         const auto i = table_.index(static_cast<PathId>(std::countr_zero(b) + 1));
-        if (paths_[i].live && transmit(i, f, data))
+        if (paths_[i].live && transmit(i, f, data, repair))
             ++sent;
     }
     // Another local worker may claim the last bytes after preflight.
@@ -777,7 +880,7 @@ void Forwarder::send(Route& route, Kind kind, std::uint64_t serial, std::span<co
         notify_peer(Clock::now());
         for (Mask b = mask; b; b &= b - 1) {
             const auto i = table_.index(static_cast<PathId>(std::countr_zero(b) + 1));
-            if (paths_[i].live && transmit(i, f, data))
+            if (paths_[i].live && transmit(i, f, data, repair))
                 ++sent;
         }
     }
@@ -792,6 +895,17 @@ void Forwarder::report_route(const Route& r, const Address& client) const {
     std::cout << "session flow=" << r.id << " service=" << r.policy.service
               << " mode=" << mode_name(r.policy.mode) << " main_path=" << +r.choice.primary
               << " copy_path=" << +r.choice.backup << " selected_mask=" << r.choice.mask();
+    if (r.previous)
+        std::cout << " from_path=" << +r.previous << " reason=" << r.reason
+                  << " switches=" << r.switches;
+    if (r.policy.mode == Mode::economy) {
+        std::cout << " reserve_path=" << +r.choice.reserve
+                  << " recovery_ms=" << recovery_wait(r.choice.primary).count();
+        if (r.choice.reserve)
+            std::cout << " independent="
+                      << paths_[table_.index(r.choice.primary)].independent(
+                             paths_[table_.index(r.choice.reserve)]);
+    }
     if (entry())
         std::cout << " carrier=" << cfg_.carrier_for(client);
 }
@@ -838,7 +952,10 @@ void Forwarder::report() const {
                   << " tx_probe_bytes=" << usage.probes
                   << " tx_flow_bytes=" << usage.tx - usage.probes - usage.controls
                   << " tx_punch_bytes=" << usage.controls << " rx_punch_bytes=" << usage.control_rx
-                  << " tx_payload_bytes=" << usage.payload;
+                  << " tx_payload_bytes=" << usage.payload
+                  << " feedback_bytes=" << usage.feedback_bytes
+                  << " piggybacks=" << usage.piggybacks << " repair_bytes=" << usage.repair_bytes
+                  << " repairs=" << usage.repairs << " probes_saved=" << usage.quiet_skips;
         if (const auto total = Kernel::usage(path.id))
             std::cout << " l3_tx=" << total->tx << " l3_rx=" << total->rx
                       << " headers_tx=" << total->tx_headers << " headers_rx=" << total->rx_headers
@@ -849,6 +966,7 @@ void Forwarder::report() const {
     std::cout << "summary opened=" << opened_ << " delivered=" << delivered_
               << " duplicates=" << duplicates_ << " packets=" << packets_
               << " duplicated=" << copies_ << " retries=" << retries_ << " unsent=" << failed_
+              << " early_switches=" << early_switches_ << " cache_evictions=" << cache_evictions_
               << " rejected=" << rejected_ << " invalid=" << invalid_ << '\n';
 }
 

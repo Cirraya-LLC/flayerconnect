@@ -85,7 +85,9 @@ Mode mode_for(std::string_view mode) {
         return Mode::adaptive;
     if (mode == "stripe")
         return Mode::stripe;
-    throw Error("rule mode must be best, duplicate, adaptive or stripe");
+    if (mode == "economy")
+        return Mode::economy;
+    throw Error("rule mode must be best, economy, duplicate, adaptive or stripe");
 }
 
 bool points_to_self(const Endpoint& local, const Endpoint& other) {

@@ -131,7 +131,7 @@ if(BUILD_TESTING)
                  "${CMAKE_CURRENT_SOURCE_DIR}/tests/layers.py" "$<TARGET_FILE:flayer>" ${protocol} roaming)
         set_tests_properties(client_${protocol} PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
     endforeach()
-    foreach(scenario IN ITEMS direct via panel menu relay ip_quality udp_startup tunnels quotas kernel xdp publisher subscriptions)
+    foreach(scenario IN ITEMS direct via panel menu relay ip_quality udp_startup tunnels quotas kernel xdp publisher subscriptions recovery path_cost)
         add_test(NAME ${scenario}
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/${scenario}.py"
                     "$<TARGET_FILE:flayer>")

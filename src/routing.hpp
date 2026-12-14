@@ -23,7 +23,7 @@ constexpr Mask bit(PathId id) {
     return id >= 1 && id <= max_paths ? Mask{1} << (id - 1) : 0;
 }
 
-enum class Mode : std::uint8_t { best = 1, duplicate, adaptive, stripe };
+enum class Mode : std::uint8_t { best = 1, duplicate, adaptive, stripe, economy };
 constexpr const char* mode_name(Mode mode) {
     switch (mode) {
     case Mode::best:
@@ -34,6 +34,8 @@ constexpr const char* mode_name(Mode mode) {
         return "adaptive";
     case Mode::stripe:
         return "stripe";
+    case Mode::economy:
+        return "economy";
     }
     return "unknown";
 }
@@ -87,16 +89,22 @@ private:
     struct Outstanding {
         std::uint64_t serial = 0;
         Time sent{};
+        std::uint64_t tick = 0;
+        unsigned horizon = 0;
     };
-    std::array<Outstanding, 4> pending_{};
+    unsigned rounds(const Path& path) const;
+    // At 50 ms this also covers a one-second discovery window.
+    std::array<Outstanding, 20> pending_{};
     Millis interval_;
-    std::uint64_t latest_ = 0;
+    std::uint64_t latest_ = 0, tick_ = 0, last_reply_ = 0;
 };
 
 struct Choice {
     PathId primary = 0;
     PathId backup = 0;
     Mask pool = 0;
+    // Eligible for repair, but never included in the normal transmit mask.
+    PathId reserve = 0;
     Mask mask() const { return pool ? pool : bit(primary) | bit(backup); }
     bool operator==(const Choice&) const = default;
 };
@@ -130,6 +138,10 @@ public:
         return select(table, policy, now);
     }
     PathId stripe(std::span<const Path> paths, Mask pool, std::size_t bytes);
+    void bypass(PathId id, Time until) {
+        bypass_ = id;
+        bypass_until_ = until;
+    }
     void drop_credits() {
         credits_.reset();
         stripe_pool_ = 0;
@@ -140,8 +152,9 @@ public:
     }
 
 private:
-    PathId primary_ = 0;
+    PathId primary_ = 0, bypass_ = 0;
     Mask stripe_pool_ = 0;
+    Time bypass_until_{};
     Time hold_until_{};
     Time protect_until_{};
     // Only flows sending striped data need the per-path counters.

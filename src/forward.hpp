@@ -11,6 +11,9 @@ struct Route {
     Policy policy;
     Selector selector{};
     Choice choice{};
+    const char* reason = "initial";
+    std::uint32_t switches = 0;
+    PathId previous = 0;
 };
 
 class Forwarder : public Tunnel {
@@ -24,7 +27,7 @@ public:
     void segment_quality(PathId, double jitter, double loss) override;
 
 protected:
-    virtual void receive(Frame) = 0;
+    virtual void receive(Frame, PathId) = 0;
     virtual void tick(Time) = 0;
     virtual bool has_flows() const = 0;
     virtual void remap(const Config&) = 0;
@@ -35,12 +38,19 @@ protected:
     void closed(ServiceId);
     void delivered(ServiceId, std::size_t bytes);
     void sent(ServiceId, std::size_t bytes);
-    bool select(Route& flow, Time now);
+    bool select(Route& flow, Time now, bool silence = false);
     bool allowed(const Policy& policy) {
         check_expiry();
         return (policy.allowed & enabled_) != 0;
     }
-    void send(Route& flow, Kind kind, std::uint64_t serial, std::span<const Byte> data = {});
+    void send(Route& flow, Kind kind, std::uint64_t serial, std::span<const Byte> data = {},
+              PathId reply_on = 0, bool repair = false);
+    Millis recovery_wait(PathId id) const;
+    bool recover(Route& route, PathId delayed, Time now);
+    void repair(Route& route, Kind kind, std::uint64_t serial, std::span<const Byte> data) {
+        send(route, kind, serial, data, 0, true);
+        ++retries_;
+    }
     bool entry() const { return cfg_.role == Role::entry; }
     bool paired() const { return remote_.has_value(); }
     bool has_budget(const Policy& policy) const {
@@ -54,6 +64,7 @@ protected:
     Loop& io_;
     Config cfg_;
     std::uint64_t duplicates_ = 0, rejected_ = 0, retries_ = 0;
+    std::uint64_t cache_evictions_ = 0, early_switches_ = 0;
 
 private:
     void change_link(std::size_t i, const Link&, Mask active);
@@ -75,14 +86,16 @@ private:
     void wake_probes();
     bool incoming(std::size_t index, std::span<const Byte> packet);
     void down(std::size_t index);
-    bool transmit(std::size_t index, const Frame& frame, std::span<const Byte> data = {});
+    bool transmit(std::size_t index, const Frame& frame, std::span<const Byte> data = {},
+                  bool repair = false);
     bool room(std::size_t index, std::size_t size);
     std::size_t wire_bytes(std::size_t size) const;
     struct Usage {
         std::uint64_t tx = 0, rx = 0, probes = 0, payload = 0, controls = 0, control_rx = 0;
         std::uint64_t header_tx{}, header_rx{}, cookie{};
         unsigned retransmits{}, timeouts{};
-        Time protect_until{};
+        std::uint64_t feedback_bytes{}, piggybacks{}, repair_bytes{}, repairs{}, quiet_skips{};
+        Time protect_until{}, verify_at{};
         bool exhausted = false;
     };
     struct PortUsage {
@@ -106,6 +119,7 @@ private:
     struct Early {
         Time deadline;
         Frame frame;
+        PathId path;
     };
     std::vector<Early> early_;
     std::uint64_t pinned_through_ = 0;
@@ -126,6 +140,7 @@ private:
     unsigned warmup_probes_ = 4;
     Time next_probe_{};
     bool idle_ = false;
+    Mask economical_ = 0, busy_ = 0;
     std::uint64_t ping_ = pause_support, packets_ = 0, copies_ = 0, failed_ = 0, invalid_ = 0;
 };
 std::unique_ptr<Tunnel> make_udp_forwarder(Loop&, const Config&);

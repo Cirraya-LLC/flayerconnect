@@ -11,7 +11,20 @@ namespace flayer {
 using Byte = unsigned char;
 using Bytes = std::vector<Byte>;
 using Epoch = std::array<Byte, 16>;
-enum class Kind : Byte { ping = 1, pong, datagram, open, data, fin, ack, reset, pause };
+enum class Kind : Byte {
+    ping = 1,
+    pong,
+    datagram,
+    open,
+    data,
+    fin,
+    ack,
+    reset,
+    pause,
+    gap,
+    receipt,
+    datagram_receipt
+};
 
 struct Frame {
     Kind kind{};
@@ -24,6 +37,21 @@ struct Frame {
 };
 
 inline constexpr std::size_t udp_payload = 1100;
+inline constexpr std::size_t receipt_prefix = 16;
+
+// Economy UDP reuses the wire serial. The high bits remain unique across
+// all services for replay protection. The low bits count only this flow,
+// so interleaving other customers cannot create gaps or displace its ACKs.
+inline constexpr std::uint64_t max_datagram_index = (std::uint64_t{1} << 48) - 1;
+constexpr std::uint64_t datagram_serial(std::uint64_t index, std::uint16_t sequence) {
+    return (index << 16) | sequence;
+}
+constexpr std::uint64_t datagram_index(std::uint64_t serial) {
+    return serial >> 16;
+}
+constexpr unsigned datagram_distance(std::uint64_t high, std::uint64_t low) {
+    return static_cast<std::uint16_t>(high - low);
+}
 inline constexpr std::size_t tcp_chunk = 16384;
 inline constexpr std::size_t overhead = 24 + 16 + 1 + 16 + 16 + 8 + 8 + 1 + 4;
 constexpr std::size_t max_wire(Protocol p) {

@@ -1,6 +1,8 @@
 #include "forward.hpp"
 #include "listeners.hpp"
 
+#include <algorithm>
+#include <deque>
 #include <iostream>
 #include <map>
 
@@ -10,12 +12,35 @@ using namespace std::chrono_literals;
 constexpr std::size_t capacity = 512;
 using Buffer = std::array<Byte, udp_payload + 1>;
 
+// Keep a small sliding cache only for opt-in flows. Each receipt
+// describes just this flow's saved datagrams.
+struct Saved {
+    std::uint64_t serial;
+    PathId path;
+    Time sent;
+    Time due;
+    Bytes body;
+};
+
+struct Recovery {
+    explicit Recovery(Loop& io) : timer(io) {}
+    asio::steady_timer timer;
+    Time armed{}, reply_at{}, last_feedback{};
+    PathId reply_on{};
+    std::uint64_t high{}, recent{}, sent{}, confirmed{};
+    unsigned batch{};
+    std::deque<Saved> pending;
+};
+constexpr std::size_t flow_cache = 256, total_cache = 8192;
+constexpr auto receipt_delay = 35ms;
+
 struct DatagramFlow {
     explicit DatagramFlow(Loop& io) : upstream(io) {}
     Route route;
     Time last = Clock::now();
     Udp::endpoint client;
     Udp::socket upstream;
+    std::unique_ptr<Recovery> recovery;
 };
 
 // Entry flows share the listener's buffer. Each exit flow needs a buffer
@@ -113,7 +138,7 @@ private:
         }
         if (!waiting_.empty())
             drain_waiting(f.last);
-        send(f.route, Kind::datagram, ++serial_, bytes);
+        emit(f, bytes);
     }
 
     void drain_waiting(Time now) {
@@ -130,7 +155,7 @@ private:
             select(route, now);
             if (!route.choice.primary)
                 return false;
-            send(route, Kind::datagram, ++serial_, item.bytes);
+            emit(*it->second, item.bytes);
             return true;
         });
     }
@@ -170,9 +195,203 @@ private:
         return f;
     }
 
-    void receive(Frame message) override {
+    Recovery& history(DatagramFlow& f) {
+        if (!f.recovery)
+            f.recovery = std::make_unique<Recovery>(io_);
+        return *f.recovery;
+    }
+
+    void pop(Recovery& h) {
+        h.pending.pop_front();
+        --cached_;
+    }
+
+    static void encode(std::span<Byte> out, std::uint64_t n) {
+        for (unsigned i = 0; i < 8; ++i)
+            out[i] = static_cast<Byte>(n >> (i * 8));
+    }
+    static std::uint64_t decode(std::span<const Byte> in) {
+        std::uint64_t value = 0;
+        for (unsigned i = 0; i < 8; ++i)
+            value |= std::uint64_t{in[i]} << (i * 8);
+        return value;
+    }
+
+    static void answered(Recovery& h, Time now) {
+        h.batch = 0;
+        h.last_feedback = now;
+        h.reply_at = {};
+    }
+
+    void emit(DatagramFlow& f, std::span<const Byte> bytes) {
+        const bool economy = f.route.policy.mode == Mode::economy;
+        if (serial_ == max_datagram_index) {
+            // A fresh endpoint epoch is required before reusing a serial.
+            ++rejected_;
+            return;
+        }
+        auto serial = ++serial_;
+        if (economy) {
+            auto& h = history(f);
+            serial = datagram_serial(serial, static_cast<std::uint16_t>(h.sent + 1));
+            h.sent = serial;
+        }
+        // Include the receipt in a return datagram when possible. Retain
+        // the original application MTU and never reattach stale feedback
+        // when replaying a cached datagram.
+        if (f.recovery && f.recovery->batch && bytes.size() + receipt_prefix <= udp_payload &&
+            f.recovery->reply_on == f.route.choice.primary) {
+            auto& h = *f.recovery;
+            std::array<Byte, udp_payload> packet;
+            encode(packet, h.high);
+            encode(std::span(packet).subspan(8), h.recent);
+            std::ranges::copy(bytes, packet.begin() + receipt_prefix);
+            send(f.route, Kind::datagram_receipt, serial,
+                 std::span(packet).first(receipt_prefix + bytes.size()));
+            answered(h, Clock::now());
+        } else
+            send(f.route, Kind::datagram, serial, bytes);
+        const auto path = f.route.choice.primary;
+        if (!economy || !path || !has_budget(f.route.policy))
+            return;
+        auto& h = *f.recovery;
+        if (h.pending.size() == flow_cache) {
+            pop(h);
+            ++cache_evictions_;
+        }
+        if (cached_ == total_cache) {
+            ++cache_evictions_;
+            return;
+        }
+        const auto now = Clock::now();
+        h.pending.push_back({serial, path, now, now + std::min(1000ms, recovery_wait(path)),
+                             Bytes(bytes.begin(), bytes.end())});
+        ++cached_;
+        arm(f, h);
+    }
+
+    void arm(DatagramFlow& f, Recovery& h) {
+        auto due = h.reply_at;
+        if (!h.pending.empty() && (due == Time{} || h.pending.front().due < due))
+            due = h.pending.front().due;
+        if (due == Time{} || (h.armed != Time{} && h.armed <= due))
+            return;
+        h.armed = due;
+        h.timer.expires_at(due);
+        h.timer.async_wait([this, id = f.route.id, due](Error ec) {
+            if (ec)
+                return;
+            const auto item = flows_.find(id);
+            if (item == flows_.end() || !item->second->recovery ||
+                item->second->recovery->armed != due)
+                return;
+            expire(*item->second, Clock::now());
+        });
+    }
+
+    void feedback(DatagramFlow& f, Recovery& h, Time now) {
+        std::array<Byte, 8> bits{};
+        encode(bits, h.recent);
+        select(f.route, now);
+        send(f.route, Kind::receipt, h.high, bits, h.reply_on);
+        answered(h, now);
+    }
+
+    void expire(DatagramFlow& f, Time now) {
+        auto& h = *f.recovery;
+        h.armed = {};
+        if (!allowed(f.route.policy) || !has_budget(f.route.policy)) {
+            cached_ -= h.pending.size();
+            f.recovery.reset();
+            return;
+        }
+        if (h.reply_at != Time{} && h.reply_at <= now)
+            feedback(f, h, now);
+        if (!h.pending.empty() && h.pending.front().due <= now) {
+            const auto path = h.pending.front().path;
+            const bool changed = recover(f.route, path, now);
+            // A strict standby is not eligible until regular paths fail.
+            // Retain the short history while probes decide, without
+            // sending anything on a forbidden or out-of-quota leg.
+            auto& head = h.pending.front();
+            if (!changed && (f.route.policy.allowed & ~bit(path)) && now - head.sent < 1s) {
+                head.due = std::min(head.sent + 1s, now + std::min(cfg_.interval, 250ms));
+                return arm(f, h);
+            }
+            // With one permitted path, the next datagram may never come.
+            // Retry a silent tail once on that path, only when due.
+            const bool single =
+                !changed && f.route.choice.primary == path && f.route.policy.allowed == bit(path);
+            // One bounded replay on silence. Later traffic goes straight
+            // to the new path and does not join this batch.
+            while (!h.pending.empty() && h.pending.front().path == path) {
+                const auto& p = h.pending.front();
+                if ((changed || (single && p.due <= now)) && now - p.sent < 1s &&
+                    has_budget(f.route.policy))
+                    repair(f.route, Kind::datagram, p.serial, p.body);
+                else if (p.due > now)
+                    break;
+                pop(h);
+            }
+        }
+        arm(f, h);
+    }
+
+    void record(DatagramFlow& f, std::uint64_t serial, PathId path) {
+        auto& h = history(f);
+        const auto now = Clock::now();
+        const bool missing = h.high && serial > h.high && datagram_distance(serial, h.high) > 1;
+        if (serial > h.high) {
+            const auto advance = datagram_distance(serial, h.high);
+            h.recent = (!advance || advance >= 64 ? 0 : h.recent << advance) | 1;
+            h.high = serial;
+            h.reply_on = path;
+        } else if (datagram_distance(h.high, serial) < 64)
+            h.recent |= std::uint64_t{1} << datagram_distance(h.high, serial);
+        else
+            return;
+        if (!h.batch++)
+            h.reply_at = now + receipt_delay;
+        // A sparse or interactive stream gets a timely receipt. At high
+        // packet rates one authenticated bitmap covers a whole batch.
+        if (h.batch >= 32 || (missing && now - h.last_feedback >= 8ms))
+            feedback(f, h, now);
+        arm(f, h);
+    }
+
+    void receipt(const Frame& message, std::uint64_t high, std::span<const Byte> bits) {
+        auto it = flows_.find(message.flow);
+        if (it == flows_.end() || it->second->route.policy != message.policy ||
+            !it->second->recovery)
+            return;
+        auto& f = *it->second;
+        auto& h = *f.recovery;
+        if (high <= h.confirmed || high > h.sent || !(bits[0] & 1))
+            return;
+        h.confirmed = high;
+        const auto now = Clock::now();
+        while (!h.pending.empty() && h.pending.front().serial <= high) {
+            const auto& p = h.pending.front();
+            const auto age = datagram_distance(high, p.serial);
+            // Never infer a hole outside the authenticated bitmap. A repair
+            // consumes the record even when the link fails a quota check.
+            if (age < 64 && !(bits[age / 8] & (1u << (age % 8))) && now - p.sent < 1s &&
+                allowed(f.route.policy) && has_budget(f.route.policy)) {
+                select(f.route, now);
+                repair(f.route, Kind::datagram, p.serial, p.body);
+            }
+            pop(h);
+        }
+        arm(f, h);
+    }
+
+    void receive(Frame message, PathId path) override {
+        if (message.kind == Kind::receipt)
+            return receipt(message, message.serial, message.body);
         // Check the serial before allocating a socket or touching the target.
-        if (!window_.admit(message.serial)) {
+        const auto index =
+            message.policy.mode == Mode::economy ? datagram_index(message.serial) : message.serial;
+        if (!window_.admit(index)) {
             ++duplicates_;
             return;
         }
@@ -183,21 +402,33 @@ private:
             return;
         }
         f->last = Clock::now();
+        std::span<const Byte> body = message.body;
+        if (message.kind == Kind::datagram_receipt) {
+            receipt(message, decode(body), body.subspan(8, 8));
+            body = body.subspan(receipt_prefix);
+        }
         bool success;
         if (entry()) {
-            success = listeners_.at(f->route.policy.service)->send(f->client, message.body);
+            success = listeners_.at(f->route.policy.service)->send(f->client, body);
         } else {
             Error ec;
             success =
-                f->upstream.send(asio::buffer(message.body), 0, ec) == message.body.size() && !ec;
+                f->upstream.send(asio::buffer(body.data(), body.size()), 0, ec) == body.size() &&
+                !ec;
         }
-        if (success)
-            delivered(f->route.policy.service, message.body.size());
-        else
+        if (success) {
+            delivered(f->route.policy.service, body.size());
+            if (message.policy.mode == Mode::economy)
+                record(*f, message.serial, path);
+        } else
             ++rejected_;
     }
 
     void close(DatagramFlow& f) {
+        if (f.recovery) {
+            cached_ -= f.recovery->pending.size();
+            f.recovery.reset();
+        }
         closed(f.route.policy.service);
         if (f.upstream.is_open()) {
             Error ec;
@@ -227,6 +458,7 @@ private:
     std::vector<Waiting> waiting_;
     ReplayWindow window_;
     std::uint64_t serial_ = 0;
+    std::size_t cached_ = 0;
     std::map<std::uint64_t, Ptr> flows_;
     std::map<std::pair<ServiceId, Udp::endpoint>, Ptr> clients_;
     std::map<ServiceId, std::shared_ptr<UdpListener>> listeners_;

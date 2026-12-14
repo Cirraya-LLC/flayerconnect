@@ -9,27 +9,45 @@ bool ReplayWindow::admit(std::uint64_t serial) {
     return fc_admit(&window_, serial) != 0;
 }
 
+unsigned Health::rounds(const Path& path) const {
+    // A low probe interval must not disqualify a healthy high-RTT fallback.
+    // Keep the original four rounds for low-latency paths. In cold start,
+    // leave enough room for the first slow response to reveal its own RTT.
+    const auto ms = path.live ? static_cast<unsigned>(path.rtt_ms * 1.5) : 1000u;
+    const auto step = static_cast<unsigned>(interval_.count());
+    return std::clamp((ms + step - 1u) / step + unsigned(path.live), 4u, 20u);
+}
+
 void Health::probe(Path& path, Time now, std::uint64_t serial, bool sent) {
-    auto& slot = pending_[serial % pending_.size()];
-    if (slot.serial)
-        path.loss += (1.0 - path.loss) * 0.2;
-    // A TCP link may still be connecting. Only transmitted requests can
-    // contribute to probe loss or receive an authenticated answer.
-    slot = sent ? Outstanding{serial, now} : Outstanding{};
-    // Unusable queues must still age out, even if no new probe could be sent.
-    if (path.live && serial > latest_ && serial - latest_ > pending_.size())
+    ++tick_;
+    for (auto& s : pending_) {
+        if (s.serial && (tick_ - s.tick >= s.horizon || now - s.sent >= interval_ * s.horizon)) {
+            path.loss += (1.0 - path.loss) * 0.2;
+            s.serial = 0;
+        }
+    }
+    const auto horizon = rounds(path);
+    // Count actual scheduled attempts, not the shared serial. A quiet
+    // reserve can intentionally skip many heartbeat cycles.
+    if (path.live && tick_ - last_reply_ > horizon)
         path.live = false;
+    if (sent)
+        pending_[tick_ % pending_.size()] = {serial, now, tick_, horizon};
 }
 
 bool Health::reply(Path& path, Time now, std::uint64_t serial) {
-    auto& slot = pending_[serial % pending_.size()];
-    if (!serial || slot.serial != serial || now < slot.sent || now - slot.sent >= interval_ * 4)
+    if (!serial)
         return false;
-    const auto sample = std::chrono::duration<double, std::milli>(now - slot.sent).count();
-    slot.serial = 0;
+    const auto found = std::ranges::find(pending_, serial, &Outstanding::serial);
+    if (found == pending_.end() || now < found->sent ||
+        now - found->sent >= interval_ * found->horizon)
+        return false;
+    const auto sample = std::chrono::duration<double, std::milli>(now - found->sent).count();
+    found->serial = 0;
     if (serial <= latest_)
         return true;
     latest_ = serial;
+    last_reply_ = found->tick;
     path.rtt_ms = path.live ? path.rtt_ms * 0.8 + sample * 0.2 : sample;
     path.loss *= 0.8;
     path.live = true;
@@ -97,7 +115,13 @@ PathId RouteTable::best(Mask allowed) const {
 
 Choice Selector::select(const RouteTable& table, Policy policy, Time now) {
     const Mask regular = policy.allowed & table.regular_;
-    const Mask pool = regular ? regular : (policy.allowed & table.live_);
+    Mask pool = regular ? regular : (policy.allowed & table.live_);
+    if (policy.mode == Mode::economy && bypass_ && now < bypass_until_ && (pool & ~bit(bypass_))) {
+        // During a feedback timeout try the advertised independent reserve
+        // before another route through the same suspect infrastructure.
+        const auto separate = pool & table.independent_[bypass_ - 1];
+        pool = separate ? separate : pool & ~bit(bypass_);
+    }
     auto best = table.best(pool);
     if (!best)
         return {};
@@ -115,6 +139,12 @@ Choice Selector::select(const RouteTable& table, Policy policy, Time now) {
     }
     if (table.loss_[best - 1] >= 0.05)
         protect_until_ = now + Millis{1000};
+    if (policy.mode == Mode::economy) {
+        auto other = table.best(pool & table.independent_[primary_ - 1]);
+        if (!other)
+            other = table.best(pool & ~bit(primary_));
+        return {primary_, 0, 0, other};
+    }
     if (policy.mode == Mode::stripe)
         return {primary_, 0, pool};
     if (policy.mode == Mode::best || (policy.mode == Mode::adaptive && now >= protect_until_))

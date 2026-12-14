@@ -4,6 +4,7 @@
 
 #include <asio/write.hpp>
 
+#include <algorithm>
 #include <deque>
 #include <iostream>
 #include <map>
@@ -20,6 +21,9 @@ struct Segment {
     Kind kind;
     std::uint64_t serial;
     Bytes data;
+    Time deadline{};
+    PathId path{};
+    bool requested{};
 };
 
 struct Stream {
@@ -35,6 +39,10 @@ struct Stream {
     std::map<std::uint64_t, Segment> waiting;
     Time progress = Clock::now(), last_path = progress, retry{};
     Millis backoff{500};
+    std::unique_ptr<asio::steady_timer> recovery;
+    Time armed{};
+    PathId reply_on{};
+    std::uint64_t requested{};
     Time sample_at{};
     std::optional<double> client_rtt;
     std::uint64_t retransmissions = 0;
@@ -145,7 +153,7 @@ private:
         enqueue(f, Kind::open, {});
     }
 
-    void start_target(const Frame& message) {
+    void start_target(const Frame& message, PathId path) {
         if (!opened_ids_.admit(message.flow)) {
             ++duplicates_;
             return;
@@ -160,6 +168,7 @@ private:
         }
         auto f = std::make_shared<Stream>(Tcp::socket(io_), std::move(route));
         opened(message.policy.service);
+        f->reply_on = path;
         flows_.emplace(message.flow, f);
         if (cfg_.target_source) {
             const Tcp::endpoint local(*cfg_.target_source, 0);
@@ -215,6 +224,63 @@ private:
         auto& segment = f->pending.emplace_back(kind, ++f->tx, std::move(bytes));
         select(f->route, now);
         send(f->route, segment.kind, segment.serial, segment.data);
+        if (f->route.policy.mode == Mode::economy && f->route.choice.primary) {
+            segment.path = f->route.choice.primary;
+            if (f->route.choice.reserve ||
+                (cfg_.outer() == Protocol::udp && f->route.policy.allowed == bit(segment.path))) {
+                segment.deadline = now + recovery_wait(segment.path);
+                arm(f);
+            }
+        }
+    }
+
+    // One timer per busy stream, never one per segment. A cumulative ACK
+    // normally retires the head before this timer does any work.
+    void arm(const Ptr& f) {
+        if (f->closed || f->pending.empty())
+            return;
+        auto due = f->pending.front().deadline;
+        if (due == Time{} || (f->armed != Time{} && f->armed <= due))
+            return;
+        if (!f->recovery)
+            f->recovery = std::make_unique<asio::steady_timer>(io_);
+        f->armed = due;
+        f->recovery->expires_at(due);
+        f->recovery->async_wait([this, weak = std::weak_ptr<Stream>(f), due](Error ec) {
+            auto stream = weak.lock();
+            if (ec || !stream || stream->closed || stream->armed != due)
+                return;
+            stream->armed = {};
+            if (stream->pending.empty())
+                return;
+            auto& head = stream->pending.front();
+            const auto now = Clock::now();
+            if (head.deadline == Time{} || head.deadline > now)
+                return arm(stream);
+            const auto old = head.path;
+            head.deadline = {};
+            if (!recover(stream->route, old, now)) {
+                // A single authorized UDP path can still lose its last
+                // packet. Retry just the unconfirmed head once, then
+                // leave further attempts to the normal backoff.
+                if (cfg_.outer() == Protocol::udp && stream->route.choice.primary == old &&
+                    stream->route.policy.allowed == bit(old) && !head.requested) {
+                    head.requested = true;
+                    repair(stream->route, head.kind, head.serial, head.data);
+                    stream->retry = now + stream->backoff;
+                }
+                return;
+            }
+            for (auto& item : stream->pending) {
+                if (item.path != old)
+                    continue;
+                repair(stream->route, item.kind, item.serial, item.data);
+                item.deadline = {};
+                item.path = stream->route.choice.primary;
+            }
+            stream->retry =
+                now + std::max(stream->backoff, recovery_wait(stream->route.choice.primary));
+        });
     }
 
     void confirm(const Ptr& f, std::uint64_t serial) {
@@ -227,6 +293,8 @@ private:
         f->progress = Clock::now();
         f->backoff = Millis{500};
         f->retry = f->progress + f->backoff;
+        if (f->route.policy.mode == Mode::economy)
+            arm(f);
         if (entry())
             f->connected = true;
         read(f);
@@ -237,15 +305,24 @@ private:
         if (!f->rx)
             return;
         select(f->route, Clock::now());
-        send(f->route, Kind::ack, f->rx);
+        send(f->route, Kind::ack, f->rx, {}, f->reply_on);
     }
 
     void drain(const Ptr& f) {
         if (!f->connected || f->writing || f->closed || f->received_fin)
             return;
         auto next = f->waiting.find(f->rx + 1);
-        if (next == f->waiting.end())
+        if (next == f->waiting.end()) {
+            // One authenticated negative acknowledgement per actual hole.
+            // A queued application write is not a missing packet.
+            if (f->route.policy.mode == Mode::economy && !f->waiting.empty() &&
+                f->requested != f->rx + 1) {
+                f->requested = f->rx + 1;
+                select(f->route, Clock::now());
+                send(f->route, Kind::gap, f->requested, {}, f->reply_on);
+            }
             return;
+        }
         if (next->second.kind == Kind::fin) {
             Error ec;
             f->socket.shutdown(Tcp::socket::shutdown_send, ec);
@@ -273,21 +350,22 @@ private:
                           });
     }
 
-    void receive(Frame message) override {
+    void receive(Frame message, PathId path) override {
         auto it = flows_.find(message.flow);
         if (it == flows_.end()) {
             // Lost final ACKs must not turn a retransmission into a second
             // application connection. Keep a bounded tail of completed flows.
             auto old = closed_.find(message.flow);
             if (old != closed_.end() && old->second.route.policy == message.policy) {
-                if (message.kind != Kind::ack && message.kind != Kind::reset) {
+                if (message.kind != Kind::ack && message.kind != Kind::reset &&
+                    message.kind != Kind::gap) {
                     ++duplicates_;
                     auto& last = old->second;
                     select(last.route, Clock::now());
-                    send(last.route, last.rx ? Kind::ack : Kind::reset, last.rx);
+                    send(last.route, last.rx ? Kind::ack : Kind::reset, last.rx, {}, path);
                 }
             } else if (!entry() && message.kind == Kind::open)
-                start_target(message);
+                start_target(message, path);
             return;
         }
         auto f = it->second;
@@ -300,7 +378,19 @@ private:
             return close(f, false);
         case Kind::ack:
             return confirm(f, message.serial);
+        case Kind::gap: {
+            auto found = std::ranges::find(f->pending, message.serial, &Segment::serial);
+            if (found == f->pending.end() || found->requested)
+                return;
+            found->requested = true;
+            select(f->route, Clock::now());
+            repair(f->route, found->kind, found->serial, found->data);
+            if (found->deadline != Time{})
+                found->deadline = Clock::now() + recovery_wait(f->route.choice.primary);
+            return;
+        }
         case Kind::open:
+            f->reply_on = path;
             if (entry())
                 return abort(f);
             ++duplicates_;
@@ -308,6 +398,7 @@ private:
         default:
             break;
         }
+        f->reply_on = path;
         if (message.serial <= f->rx || f->waiting.contains(message.serial)) {
             ++duplicates_;
             if (message.serial <= f->rx)
@@ -332,6 +423,7 @@ private:
     void close(const Ptr& f, bool complete) {
         closed(f->route.policy.service);
         f->closed = true;
+        f->recovery.reset();
         Error ignored;
         f->socket.close(ignored);
         if (closed_.size() >= 2048)
@@ -355,7 +447,10 @@ private:
             }
             if (entry())
                 sample_client(*f, cfg_.client_rtt_ms, now);
-            const bool changed = select(f->route, now);
+            const auto old = f->route.choice.primary;
+            const bool economy = f->route.policy.mode == Mode::economy;
+            const bool changed =
+                select(f->route, now) && (!economy || old != f->route.choice.primary);
             if (f->route.choice.primary)
                 f->last_path = now;
             if (now - f->last_path > stall_limit ||
@@ -365,9 +460,17 @@ private:
             }
             if (f->pending.empty() || !f->route.choice.primary || (!changed && now < f->retry))
                 continue;
-            for (const auto& segment : f->pending) {
-                send(f->route, segment.kind, segment.serial, segment.data);
-                ++retries_;
+            for (auto& segment : f->pending) {
+                if (economy) {
+                    if (changed && segment.path == f->route.choice.primary)
+                        continue;
+                    repair(f->route, segment.kind, segment.serial, segment.data);
+                    segment.deadline = {};
+                    segment.path = f->route.choice.primary;
+                } else {
+                    send(f->route, segment.kind, segment.serial, segment.data);
+                    ++retries_;
+                }
             }
             f->retry = now + f->backoff;
             f->backoff = std::min(f->backoff * 2, Millis{4000});

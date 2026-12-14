@@ -165,6 +165,53 @@ void health() {
     for (unsigned i = 8; i <= 12; ++i)
         opening.probe(connecting, t + Millis{100 * i}, i, false);
     CHECK(!connecting.live && connecting.loss == 0);
+
+    // The cheap line must still be discoverable at 300 ms RTT with a
+    // 60 ms heartbeat. Skipped reserve probes are not lost probes.
+    Health slow(Millis{60});
+    Path backup{2, "slow", 0};
+    for (unsigned i = 1; i <= 50; ++i) {
+        auto start = t + Millis{i * 60};
+        slow.probe(backup, start, i);
+        if (i > 5) {
+            CHECK(slow.reply(backup, start, i - 5));
+            CHECK(backup.live && backup.rtt_ms == 300 && backup.loss == 0);
+        }
+    }
+    for (unsigned i = 46; i <= 50; ++i)
+        CHECK(slow.reply(backup, t + Millis{i * 60 + 300}, i));
+    for (unsigned i = 1; i <= 12; ++i) {
+        slow.probe(backup, t + Millis{4000 + i * 1000}, 50 + i * 20);
+        CHECK(backup.live);
+        CHECK(slow.reply(backup, t + Millis{4300 + i * 1000}, 50 + i * 20));
+    }
+    CHECK(backup.loss == 0);
+    for (unsigned i = 1; i <= 12; ++i)
+        slow.probe(backup, t + Millis{17000 + i * 60}, 290 + i);
+    CHECK(!backup.live);
+}
+
+void economy() {
+    const Time t{};
+    std::array<Path, 3> p{Path{1, "same", 0, true, 30}, Path{2, "same", 0, true, 40},
+                          Path{3, "other", 0, true, 300}};
+    Selector s;
+    Policy economical{Mode::economy, 7};
+    auto first = s.select(p, economical, t);
+    CHECK(first.primary == 1 && first.reserve == 3 && first.backup == 0 && first.mask() == 1);
+    Selector lost;
+    lost.bypass(1, t + Millis{800});
+    CHECK(lost.select(p, economical, t).primary == 3);
+    p[2].standby = true;
+    CHECK(s.select(p, economical, t).reserve == 2);
+    CHECK(!s.select(p, {Mode::economy, 5}, t).reserve);
+    s.bypass(1, t + Millis{800});
+    CHECK(s.select(p, economical, t).primary == 2);
+    CHECK(s.select(p, {Mode::economy, 1}, t).primary == 1);
+    p[0].live = p[1].live = false;
+    CHECK(s.select(p, economical, t).primary == 3);
+    p[0].live = true;
+    CHECK(s.select(p, economical, t + Millis{3000}).primary == 1);
 }
 
 Config parse(const std::string& content) {
@@ -433,6 +480,38 @@ void codec(const fs::path& temp) {
     Codec other(temp / "other.key", Protocol::udp, Role::exit), tcp(key, Protocol::tcp, Role::exit);
     Frame f{Kind::datagram,       random_epoch(),   random_epoch(), 42, 99,
             {Mode::duplicate, 3}, {0, 3, 0, 5, 255}};
+    {
+        auto control = f;
+        control.policy.mode = Mode::economy;
+        control.kind = Kind::receipt;
+        control.body.resize(8);
+        rejects([&] { entry.seal(1, control); });
+        control.serial = datagram_serial(99, 1);
+        CHECK(datagram_index(control.serial) == 99);
+        CHECK(datagram_distance(control.serial, datagram_serial(2, 65535)) == 2);
+        CHECK(datagram_distance(datagram_serial(130, 0), datagram_serial(10, 65535)) == 1);
+        CHECK(datagram_index(datagram_serial(max_datagram_index, 1)) == max_datagram_index);
+        control.body[0] = 1;
+        CHECK(exit.open(1, entry.seal(1, control)) == control);
+        control.body.resize(9);
+        rejects([&] { entry.seal(1, control); });
+        control.kind = Kind::datagram_receipt;
+        rejects([&] { entry.seal(1, control); });
+        for (auto size : {receipt_prefix, udp_payload}) {
+            control.body.resize(size);
+            CHECK(exit.open(1, entry.seal(1, control)) == control);
+        }
+        control.policy.mode = Mode::best;
+        rejects([&] { entry.seal(1, control); });
+        control.policy.mode = Mode::economy;
+        control.kind = Kind::gap;
+        control.body.clear();
+        Codec sender(key, Protocol::tcp, Role::entry);
+        CHECK(tcp.open(1, sender.seal(1, control)) == control);
+        rejects([&] { entry.seal(1, control); });
+        control.serial = 0;
+        rejects([&] { sender.seal(1, control); });
+    }
     auto wire = entry.seal(1, f);
     CHECK(wire.size() == overhead + f.body.size());
     Codec numbered_entry(key, Protocol::udp, Role::entry, true);
@@ -574,6 +653,7 @@ int main() {
         replay();
         routing();
         health();
+        economy();
         configs();
         service_config();
         direct_config();
