@@ -52,6 +52,7 @@ add_library(flayer_core
     src/keys.cpp
     src/permit.cpp
     src/pool.cpp
+    src/pool_deploy.cpp
     src/protect.cpp
     src/quota.cpp
     src/routing.cpp
@@ -129,7 +130,7 @@ if(BUILD_TESTING)
                  "${CMAKE_CURRENT_SOURCE_DIR}/tests/layers.py" "$<TARGET_FILE:flayer>" ${protocol} roaming)
         set_tests_properties(client_${protocol} PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
     endforeach()
-    foreach(scenario IN ITEMS direct via panel menu relay ip_quality udp_startup tunnels quotas kernel xdp)
+    foreach(scenario IN ITEMS direct via panel menu relay ip_quality udp_startup tunnels quotas kernel xdp publisher)
         add_test(NAME ${scenario}
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/${scenario}.py"
                     "$<TARGET_FILE:flayer>")

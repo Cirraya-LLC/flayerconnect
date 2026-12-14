@@ -2,6 +2,7 @@
 #include "keys.hpp"
 #include "mesh.hpp"
 #include "permit.hpp"
+#include "pool_files.hpp"
 
 #include <fcntl.h>
 #include <sys/file.h>
@@ -16,7 +17,7 @@
 #include <stdexcept>
 
 namespace flayer {
-namespace {
+namespace pool_files {
 using Error = std::runtime_error;
 namespace fs = std::filesystem;
 using Key = std::array<unsigned char, crypto_sign_PUBLICKEYBYTES>;
@@ -199,7 +200,27 @@ void describe(const Mesh& mesh) {
         std::cout << "path id=" << +r.path.id << " chain=" << r.path.chain
                   << " penalty_ms=" << r.path.penalty_ms << " standby=" << r.path.standby << '\n';
 }
-} // namespace
+std::pair<PoolTrust, PoolUpdate> sign(const fs::path& file, const std::string& group,
+                                      std::uint64_t revision, std::uint64_t expiry,
+                                      const std::string& data) {
+    if (!valid_label(group))
+        throw Error("invalid pool group");
+    Secret<crypto_sign_SECRETKEYBYTES> secret, derived;
+    read_key(file, secret.bytes);
+    Key pub{};
+    if (crypto_sign_seed_keypair(pub.data(), derived.bytes.data(), secret.bytes.data()) ||
+        sodium_memcmp(derived.bytes.data(), secret.bytes.data(), derived.bytes.size()))
+        throw Error("invalid signing key");
+    const PoolTrust trust{group, hex(pub), {}};
+    const auto header = std::string(magic) + " " + group + " " + std::to_string(revision) + " " +
+                        std::to_string(expiry);
+    const auto message = header + "\n" + data;
+    Signature sig{};
+    crypto_sign_detached(sig.data(), nullptr, bytes(message), message.size(), secret.bytes.data());
+    return {trust, verify(header + " " + hex(sig) + "\n" + data, trust)};
+}
+} // namespace pool_files
+using namespace pool_files;
 
 std::shared_ptr<const Mesh> load_pool(const Config& cfg) {
     const auto seed = verify(read_file(cfg.mesh_file), *cfg.pool);
@@ -207,6 +228,13 @@ std::shared_ptr<const Mesh> load_pool(const Config& cfg) {
         return seed.mesh;
     auto cached = verify(read_file(state(cfg)), *cfg.pool);
     check_next(*seed.mesh, *cached.mesh);
+    if (cfg.role == Role::transit) {
+        const auto before = seed.mesh->nodes.find(cfg.self);
+        const auto after = cached.mesh->nodes.find(cfg.self);
+        if (before == seed.mesh->nodes.end() || after == cached.mesh->nodes.end() ||
+            before->second.base != after->second.base)
+            throw Error("transit bundle retired; install the staged replacement");
+    }
     return cached.mesh;
 }
 void store_pool(const Config& cfg, const PoolUpdate& next) {
@@ -257,6 +285,8 @@ void PoolDownload::start(const Config& cfg) {
 
 int pool_command(int argc, char** argv) {
     const std::string action = argc > 2 ? argv[2] : "";
+    if (action == "init" || action == "stage" || action == "publish" || action == "renew")
+        return pool_files::deploy(argc, argv);
     if (action == "ingress-key" && argc == 6) {
         Secret<32> master, derived;
         read_key(argv[3], master.bytes);
@@ -295,25 +325,10 @@ int pool_command(int argc, char** argv) {
     if (action != "sign" || argc != 9)
         throw Error("expected pool sign KEY GROUP REVISION EXPIRY_UNIX MESH OUTPUT, inspect GROUP "
                     "PUBLIC_KEY FILE or status CONFIG");
-    const std::string group = argv[4];
-    if (!valid_label(group))
-        throw Error("invalid pool group");
-    Secret<crypto_sign_SECRETKEYBYTES> secret, derived;
-    read_key(argv[3], secret.bytes);
-    Key pub{};
-    if (crypto_sign_seed_keypair(pub.data(), derived.bytes.data(), secret.bytes.data()) ||
-        sodium_memcmp(derived.bytes.data(), secret.bytes.data(), derived.bytes.size()))
-        throw Error("invalid signing key");
-    const PoolTrust trust{group, hex(pub), {}};
-    const auto header = std::string(magic) + " " + group + " " + std::to_string(integer(argv[5])) +
-                        " " + std::to_string(integer(argv[6]));
-    const auto data = read_file(argv[7]);
-    const auto message = header + "\n" + data;
-    Signature sig{};
-    crypto_sign_detached(sig.data(), nullptr, bytes(message), message.size(), secret.bytes.data());
-    const auto doc = verify(header + " " + hex(sig) + "\n" + data, trust);
+    const auto [trust, doc] =
+        pool_files::sign(argv[3], argv[4], integer(argv[5]), integer(argv[6]), read_file(argv[7]));
     install(argv[8], trust, doc);
-    std::cout << "group=" << group << " public_key=" << trust.issuer << '\n';
+    std::cout << "group=" << trust.group << " public_key=" << trust.issuer << '\n';
     describe(*doc.mesh);
     return 0;
 }

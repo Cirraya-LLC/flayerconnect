@@ -107,13 +107,17 @@ public:
             tunnel_->flush_usage();
     }
     void report() const override {
+        std::cout << "link-transport mode=" << (cfg_.outer() == Protocol::tcp ? "tcp" : "udp")
+                  << " roaming=" << cfg_.mesh->roaming << '\n';
         if (segments_ && !expired_ && !retired_)
             segments_->report(std::cout);
         if (cfg_.pool)
             std::cout << "pool group=" << cfg_.pool->group << " revision=" << cfg_.mesh->revision
                       << " expires=" << cfg_.mesh->expires << " expired=" << expired_
                       << " retired=" << retired_ << " pending=" << download_.pending()
-                      << " failures=" << failures_ << '\n';
+                      << " failures=" << failures_ << " interval=" << cfg_.pool->interval
+                      << " sources=" << cfg_.pool->sources.size() << " checked=" << checked_
+                      << " succeeded=" << succeeded_ << '\n';
         if (quotas_)
             quotas_->report(std::cout);
         std::cout << "mesh node=" << cfg_.self << " routes=" << cfg_.mesh->routes.size()
@@ -219,7 +223,15 @@ private:
         next.links.clear();
         if (next.identity.empty() && next.role == Role::transit)
             next.listen = {};
-        if (update && next.role == Role::transit && !topology->nodes.contains(next.self)) {
+        // Changing an existing name's fixed address also retires the old
+        // process. A staged replacement is already bound to the new address.
+        const auto node = topology->nodes.find(next.self);
+        if (update && next.role == Role::transit &&
+            (node == topology->nodes.end() ||
+             (!node->second.allowed && node->second.base != cfg_.listen) ||
+             (node->second.allowed.has_value() != !cfg_.identity.empty()) ||
+             ((topology->roaming && topology->ingress.contains(next.self)) !=
+              !cfg_.access_key.empty()))) {
             store_pool(cfg_, *update);
             retired_ = true;
             cfg_.mesh = std::move(topology);
@@ -258,10 +270,12 @@ private:
         }
         try {
             if (download_.ready()) {
+                checked_ = unix_seconds();
                 auto next = download_.finish();
                 if (next.mesh && next.mesh->revision > cfg_.mesh->revision)
                     apply_update(next.mesh, &next);
                 failures_ = 0;
+                succeeded_ = checked_;
             }
             if (!download_.pending() && now >= next_fetch_) {
                 next_fetch_ = now + std::chrono::seconds(cfg_.pool->interval);
@@ -525,7 +539,7 @@ private:
     PoolDownload download_;
     Time next_fetch_{};
     bool expired_ = false, retired_ = false;
-    std::uint64_t failures_ = 0;
+    std::uint64_t failures_ = 0, checked_ = 0, succeeded_ = 0;
     std::shared_ptr<Quotas> quotas_;
     std::unique_ptr<Identity> identity_;
     std::unique_ptr<Tunnel> tunnel_;

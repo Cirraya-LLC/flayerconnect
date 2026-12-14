@@ -672,7 +672,8 @@ Config read_config(std::istream& input, const std::filesystem::path& root) {
     return c;
 }
 
-Config load_config(const std::filesystem::path& path) {
+Config load_config(const std::filesystem::path& source) {
+    const auto path = std::filesystem::is_directory(source) ? source / "flayer.local.conf" : source;
     std::ifstream input(path);
     if (!input)
         throw Error("cannot open config");

@@ -2,6 +2,7 @@
 
 import contextlib
 import os
+import shutil
 import socket
 import ssl
 import subprocess
@@ -165,6 +166,65 @@ def run(folder):
             finally:
                 if p.process.poll() is None:
                     p.stop()
+            # Deliver only the client directory. There is no path back to
+            # the issuer, its staging area or a shared local feed.
+            new_port, new_target = ports(socket.SOCK_STREAM, 2)
+            c, d, g1, g2 = reserve(4, 2, [new_port, new_target, server.server_port])
+            (folder / "profile.conf").write_text(f"""group https-test
+protocol tcp
+pool-source {url}/current
+pool-interval 1
+pool-ca ca.pem
+service {LOCAL}:{new_port} {LOCAL}:{new_target}
+rule {LOCAL}/32 adaptive all
+probe-ms 60
+""")
+            topology = folder / "new.mesh"
+            topology.write_text(
+                f"client 0.0.0.0:{c}\nexit {LOCAL}:{d}\nlayers 2\nmember 1 1 first {LOCAL}:{g1} alpha\n"
+            )
+            owner = folder / "private"
+            execute("pool", "init", "profile.conf", topology, owner)
+            feed = owner / "public" / "latest.pool"
+            server.release = feed.read_bytes()
+            install = folder / "installed"
+            shutil.copytree(owner / "v1" / "entry", install)
+            with contextlib.ExitStack() as stack:
+                observer = stack.enter_context(socket.socket())
+                observer.bind((LOCAL, new_target))
+                observer.listen()
+                observer.settimeout(4)
+
+                def launch(name, directory):
+                    child = Child(
+                        target, folder, name, "", command=["run", str(directory)]
+                    )
+                    stack.callback(child.stop)
+                    child.wait("ready")
+                    return child
+
+                exit_node = launch("origin", owner / "v1" / "exit")
+                gate = launch("first", owner / "v1" / "node-first")
+                client = launch("installed", install)
+                client.wait("path-up id=1 ")
+                conn = pair(stack, observer, new_port)
+                exchange(conn, b"distributed bundle")
+                topology.write_text(
+                    topology.read_text() + f"member 1 2 next {LOCAL}:{g2} beta\n"
+                )
+                execute("pool", "stage", owner, topology)
+                launch("second", owner / "v2" / "node-next")
+                execute("pool", "publish", owner, "2")
+                server.release = feed.read_bytes()
+                for ch in [client, exit_node, gate]:
+                    ch.wait("pool-updated revision=2")
+                client.wait("path-up id=2 ")
+                exchange(conn, b"updated over TLS")
+                check(
+                    "revision=2 " in execute("pool", "status", install),
+                    "downloaded bundle was stale",
+                )
+                expect_quiet(observer)
         finally:
             server.shutdown()
             thread.join(timeout=4)
