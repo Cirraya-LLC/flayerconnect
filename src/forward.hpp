@@ -149,7 +149,7 @@ private:
     bool active_since_tick_ = false;
     Time quiet_after_{};
     std::uint64_t idle_ticks_{};
-    Mask economical_ = 0, busy_ = 0, confirmed_ = 0, standard_ = 0, suspect_ = 0;
+    Mask economical_ = 0, busy_ = 0, confirmed_ = 0, standard_ = 0, suspect_ = 0, overdue_ = 0;
     std::uint64_t ping_ = pause_support, packets_ = 0, copies_ = 0, failed_ = 0, invalid_ = 0;
 };
 std::unique_ptr<Tunnel> make_udp_forwarder(Loop&, const Config&);

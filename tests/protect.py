@@ -24,7 +24,7 @@ from reconfigure import exchange, pair
 from services import backend
 
 
-def deployment(lab):
+def deployment(lab, mode):
     root = lab.root / "bundle"
     source = lab.root / "protection.conf"
     # Linux routes the full loopback block. Exercise explicit source binding there.
@@ -39,7 +39,7 @@ def deployment(lab):
 origin-ip {origin}
 protocol {lab.protocol}
 service 7 {LOCAL}:{lab.app} {LOCAL}:{lab.origin}
-rule 7 {LOCAL}/32 duplicate all
+rule 7 {LOCAL}/32 {mode} all
 gateway 1 west {a}:{p[0]} {b}:{p[1]} {p[2]}
 gateway 2 east {c}:{p[3]} {d}:{p[4]} {p[5]} 80
 probe-ms 75
@@ -63,7 +63,7 @@ probe-ms 75
         plan.replace("east", "west"),
         plan.replace(f" {p[5]} 80", f" {p[2]} 80"),
         plan.replace("gateway 2", "gateway 1"),
-        plan.replace("duplicate all", "duplicate 1,3"),
+        plan.replace(f"{mode} all", f"{mode} 1,3"),
         plan + "gateway ../  bad\n",
         plan.replace("access-ip", "missing"),
     ):
@@ -93,8 +93,8 @@ probe-ms 75
     return root
 
 
-def run(lab, stack, large):
-    root = deployment(lab)
+def run(lab, stack, large, mode):
+    root = deployment(lab, mode)
     target = backend(stack, lab, lab.origin)
     nodes = {}
 
@@ -234,10 +234,13 @@ def run(lab, stack, large):
     expect_quiet(target)
     for metrics in lab.finish():
         check(metrics["opened"] == 1, "more than one application connection")
-        check(metrics["duplicates"] > 0, "redundant gateway not used")
+        if mode == "duplicate":
+            check(metrics["duplicates"] > 0, "redundant gateway not used")
+        else:
+            check(metrics["duplicated"] == 0, "continuous copies in economy mode")
 
 
-def main(binary, protocol, large):
+def main(binary, protocol, large, mode="duplicate"):
     with (
         tempfile.TemporaryDirectory(prefix="flayer-protect-") as root,
         contextlib.ExitStack() as stack,
@@ -245,11 +248,16 @@ def main(binary, protocol, large):
         lab = Lab(root, protocol, binary)
         failed = True
         try:
-            run(lab, stack, large)
+            run(lab, stack, large, mode)
             failed = False
         finally:
             lab.cleanup(failed)
 
 
 if __name__ == "__main__":
-    main(sys.argv[1], sys.argv[2], "--large" in sys.argv)
+    main(
+        sys.argv[1],
+        sys.argv[2],
+        "--large" in sys.argv,
+        "economy" if "--economy" in sys.argv else "duplicate",
+    )

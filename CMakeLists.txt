@@ -130,7 +130,12 @@ if(BUILD_TESTING)
     foreach(protocol IN ITEMS tcp udp)
         add_test(NAME client_${protocol} COMMAND "${Python3_EXECUTABLE}"
                  "${CMAKE_CURRENT_SOURCE_DIR}/tests/layers.py" "$<TARGET_FILE:flayer>" ${protocol} roaming)
-        set_tests_properties(client_${protocol} PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
+        add_test(NAME client_economy_${protocol} COMMAND "${Python3_EXECUTABLE}"
+                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/layers.py" "$<TARGET_FILE:flayer>" ${protocol} roaming --economy)
+        add_test(NAME gateway_economy_${protocol} COMMAND "${Python3_EXECUTABLE}"
+                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/protect.py" "$<TARGET_FILE:flayer>" ${protocol} --economy)
+        set_tests_properties(client_${protocol} client_economy_${protocol} gateway_economy_${protocol}
+                             PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
     endforeach()
     foreach(scenario IN ITEMS direct via panel menu relay ip_quality udp_startup tunnels quotas kernel xdp publisher subscriptions recovery path_cost drill quiet)
         add_test(NAME ${scenario}

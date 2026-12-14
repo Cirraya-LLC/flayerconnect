@@ -306,6 +306,7 @@ void Forwarder::check_expiry() {
 void Forwarder::down(std::size_t i) {
     auto& path = paths_[i];
     suspect_ &= ~bit(path.id);
+    overdue_ &= ~bit(path.id);
     if (path.live) {
         std::cout << "path-down id=" << +path.id << '\n';
         if (cfg_.outer() == Protocol::tcp)
@@ -583,7 +584,19 @@ void Forwarder::observe_transport(std::size_t i, Time now) {
 void Forwarder::probe(Time now) {
     ++ping_;
     rank_dirty_ = true;
-    const Mask flexible = economical_ & ~(standard_ | suspect_);
+    // An idle alternative may traverse the same failed relay. Recheck its
+    // siblings before the primary expires, without duplicating payloads.
+    overdue_ = 0;
+    Mask verify = 0;
+    if (economical_ && !domains_.empty()) {
+        for (std::size_t i = 0; i < paths_.size(); ++i)
+            if ((economical_ & bit(paths_[i].id)) && health_[i].overdue(paths_[i], now))
+                overdue_ |= bit(paths_[i].id);
+        for (const auto group : domains_)
+            if (group & (overdue_ | suspect_))
+                verify |= group;
+    }
+    const Mask flexible = economical_ & ~(standard_ | suspect_ | verify);
     const Mask quiet = flexible & ~busy_;
     const Mask active = flexible & busy_ & confirmed_;
     economical_ = busy_ = confirmed_ = standard_ = 0;
@@ -695,7 +708,10 @@ bool Forwarder::incoming(std::size_t i, std::span<const Byte> packet) {
         if (changed && (f->serial <= pinned_through_ || any_live()))
             return true;
         const bool live = path.live;
-        if (health_[i].reply(path, Clock::now(), f->serial)) {
+        const auto now = Clock::now();
+        if (health_[i].reply(path, now, f->serial)) {
+            if ((overdue_ & bit(path.id)) && !health_[i].overdue(path, now))
+                overdue_ &= ~bit(path.id);
             if (f->serial > usage_[i].verify_after)
                 suspect_ &= ~bit(path.id);
             rank_dirty_ = true;
@@ -759,7 +775,7 @@ bool Forwarder::select(Route& flow, Time now, Trigger trigger) {
         table_.rank(paths_);
         rank_dirty_ = false;
     }
-    const Choice next = flow.selector.select(table_, effective, now);
+    const Choice next = flow.selector.select(table_, effective, now, overdue_);
     // One non-economy user keeps the configured cadence for shared paths.
     // Shared masks avoid a per-frame walk over large pools.
     if (flow.policy.mode == Mode::economy) {

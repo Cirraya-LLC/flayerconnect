@@ -14,7 +14,7 @@ from reconfigure import exchange, pair
 from services import backend
 
 
-def run(lab, stack, roaming=False):
+def run(lab, stack, roaming=False, mode="best"):
     def cli(*args, ok=True):
         r = subprocess.run(
             [lab.binary, *args],
@@ -110,7 +110,7 @@ def run(lab, stack, roaming=False):
         "client",
         "entry",
         tail
-        + f"service {LOCAL}:{lab.app}\nrule {LOCAL}/32 best all\nuplink 1,2,3,4 {dev} {LOCAL}",
+        + f"service {LOCAL}:{lab.app}\nrule {LOCAL}/32 {mode} all\nuplink 1,2,3,4 {dev} {LOCAL}",
     )
     ends = (lab.entry, lab.exit)
     for ch in ends:
@@ -201,6 +201,8 @@ def run(lab, stack, roaming=False):
     verify(1)
     for m in lab.finish():
         check(m["opened"] == 1, "multiple application sessions")
+        if mode == "economy":
+            check(m["duplicated"] == 0, "unexpected full copies during pool change")
     print(
         lab.protocol,
         "8 circuits, measured all hops, 1 to 3 to 7 to 8 to 1, same application flow",
@@ -212,7 +214,8 @@ def main():
         lab = Lab(d, sys.argv[2], sys.argv[1])
         failed = True
         try:
-            run(lab, stack, "roaming" in sys.argv[3:])
+            mode = "economy" if "--economy" in sys.argv[3:] else "best"
+            run(lab, stack, "roaming" in sys.argv[3:], mode)
             failed = False
         finally:
             lab.cleanup(failed)

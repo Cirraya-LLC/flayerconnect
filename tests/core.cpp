@@ -138,11 +138,15 @@ void health() {
     CHECK(h.reply(path, t + Millis{10}, 1));
     CHECK(path.live && path.rtt_ms == 10);
     CHECK(!h.reply(path, t + Millis{11}, 1));
-    for (unsigned i = 2; i <= 6; ++i)
+    h.probe(path, t + Millis{100}, 2);
+    CHECK(!h.overdue(path, t + Millis{129}));
+    CHECK(h.overdue(path, t + Millis{130}) && path.live);
+    for (unsigned i = 3; i <= 6; ++i)
         h.probe(path, t + Millis{100 * (i - 1)}, i);
     CHECK(!path.live && path.loss > 0);
     CHECK(!h.reply(path, t + Millis{501}, 2));
     CHECK(h.reply(path, t + Millis{510}, 6));
+    CHECK(!h.overdue(path, t + Millis{520}));
     CHECK(path.live && path.rtt_ms == 10);
     CHECK(h.reply(path, t + Millis{530}, 5));
     CHECK(path.rtt_ms == 10);
@@ -200,6 +204,18 @@ void economy() {
     Policy economical{Mode::economy, 7};
     auto first = s.select(p, economical, t);
     CHECK(first.primary == 1 && first.reserve == 3 && first.backup == 0 && first.mask() == 1);
+    RouteTable table;
+    table.configure(p);
+    table.rank(p);
+    Selector shared;
+    CHECK(shared.select(table, economical, t, bit(2)).primary == 1);
+    CHECK(shared.select(table, economical, t, bit(1)).primary == 1);
+    p[0].live = false;
+    table.rank(p);
+    CHECK(shared.select(table, economical, t, bit(2)).primary == 3);
+    CHECK(shared.select(table, {Mode::economy, 3}, t, bit(2)).primary == 2);
+    CHECK(Selector{}.select(table, {Mode::best, 7}, t, bit(2)).primary == 2);
+    p[0].live = true;
     Selector lost;
     lost.bypass(1, t + Millis{800});
     CHECK(lost.select(p, economical, t).primary == 3);

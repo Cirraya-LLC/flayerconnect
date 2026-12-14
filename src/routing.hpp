@@ -83,6 +83,7 @@ public:
     explicit Health(Millis interval) : interval_(interval) {}
     void probe(Path& path, Time now, std::uint64_t serial, bool sent = true);
     bool reply(Path& path, Time now, std::uint64_t serial);
+    bool overdue(const Path& path, Time now) const;
     void down(Path& path);
 
 private:
@@ -130,7 +131,7 @@ private:
 
 class Selector {
 public:
-    Choice select(const RouteTable& paths, Policy policy, Time now);
+    Choice select(const RouteTable& paths, Policy policy, Time now, Mask overdue = 0);
     Choice select(std::span<const Path> paths, Policy policy, Time now) {
         RouteTable table;
         table.configure(paths);

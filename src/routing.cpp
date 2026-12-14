@@ -54,6 +54,16 @@ bool Health::reply(Path& path, Time now, std::uint64_t serial) {
     return true;
 }
 
+bool Health::overdue(const Path& path, Time now) const {
+    if (!path.live)
+        return false;
+    // An unanswered probe is a reason to check alternatives, not proof
+    // of an outage. A newer reply supersedes any late older probe.
+    const auto grace = std::chrono::duration<double, std::milli>(path.rtt_ms * 1.5 + 15.0);
+    return std::ranges::any_of(
+        pending_, [&](const auto& p) { return p.serial > latest_ && now - p.sent >= grace; });
+}
+
 void Health::down(Path& path) {
     path.live = false;
     pending_ = {};
@@ -113,14 +123,22 @@ PathId RouteTable::best(Mask allowed) const {
     return first ? static_cast<PathId>(std::countr_zero(first) + 1) : PathId{0};
 }
 
-Choice Selector::select(const RouteTable& table, Policy policy, Time now) {
+Choice Selector::select(const RouteTable& table, Policy policy, Time now, Mask overdue) {
     const Mask regular = policy.allowed & table.regular_;
     Mask pool = regular ? regular : (policy.allowed & table.live_);
-    if (policy.mode == Mode::economy && bypass_ && now < bypass_until_ && (pool & ~bit(bypass_))) {
-        // During a feedback timeout try the advertised independent reserve
-        // before another route through the same suspect infrastructure.
-        const auto separate = pool & table.independent_[bypass_ - 1];
-        pool = separate ? separate : pool & ~bit(bypass_);
+    if (policy.mode == Mode::economy) {
+        const bool bypass = bypass_ && now < bypass_until_ && (pool & ~bit(bypass_));
+        if (bypass)
+            pool &= ~bit(bypass_);
+        // Prefer responsive alternatives, but don't evict a working primary
+        // or rule out the last available path on a single slow heartbeat.
+        if (pool & ~bit(primary_) & ~overdue)
+            pool &= ~overdue | bit(primary_);
+        if (bypass) {
+            const auto separate = pool & table.independent_[bypass_ - 1];
+            if (separate)
+                pool = separate;
+        }
     }
     auto best = table.best(pool);
     if (!best)
