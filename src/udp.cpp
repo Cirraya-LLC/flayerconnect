@@ -100,7 +100,7 @@ private:
     bool can_idle() const override {
         return waiting_.empty() && !cached_ && std::ranges::all_of(flows_, [](const auto& item) {
                    const auto& f = *item.second;
-                   return f.route.policy.mode == Mode::economy &&
+                   return f.route.policy.mode == Mode::economy && f.route.choice.primary &&
                           (!f.recovery || !f.recovery->batch);
                });
     }
@@ -335,7 +335,7 @@ private:
                 const auto& p = h.pending.front();
                 if ((changed || (single && p.due <= now)) && now - p.sent < 1s &&
                     has_budget(f.route.policy))
-                    repair(f.route, Kind::datagram, p.serial, p.body);
+                    repair(f.route, changed ? Kind::handoff : Kind::datagram, p.serial, p.body);
                 else if (p.due > now)
                     break;
                 pop(h);
@@ -411,6 +411,8 @@ private:
             ++rejected_;
             return;
         }
+        if (message.kind == Kind::handoff)
+            follow_handoff(f->route, path);
         f->last = Clock::now();
         std::span<const Byte> body = message.body;
         if (message.kind == Kind::datagram_receipt) {

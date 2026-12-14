@@ -64,6 +64,12 @@ def quiet(protocol):
                 node.wait("probe-mode active", previous + 1)
             expect_quiet(origin)
             expect_quiet(client)
+            lab.exit.wait("reason=peer-feedback")
+            check(
+                not lab.exit.traffic(2)["repairs"],
+                "return path waited for a second timeout",
+            )
+            check(lab.exit.stats()["peer_handoffs"] == 1, "missing return leg handoff")
             for node in nodes:
                 node.wait("path-down id=1")
             fast.dark = False

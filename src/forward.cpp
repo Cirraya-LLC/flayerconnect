@@ -730,7 +730,9 @@ bool Forwarder::incoming(std::size_t i, std::span<const Byte> packet) {
     // A fast entry may have received our authenticated pong before our own
     // probe reached it. Only hold authenticated UDP for this fresh local
     // epoch. A matching pong is still required before any target is opened.
-    if (!entry() && (f->kind == Kind::datagram || f->kind == Kind::datagram_receipt) &&
+    if (!entry() &&
+        (f->kind == Kind::datagram || f->kind == Kind::datagram_receipt ||
+         (cfg_.protocol == Protocol::udp && f->kind == Kind::handoff)) &&
         (!remote_ || (cfg_.ip_pool && !path.live))) {
         const auto now = Clock::now();
         if (early_.size() < startup_limit)
@@ -749,7 +751,7 @@ bool Forwarder::incoming(std::size_t i, std::span<const Byte> packet) {
     return true;
 }
 
-bool Forwarder::select(Route& flow, Time now, bool silence) {
+bool Forwarder::select(Route& flow, Time now, Trigger trigger) {
     check_expiry();
     Policy effective = flow.policy;
     effective.allowed &= enabled_ & ~paused_ & ~peer_paused_;
@@ -773,8 +775,10 @@ bool Forwarder::select(Route& flow, Time now, bool silence) {
         const auto mask = bit(old);
         flow.previous = old;
         ++flow.switches;
-        if (silence)
+        if (trigger == Trigger::timeout)
             flow.reason = "feedback";
+        else if (trigger == Trigger::peer)
+            flow.reason = "peer-feedback";
         else if (!(enabled_ & mask))
             flow.reason = "policy";
         else if (paused_ & mask)
@@ -819,7 +823,19 @@ Millis Forwarder::recovery_wait(PathId id) const {
     return Millis{static_cast<Millis::rep>(std::clamp(path.rtt_ms * 1.5 + margin, 60.0, 4000.0))};
 }
 
-bool Forwarder::recover(Route& route, PathId delayed, Time now) {
+void Forwarder::follow_handoff(Route& route, PathId path) {
+    // Only an authenticated, non-duplicate payload arriving after a quiet
+    // interval may hint at a return route. An active direction keeps its
+    // independent measurements. A peer cannot nominate an arbitrary path.
+    if (!idle_ || active_since_tick_ || !path)
+        return;
+    const auto now = Clock::now();
+    select(route, now);
+    if (route.choice.reserve == path)
+        recover(route, route.choice.primary, now, Trigger::peer);
+}
+
+bool Forwarder::recover(Route& route, PathId delayed, Time now, Trigger trigger) {
     select(route, now);
     if (!route.choice.primary || !delayed)
         return false;
@@ -830,7 +846,7 @@ bool Forwarder::recover(Route& route, PathId delayed, Time now) {
     // One flow's missing receipts do not blacklist a whole server. Both
     // permission and quota checks run again when the new path is selected.
     route.selector.bypass(delayed, now + std::max(Millis{1000}, cfg_.interval * 5));
-    select(route, now, true);
+    select(route, now, trigger);
     if (!route.choice.primary || route.choice.primary == delayed)
         return false;
     // Do not let the just-demoted path become a quiet reserve until
@@ -839,7 +855,10 @@ bool Forwarder::recover(Route& route, PathId delayed, Time now) {
         usage_[table_.index(delayed)].verify_after = ping_;
         suspect_ |= bit(delayed);
     }
-    ++early_switches_;
+    if (trigger == Trigger::peer)
+        ++peer_handoffs_;
+    else
+        ++early_switches_;
     return true;
 }
 
@@ -1006,8 +1025,9 @@ void Forwarder::report() const {
     std::cout << "summary opened=" << opened_ << " delivered=" << delivered_
               << " duplicates=" << duplicates_ << " packets=" << packets_
               << " duplicated=" << copies_ << " retries=" << retries_ << " unsent=" << failed_
-              << " early_switches=" << early_switches_ << " cache_evictions=" << cache_evictions_
-              << " idle_probe=" << idle_ << " idle_ticks=" << idle_ticks_
+              << " early_switches=" << early_switches_ << " peer_handoffs=" << peer_handoffs_
+              << " cache_evictions=" << cache_evictions_ << " idle_probe=" << idle_
+              << " idle_ticks=" << idle_ticks_
               << " probe_ms=" << (idle_ ? cfg_.idle_interval : cfg_.interval).count()
               << " rejected=" << rejected_ << " invalid=" << invalid_ << '\n';
 }

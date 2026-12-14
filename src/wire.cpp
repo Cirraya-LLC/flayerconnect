@@ -68,6 +68,9 @@ bool valid(const Frame& f, Protocol p, PathId path, bool numbered, std::size_t s
         return false;
     if (f.policy.mode == Mode::economy && p == Protocol::udp && !datagram_index(f.serial))
         return false;
+    if (f.kind == Kind::handoff)
+        return f.policy.mode == Mode::economy && f.serial &&
+               (p == Protocol::udp ? size <= udp_payload : size && size <= tcp_chunk);
     if (f.kind == Kind::gap || f.kind == Kind::receipt)
         return f.policy.mode == Mode::economy && f.serial &&
                ((p == Protocol::tcp && f.kind == Kind::gap && !size) ||

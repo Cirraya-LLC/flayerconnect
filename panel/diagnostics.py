@@ -5,6 +5,7 @@ from collections import Counter, deque
 
 REASON = {
     "feedback": "业务确认超时",
+    "peer-feedback": "收到对端的换路补发",
     "offline": "探测离线",
     "quota": "本机流量包暂停",
     "peer-quota": "对端流量包暂停",

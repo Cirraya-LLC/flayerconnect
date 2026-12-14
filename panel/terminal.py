@@ -564,6 +564,7 @@ def traffic(n):
     s = n.get("summary", {})
     labels = {
         "early_switches": "确认超时换路",
+        "peer_handoffs": "空闲回程换路",
         "cache_evictions": "补发缓存超限",
         "idle_ticks": "空闲跳过轮数",
         "duplicates": "去重",

@@ -23,7 +23,8 @@ enum class Kind : Byte {
     pause,
     gap,
     receipt,
-    datagram_receipt
+    datagram_receipt,
+    handoff
 };
 
 struct Frame {

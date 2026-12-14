@@ -39,7 +39,8 @@ protected:
     void closed(ServiceId);
     void delivered(ServiceId, std::size_t bytes);
     void sent(ServiceId, std::size_t bytes);
-    bool select(Route& flow, Time now, bool silence = false);
+    enum class Trigger { automatic, timeout, peer };
+    bool select(Route& flow, Time now, Trigger trigger = Trigger::automatic);
     bool allowed(const Policy& policy) {
         check_expiry();
         return (policy.allowed & enabled_) != 0;
@@ -48,7 +49,8 @@ protected:
               PathId reply_on = 0, bool repair = false);
     Millis recovery_wait(PathId id) const;
     void received_feedback(PathId path) { confirmed_ |= bit(path); }
-    bool recover(Route& route, PathId delayed, Time now);
+    bool recover(Route& route, PathId delayed, Time now, Trigger trigger = Trigger::timeout);
+    void follow_handoff(Route& route, PathId path);
     void repair(Route& route, Kind kind, std::uint64_t serial, std::span<const Byte> data) {
         send(route, kind, serial, data, 0, true);
         ++retries_;
@@ -66,7 +68,7 @@ protected:
     Loop& io_;
     Config cfg_;
     std::uint64_t duplicates_ = 0, rejected_ = 0, retries_ = 0;
-    std::uint64_t cache_evictions_ = 0, early_switches_ = 0;
+    std::uint64_t cache_evictions_ = 0, early_switches_ = 0, peer_handoffs_ = 0;
 
 private:
     void change_link(std::size_t i, const Link&, Mask active);

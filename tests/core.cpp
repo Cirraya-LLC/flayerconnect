@@ -518,6 +518,18 @@ void codec(const fs::path& temp) {
         Codec sender(key, Protocol::tcp, Role::entry);
         CHECK(tcp.open(1, sender.seal(1, control)) == control);
         rejects([&] { entry.seal(1, control); });
+        control.kind = Kind::handoff;
+        rejects([&] { sender.seal(1, control); });
+        CHECK(exit.open(1, entry.seal(1, control)) == control);
+        control.body = {1, 2, 3};
+        CHECK(tcp.open(1, sender.seal(1, control)) == control);
+        CHECK(exit.open(1, entry.seal(1, control)) == control);
+        control.policy.mode = Mode::duplicate;
+        rejects([&] { entry.seal(1, control); });
+        rejects([&] { sender.seal(1, control); });
+        control.policy.mode = Mode::economy;
+        control.kind = Kind::gap;
+        control.body.clear();
         control.serial = 0;
         rejects([&] { sender.seal(1, control); });
     }

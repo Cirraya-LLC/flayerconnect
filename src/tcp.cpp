@@ -142,8 +142,8 @@ private:
     bool can_idle() const override {
         return std::ranges::all_of(flows_, [](const auto& item) {
             const auto& f = *item.second;
-            return f.route.policy.mode == Mode::economy && f.connected && f.pending.empty() &&
-                   !f.writing && f.waiting.empty();
+            return f.route.policy.mode == Mode::economy && f.route.choice.primary && f.connected &&
+                   f.pending.empty() && !f.writing && f.waiting.empty();
         });
     }
 
@@ -294,7 +294,8 @@ private:
             for (auto& item : stream->pending) {
                 if (item.path != old)
                     continue;
-                repair(stream->route, item.kind, item.serial, item.data);
+                const auto kind = item.kind == Kind::data ? Kind::handoff : item.kind;
+                repair(stream->route, kind, item.serial, item.data);
                 item.deadline = {};
                 item.path = stream->route.choice.primary;
             }
@@ -435,6 +436,10 @@ private:
         }
         if (f->received_fin || message.serial - f->rx > window)
             return abort(f);
+        if (message.kind == Kind::handoff) {
+            follow_handoff(f->route, path);
+            message.kind = Kind::data;
+        }
         auto id = message.serial;
         f->waiting.emplace(id, Segment{message.kind, id, std::move(message.body)});
         drain(f);
