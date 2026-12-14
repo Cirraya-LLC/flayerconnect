@@ -224,6 +224,7 @@ function ask(title, reason, confirm) {
 function setup() {
   tunnels = tunnelEditor();
   quotaEditor();
+  subscriptionInstaller();
   const item = (key) =>
     `<div role="treeitem" data-view="${key}" tabindex="-1"><span>${views[key]}</span></div>`;
   tree.innerHTML =
@@ -1000,6 +1001,7 @@ function submitted() {
 }
 async function perform(action, target = selected, subscription = "") {
   if (busy || !model || dialog.open) return;
+  if (action === "subscription-add") return byId("subscription-dialog").showModal();
   const current = model.current;
   const params = { node: target, action };
   if (action === "subscription-open") params.name = subscription;

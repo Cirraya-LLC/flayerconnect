@@ -98,6 +98,13 @@ def bundle(root, app, target):
     with ExitStack() as stack:
         ui = Session(stack, BINARY, "--bundle", owner / "v1")
         check("subscriptionView" in ui.request("/subscriptions.js"), "missing page")
+        ui.command(
+            "subscription-install",
+            "entry",
+            409,
+            source=str(owner / "v1/entry"),
+            name="fail",
+        )
         check(len(ui.request()["nodes"]) == 3, "incomplete deployment")
         n = sample(
             ui,
@@ -201,6 +208,35 @@ pool-interval 300
         path.write_text(original.replace("role entry", "role exit"))
         ui.command("subscription-open", "", 409, name="lab")
         path.write_text(original)
+        package = str(owner / "v1/entry")
+        for invalid in (
+            "",
+            "entry",
+            "~someone/entry",
+            str(owner / "v1/../v1/entry"),
+            "https://invalid.example/entry",
+            package + "\0",
+            str(disguised),
+            str(owner / "v1/exit"),
+            str(root / "owner/v1/entry"),
+            [package],
+        ):
+            ui.command("subscription-install", "", 409, name="work", source=invalid)
+        for bad_name in ("../new", "lab", "link", "x" * 41, None):
+            ui.command("subscription-install", "", 409, name=bad_name, source=package)
+        check(ui.request()["subscriptions"] == ["lab"], "failed install left files")
+        result = ui.command("subscription-install", "", name="work", source=package)
+        check(result == {"name": "work"}, "unexpected install details")
+        state = ui.request()
+        check(
+            not state["nodes"] and state["subscriptions"] == ["lab", "work"],
+            "client missing or launched on import",
+        )
+        check(
+            (saved / "pools/work/tunnel.key").read_bytes()
+            == (owner / "v1/entry/tunnel.key").read_bytes(),
+            "incomplete import",
+        )
     with ExitStack() as stack:
         menu = Menu(stack, BINARY, "--sessions", saved)
         menu.send("p", 2, 1)

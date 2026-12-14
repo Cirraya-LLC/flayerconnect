@@ -41,6 +41,25 @@ async function verify(browser, installed) {
     const view = (key) => page.locator('#tree [data-view="' + key + '"]').click();
     await view("pools");
     if (installed) {
+      const add = page.locator('[data-command="subscription-add"]');
+      const modal = page.locator("#subscription-dialog");
+      const source = modal.locator("#subscription-source");
+      const submit = modal.getByRole("button", { name: "验证并安装" });
+      const packagePath = path.join(root, "secure", "v1", "entry");
+      await page.setViewportSize({ width: 320, height: 680 });
+      await add.click();
+      await source.fill(packagePath);
+      await page.keyboard.press("Escape");
+      await add.click();
+      assert.equal(await source.inputValue(), "");
+      assert(await modal.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+      await source.fill(packagePath);
+      await modal.locator("#subscription-name").fill("desk");
+      await submit.click();
+      await page.locator('[data-subscription="desk"]').waitFor();
+      assert.equal(await source.inputValue(), "");
+      assert(!(await panel.textContent()).includes(packagePath));
+      await page.setViewportSize({ width: 1280, height: 920 });
       await page.locator('[data-subscription="lab"]').click();
       await see(/road\s+版本 1/);
       await see("客户主动登记");
@@ -49,6 +68,7 @@ async function verify(browser, installed) {
       await page.keyboard.press("Enter");
       await page.locator("#status").getByText("已请求检查节点池").waitFor();
     } else {
+      assert.equal(await page.locator('[data-command="subscription-add"]').count(), 0);
       await see(/office\s+版本 2/);
       await see("客户 → gate");
       await see("gate → 业务端");

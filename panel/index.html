@@ -543,6 +543,45 @@
         </div>
       </form>
     </dialog>
+    <dialog id="subscription-dialog" aria-labelledby="subscription-title">
+      <form id="subscription-form" autocomplete="off">
+        <h2 id="subscription-title">安装客户订阅</h2>
+        <p class="note">
+          首次安装会信任目录中的签名公钥。请先确认发布者身份，只使用对方私下交给你的 entry 目录。
+        </p>
+        <label
+          >本机客户目录
+          <input
+            id="subscription-source"
+            placeholder="~/Downloads/entry"
+            maxlength="2048"
+            spellcheck="false"
+            autocapitalize="none"
+            autofocus
+            required
+          />
+        </label>
+        <label
+          >本地订阅名称
+          <input
+            id="subscription-name"
+            value="home"
+            pattern="[A-Za-z0-9_\-]{1,40}"
+            maxlength="40"
+            title="1 到 40 个英文字母、数字、短横线或下划线"
+            spellcheck="false"
+            autocapitalize="none"
+            required
+          />
+        </label>
+        <div class="note">安装后手动打开。以后启动时自动检查更新。</div>
+        <div id="subscription-error" class="warn" role="alert"></div>
+        <div class="line">
+          <button type="submit" class="default">验证并安装</button>
+          <button type="button" data-dismiss>取消</button>
+        </div>
+      </form>
+    </dialog>
     <dialog id="dialog" aria-labelledby="question">
       <form method="dialog">
         <h2 id="question"></h2>

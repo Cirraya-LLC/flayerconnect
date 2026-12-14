@@ -1537,18 +1537,12 @@ def pool_menu(console):
         print("只安装可信发布者私下交给你的 entry 目录，首次安装会固定发布者公钥。")
         source = local_path("客户目录")
         name = pool_label("本地订阅名称", "home")
-        console.sessions.root.mkdir(parents=True, mode=0o700, exist_ok=True)
-        print(
-            safe_lines(
-                run_tool(
-                    console.binary,
-                    "pool",
-                    "install",
-                    source,
-                    name,
-                    console.sessions.root,
-                )
-            )
+        console.action(
+            {
+                "action": "subscription-install",
+                "name": name,
+                "source": os.path.abspath(source),
+            }
         )
         if not yes("已安装，立即打开？", True):
             return

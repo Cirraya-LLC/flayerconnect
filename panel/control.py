@@ -237,6 +237,49 @@ class Console:
             and private(d / "flayer.local.conf", False)
         )
 
+    def install_subscription(self, body):
+        if self.hardware.get("pool_https") != "1":
+            raise Problem("此程序缺少 HTTPS 订阅功能，请使用带 libcurl 的版本。")
+        name, source = body.get("name"), body.get("source")
+        if not isinstance(name, str) or not NAME.fullmatch(name):
+            raise Problem("名称限 1 到 40 个英文字母、数字、短横线或下划线。")
+        if (
+            not isinstance(source, str)
+            or len(source) > 2048
+            or not source.isprintable()
+            or not source.startswith(("/", "~/"))
+            or ".." in Path(source).parts
+        ):
+            raise Problem("请填写本机客户目录的完整路径，可用 ~/ 代表主目录。")
+        if name in self.subscriptions():
+            raise Problem("订阅名称已使用，请换一个名称。")
+        # Native install accepts only the fixed client files and checks the
+        # signed seed. Never send package contents or native logs to the page.
+        try:
+            self.sessions.root.mkdir(parents=True, mode=0o700, exist_ok=True)
+            result = subprocess.run(
+                [
+                    self.binary,
+                    "pool",
+                    "install",
+                    Path(source).expanduser(),
+                    name,
+                    self.sessions.root,
+                ],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=10,
+                check=False,
+            )
+        except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+            raise Problem("无法安装订阅，请检查本机目录权限。") from exc
+        if result.returncode:
+            raise Problem(
+                "安装失败，请核对 entry 目录、文件权限、签名和 HTTPS 更新地址。"
+            )
+        return {"name": name}
+
     def open_subscription(self, body):
         name = body.get("name")
         if not isinstance(name, str) or name not in self.subscriptions():
@@ -281,6 +324,8 @@ class Console:
             if action == "ips":
                 return {"addresses": interfaces(self.binary)}
             if self.sessions:
+                if action == "subscription-install":
+                    return self.install_subscription(body)
                 if action == "subscription-open":
                     return self.open_subscription(body)
                 if action == "ip-pairs":

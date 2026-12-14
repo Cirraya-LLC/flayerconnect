@@ -103,17 +103,57 @@ function subscriptionView(n) {
         }),
       );
     }
-    if (!p)
+    if (model.hardware.pool_https === "1")
       html += box(
         "安装客户订阅",
-        hint(
-          model.hardware.pool_https === "1"
-            ? "在终端运行 flayer，按 p 进入节点池，选择安装。只使用从可信发布者收到的客户目录。安装后点刷新即可打开。"
-            : "此程序未编译 HTTPS 支持。请使用带 libcurl 的版本来安装或更新订阅。",
-        ),
+        '<div class="figure-caption"><span>使用发布者提供的本机 entry 目录。</span>' +
+          '<button type="button" data-command="subscription-add">安装订阅…</button></div>',
       );
+    else html += hint("此程序未编译 HTTPS 支持。请使用带 libcurl 的版本来安装或更新订阅。");
   }
   return html;
+}
+
+function subscriptionInstaller() {
+  const modal = byId("subscription-dialog");
+  const form = byId("subscription-form");
+  const fields = form.elements;
+  const message = byId("subscription-error");
+  let pending = false;
+  modal.addEventListener("close", () => {
+    form.reset();
+    message.textContent = "";
+  });
+  modal.addEventListener("cancel", (event) => {
+    if (pending) event.preventDefault();
+  });
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (pending || !modal.open) return;
+    pending = true;
+    message.textContent = "";
+    for (const field of fields) field.disabled = true;
+    try {
+      const installed = await api("action", {
+        action: "subscription-install",
+        source: byId("subscription-source").value.trim(),
+        name: byId("subscription-name").value,
+      });
+      form.reset();
+      modal.close();
+      report("已验证并安装 " + installed.name + "，选择打开即可启动。");
+      await refresh();
+      byId("view")
+        .querySelector('[data-subscription="' + CSS.escape(installed.name) + '"]')
+        ?.focus();
+    } catch (error) {
+      message.textContent =
+        error instanceof TypeError ? "安装未完成，请检查本机连接。" : error.message;
+    } finally {
+      pending = false;
+      for (const field of fields) field.disabled = false;
+    }
+  });
 }
 
 function kernelTables(n) {
