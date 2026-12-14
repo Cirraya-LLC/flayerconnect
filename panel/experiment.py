@@ -28,6 +28,7 @@ MODES = {
 }
 COMPARE = ("economy", "duplicate")
 PROBE = 60
+MEASUREMENT_NOTE = "用量含探测，只计中继收到的封装字节。最长间隔取断路前后相邻记录的到达时间差，客户回显还要走回程。结果只代表本机。"
 
 
 def check(condition, message):
@@ -217,6 +218,7 @@ def measure(
         check(len(t) >= 2, "断路阶段样本不足")
         return round(1000 * max(b - a for a, b in itertools.pairwise(t)), 2)
 
+    fast_bytes, backup_bytes = cost(fast), cost(slow)
     return {
         "mode": mode,
         "protocol": protocol,
@@ -224,8 +226,9 @@ def measure(
         "rtt_ms": latency(BEGIN, END),
         "slow_rtt_ms": latency(FAIL + 32, RETURN - 6),
         "restored_ms": latency(STOP - 20, STOP),
-        "fast_bytes": cost(fast),
-        "backup_bytes": cost(slow),
+        "fast_bytes": fast_bytes,
+        "backup_bytes": backup_bytes,
+        "steady_total_bytes": fast_bytes + backup_bytes,
         "total_bytes": cost(fast, begin, starts[STOP - 1])
         + cost(slow, begin, starts[STOP - 1]),
         "failover_bytes": cost(slow, starts[FAIL], starts[RETURN]),
@@ -321,7 +324,8 @@ def report(row):
     gap = f"{row['drop_ms']:.1f} 毫秒" if row["drop_ms"] is not None else "未收到"
     return (
         f"{row['protocol'].upper()} · {MODES[row['mode']]}　"
-        f"稳定往返 {row['rtt_ms']:.1f} 毫秒　备路 {row['backup_bytes']:,} 字节 / {row['steady_seconds']:.2f} 秒\n"
+        f"稳定往返 {row['rtt_ms']:.1f} 毫秒\n"
+        f"  稳定期 {row['steady_seconds']:.2f} 秒　备路 {row['backup_bytes']:,} 字节　两路合计 {row['steady_total_bytes']:,} 字节\n"
         f"  客户回显最长间隔 {row['reply_gap_ms']:.1f} 毫秒　目标收包最长间隔 {row['gap_ms']:.1f} 毫秒\n"
         f"  单包到达 {gap}　"
         f"仅慢线往返 {row['slow_rtt_ms']:.1f} 毫秒　恢复后 {row['restored_ms']:.1f} 毫秒\n"
@@ -334,13 +338,19 @@ def comparison(rows):
         return ""
     economy, duplicate = rows
     ratio = economy["backup_bytes"] / duplicate["backup_bytes"] * 100
+    saved = 100 * (1 - economy["steady_total_bytes"] / duplicate["steady_total_bytes"])
+    traffic = (
+        f"{'少' if saved > 0 else '多'}用 {abs(saved):.1f}%"
+        if abs(saved) >= 0.05
+        else "用量相同"
+    )
     diff = economy["reply_gap_ms"] - duplicate["reply_gap_ms"]
     gap = (
         f"{'多' if diff > 0 else '少'} {abs(diff):.1f} 毫秒"
         if abs(diff) >= 0.05
         else "相同"
     )
-    return f"本次省流补发的备路用量为持续双发的 {ratio:.2f}%，断路时客户回显最长间隔{gap}。"
+    return f"本次省流补发的备路用量为持续双发的 {ratio:.2f}%，稳定期两路合计{traffic}。断路时客户回显最长间隔{gap}。"
 
 
 def run_interactive(binary, protocol, mode="compare", as_json=False, stop=None):
@@ -360,9 +370,7 @@ def run_interactive(binary, protocol, mode="compare", as_json=False, stop=None):
     if not as_json:
         if summary := comparison(rows):
             print(summary)
-        print(
-            "备路用量含探测。最长间隔取断路前后相邻记录的到达时间差，客户回显还要走回程。结果只代表本机。"
-        )
+        print(MEASUREMENT_NOTE)
 
 
 class Experiment:

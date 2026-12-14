@@ -50,6 +50,12 @@ def test(root):
     check(
         0 < row["backup_bytes"] < row["steady_payload"] // 10, "unexpected backup cost"
     )
+    check(
+        row["steady_payload"]
+        < row["steady_total_bytes"]
+        == row["fast_bytes"] + row["backup_bytes"],
+        "inconsistent steady-state cost",
+    )
     check(row["slow_rtt_ms"] > 240 and row["rtt_ms"] < 100, "delays were not applied")
     check(
         row["reply_gap_ms"] > 0 and row["gap_ms"] > 0,

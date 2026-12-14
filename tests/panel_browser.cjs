@@ -118,7 +118,8 @@ async function verify(demo, root) {
         null,
         { timeout: 42000 },
       );
-      assert.equal(await page.locator(".experiment-bar").count(), 6);
+      assert.equal(await page.locator(".experiment-bar").count(), 8);
+      await visible("两路合计");
       await visible("客户回显最长间隔");
       await visible("目标收包最长间隔");
       await visible("本次省流补发的备路用量");

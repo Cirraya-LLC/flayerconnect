@@ -15,6 +15,7 @@ import time
 from pathlib import Path
 
 from control import options, workspace
+from experiment import MEASUREMENT_NOTE
 from experiment import report as lab_report
 from monitor import Problem, number
 from sessions import LIMITS, endpoint, mapping, session_name
@@ -900,9 +901,7 @@ def watch_experiment(console):
         if not lab["running"]:
             if lab["summary"]:
                 print(lab["summary"])
-                print(
-                    "备路用量含探测。最长间隔取断路前后相邻记录的到达时间差，客户回显还要走回程。结果只代表本机。"
-                )
+                print(MEASUREMENT_NOTE)
             return
         if select.select([sys.stdin], [], [], 0.1)[0]:
             input()

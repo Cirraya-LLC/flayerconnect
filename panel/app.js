@@ -870,6 +870,7 @@ function experimentView() {
       [
         ["正常往返", ...value("rtt_ms", ms)],
         ["备路用量", ...value("backup_bytes", (n) => format(n) + " B", true)],
+        ["两路合计", ...value("steady_total_bytes", (n) => format(n) + " B", true)],
         ["单包到达", ...value("drop_ms", ms)],
         ["客户回显最长间隔", ...value("reply_gap_ms", ms, true)],
         ["目标收包最长间隔", ...value("gap_ms", ms, true)],
@@ -880,7 +881,7 @@ function experimentView() {
     ) +
     (summary ? "<strong>" + esc(summary) + "</strong>" : "") +
     hint(
-      `每轮发送 ${rows[0].sent} 条。备路统计正常期约 4 秒内收到的双向封装字节，含探测。单包到达从首次发送算起。最长间隔取断路前后两条相邻记录的到达时间差，客户回显还要走回程。`,
+      `每轮发送 ${rows[0].sent} 条。用量统计正常期约 4 秒内中继收到的双向封装字节，含探测。单包到达从首次发送算起。最长间隔取断路前后两条相邻记录的到达时间差，客户回显还要走回程。`,
     )
   );
 }
