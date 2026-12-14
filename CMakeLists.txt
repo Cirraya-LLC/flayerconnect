@@ -138,7 +138,7 @@ if(BUILD_TESTING)
         set_tests_properties(client_${protocol} client_economy_${protocol} gateway_economy_${protocol}
                              PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
     endforeach()
-    foreach(scenario IN ITEMS direct via panel menu relay ip_quality udp_startup tunnels quotas kernel xdp publisher subscriptions recovery path_cost drill quiet local_net)
+    foreach(scenario IN ITEMS direct via panel menu relay ip_quality udp_startup tunnels quotas kernel xdp publisher subscriptions recovery path_cost drill quiet local_net loopback_lab)
         add_test(NAME ${scenario}
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/${scenario}.py"
                     "$<TARGET_FILE:flayer>")
@@ -165,7 +165,7 @@ if(BUILD_TESTING)
 endif()
 install(TARGETS flayer RUNTIME DESTINATION bin)
 foreach(resource IN ITEMS
-    panel/budget.py panel/control.py panel/demo.py panel/diagnostics.py panel/monitor.py panel/network.py
+    panel/budget.py panel/control.py panel/demo.py panel/diagnostics.py panel/experiment.py panel/monitor.py panel/network.py
     panel/sessions.py panel/tunnels.py panel/run.py panel/terminal.py
     panel/app.js panel/budget.js panel/subscriptions.js panel/tunnels.js panel/style.css panel/index.html assets/icon.svg)
     configure_file("${resource}" "share/flayer/${resource}" COPYONLY)

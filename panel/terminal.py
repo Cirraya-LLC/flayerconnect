@@ -15,6 +15,7 @@ import time
 from pathlib import Path
 
 from control import options, workspace
+from experiment import report as lab_report
 from monitor import Problem, number
 from sessions import LIMITS, endpoint, mapping, session_name
 from tunnels import (
@@ -871,6 +872,33 @@ def select_node(state):
     return state["nodes"][i - 1]["name"] if i else state["current"]["name"]
 
 
+def watch_experiment(console):
+    print("只用本机回环对照 30 和 300 毫秒两条线路，约 27 秒。")
+    protocol = choice("实验协议（tcp / udp）", ["tcp", "udp"], "tcp")
+    experiment = console.experiment
+    experiment.start(protocol)
+    print("正在测试 省流补发、持续双发。按回车提前停止实验并返回菜单。", flush=True)
+    stage, seen = "", 0
+    while True:
+        lab = experiment.snapshot()
+        if lab["stage"] != stage:
+            stage = lab["stage"]
+            print(stage, flush=True)
+        for row in lab["rows"][seen:]:
+            print(lab_report(row), flush=True)
+            seen += 1
+        if not lab["running"]:
+            if lab["summary"]:
+                print(lab["summary"])
+                print("备路用量含探测。断路最长间隔取目标端相邻记录，结果只代表本机。")
+            return
+        if select.select([sys.stdin], [], [], 0.1)[0]:
+            input()
+            experiment.close()
+            print("本机实验已停止。")
+            return
+
+
 def watch_network(console):
     while True:
         rows = console.network.read()
@@ -1646,9 +1674,10 @@ def home(console):
         print("3 管理运行中的进程     4 双线路故障演示")
         print("5 创建双线路网关       6 配置与诊断")
         print("7 处理器和缓存         p 节点池订阅与发布")
-        print("n 本机网络             0 退出")
+        print("n 本机网络             l 双线路对照实验")
+        print("0 退出")
         try:
-            key = choice("选择", list("1234567890pn"), "3" if count else "8")
+            key = choice("选择", list("1234567890pnl"), "3" if count else "8")
         except Cancel:
             key = "0"
         try:
@@ -1675,6 +1704,8 @@ def home(console):
                 saved_tunnel(console)
             elif key == "p":
                 pool_menu(console)
+            elif key == "l":
+                watch_experiment(console)
             elif key == "n":
                 watch_network(console)
         except Cancel:

@@ -30,6 +30,7 @@ constexpr auto usage =
     "       flayer forward tcp|udp|both LISTEN TARGET [SOURCE_CIDRS]\n"
     "       flayer explain CONFIG SOURCE_IP [SERVICE_ID]\n"
     "       flayer drill CONFIG SOURCE_IP [SERVICE_ID]\n"
+    "       flayer lab [tcp|udp] [--mode compare|economy|duplicate|adaptive|best] [--json]\n"
     "       flayer quota create FILE LIMIT | update FILE [OPTIONS] | show FILE\n"
     "       flayer plan MESH_FILE\n"
     "       flayer pool init PROFILE MESH DIRECTORY | pool stage DIRECTORY MESH [REVISION]\n"
@@ -68,7 +69,7 @@ int main(int argc, char** argv) {
         }
         if (argc < 2) {
             if (isatty(STDIN_FILENO) && isatty(STDOUT_FILENO))
-                launch_console(false, argc, argv);
+                launch_console(Console::menu, argc, argv);
             std::cerr << usage;
             return 2;
         }
@@ -79,8 +80,12 @@ int main(int argc, char** argv) {
             return quota_command(argc, argv);
         if (action == "pool")
             return pool_command(argc, argv);
-        if (action == "menu" || action == "gui")
-            launch_console(action == "gui", argc, argv);
+        if (action == "menu")
+            launch_console(Console::menu, argc, argv);
+        if (action == "gui")
+            launch_console(Console::gui, argc, argv);
+        if (action == "lab")
+            launch_console(Console::lab, argc, argv);
         if (action == "net")
             return network_command(argc, argv);
         if (action == "ips" && argc == 2) {

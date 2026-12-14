@@ -1,5 +1,7 @@
 #pragma once
+#include <cstdint>
 
 namespace flayer {
-[[noreturn]] void launch_console(bool web, int argc, char** argv);
-}
+enum class Console : std::uint8_t { menu, gui, lab };
+[[noreturn]] void launch_console(Console mode, int argc, char** argv);
+} // namespace flayer

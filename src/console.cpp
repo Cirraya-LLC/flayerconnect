@@ -30,12 +30,15 @@ fs::path executable() {
 }
 } // namespace
 
-[[noreturn]] void launch_console(bool web, int argc, char** argv) {
+[[noreturn]] void launch_console(Console mode, int argc, char** argv) {
     // Only look alongside this executable or in its installed share tree.
     // In particular, no script is loaded from the caller's working directory.
     const auto binary = executable();
     const auto bin = binary.parent_path();
-    const auto resource = fs::path("share/flayer/panel") / (web ? "run.py" : "terminal.py");
+    const auto* name = mode == Console::gui   ? "run.py"
+                       : mode == Console::lab ? "experiment.py"
+                                              : "terminal.py";
+    const auto resource = fs::path("share/flayer/panel") / name;
     auto script = bin / resource;
     if (!fs::is_regular_file(script) && bin.filename() == "bin")
         script = bin.parent_path() / resource;
@@ -44,7 +47,7 @@ fs::path executable() {
 
     std::vector<std::string> args{"python3",       "-BEs",     "-X",           "utf8",
                                   script.string(), "--binary", binary.string()};
-    if (web)
+    if (mode == Console::gui)
         args.emplace_back("--open");
     for (int i = 2; i < argc; ++i)
         args.emplace_back(argv[i]);

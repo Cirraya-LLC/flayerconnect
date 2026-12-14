@@ -82,6 +82,16 @@ Keep the browser URL private. Ctrl+C stops the managed processes.
 Use `cmake --install build --prefix "$HOME/.local"` to install the executable
 and its matching `share/flayer` resources.
 
+## Compare recovery strategies offline
+
+Run `./build/flayer lab tcp` or `./build/flayer lab udp` with Python 3.10+.
+Press lowercase `l` in the main menu or select **双线路实验** in the GUI
+to run the same [loopback comparison](docs/economy.zh-CN.md#自己做一次双线路实验).
+Two temporary encrypted endpoints use emulated 30 ms and 300 ms round trips.
+Compare stable latency, backup bytes, a single dropped packet and an outage
+lasting 1.9 seconds. A full comparison takes about 27 seconds. The test
+uses no public network or saved credentials.
+
 ## Check a network before sending traffic
 
 `flayer net` lists local interface counters, flags, MTUs and address counts.

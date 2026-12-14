@@ -99,6 +99,34 @@ async function verify(demo, root) {
       if (!demo && (width === 390 || width === 1120)) await capture("network-" + width);
     }
     await checkWidth(1440);
+    if (!demo) {
+      await view("experiment");
+      await visible("30 ms 快线");
+      await click("对照 TCP");
+      await visible("停止实验");
+      await ready();
+      await click("停止实验");
+      await visible("已停止");
+      await ready();
+      await click("对照 UDP");
+      await visible("停止实验");
+      await view("network");
+      await visible("系统网卡");
+      await view("experiment");
+      await page.waitForFunction(
+        () => document.querySelector("#view [role=status]")?.textContent.includes("已完成"),
+        null,
+        { timeout: 42000 },
+      );
+      assert.equal(await page.locator(".experiment-bar").count(), 4);
+      await visible("本次省流补发的备路用量");
+      await visible("未回显");
+      for (const width of widths) {
+        await checkWidth(width);
+        if (width === 390 || width === 1120 || width === 320) await capture("experiment-" + width);
+      }
+      await checkWidth(1440);
+    }
     await view(demo ? "paths" : "tunnel");
     if (demo) {
       const live = async (count) =>

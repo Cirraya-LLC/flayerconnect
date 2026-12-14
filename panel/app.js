@@ -186,6 +186,7 @@ const views = {
   diagnosis: "运行诊断",
   events: "事件记录",
   network: "本机网络",
+  experiment: "双线路实验",
   hardware: "硬件信息",
 };
 const connectionViews = ["limits", "paths", "services", "graph", "traffic", "diagnosis"];
@@ -237,6 +238,7 @@ function setup() {
     </div>` +
     item("events") +
     item("network") +
+    item("experiment") +
     item("hardware");
   byId("category").innerHTML = Object.entries(views)
     .map(([key, text]) => `<option value="${key}">${text}</option>`)
@@ -267,6 +269,8 @@ function navigation() {
   const n = model.current;
   tree.querySelector('[data-view="tunnel"]').hidden = !model.sessions;
   byId("category").querySelector('[value="tunnel"]').disabled = !model.sessions;
+  tree.querySelector('[data-view="experiment"]').hidden = !model.experiment;
+  byId("category").querySelector('[value="experiment"]').disabled = !model.experiment;
   const poolHidden = !model.sessions && !n?.subscribed;
   tree.querySelector('[data-view="pools"]').hidden = poolHidden;
   byId("category").querySelector('[value="pools"]').disabled = poolHidden;
@@ -828,7 +832,55 @@ function networkView() {
     hint("包含本机所有程序。回环、虚拟网卡和物理网卡可能重复计量，请单独看计费网卡。")
   );
 }
+function experimentView() {
+  const { running, rows, progress, protocol, stage, summary } = model.experiment;
+  const start = (p) =>
+    `<button type="button" data-command="lab-start" data-protocol="${p}" ${running ? "disabled" : ""}>对照 ${p.toUpperCase()}</button>`;
+  const controls = box(
+    "30 ms 快线与 300 ms 慢线",
+    hint("只走本机回环。先测省流补发，再测持续双发。每轮丢一个上行包，再中断快线 1.9 秒。") +
+      `<div class="experiment-controls">${start("tcp")}${start("udp")}
+    ${running ? '<button data-command="lab-stop" type="button">停止实验</button>' : ""}
+    <span role="status">${protocol ? esc(protocol.toUpperCase() + " · " + stage) : "共约 27 秒"}</span>
+    </div>` +
+      (running ? `<progress aria-label="实验进度" max="100" value="${progress}"></progress>` : ""),
+  );
+  if (!rows.length)
+    return controls + hint("实验使用临时端口和密钥，不需要服务器。进行中可以切到其他页面。");
+  const value = (field, fmt, compare = false) => {
+    const top = Math.max(1, ...rows.map((r) => r[field]));
+    return rows.map((r) => {
+      const n = r[field];
+      if (n == null) return "未收到";
+      const bar = compare
+        ? `<svg aria-hidden="true" class="experiment-bar" viewBox="0 0 100 4" preserveAspectRatio="none"><rect width="${Math.max(0.5, (n / top) * 100)}" height="4" /></svg>`
+        : "";
+      return esc(fmt(n)) + bar;
+    });
+  };
+  return (
+    controls +
+    table(
+      "本次测量",
+      ["指标", ...rows.map((r) => (r.mode === "duplicate" ? "持续双发" : modes[r.mode]))],
+      [
+        ["正常往返", ...value("rtt_ms", ms)],
+        ["备路用量", ...value("backup_bytes", (n) => format(n) + " B", true)],
+        ["单包到达", ...value("drop_ms", ms)],
+        ["断路最长间隔", ...value("gap_ms", ms, true)],
+        ["仅慢线往返", ...value("slow_rtt_ms", ms)],
+        ["恢复后往返", ...value("restored_ms", ms)],
+        ["目标缺少 / 未回显", ...rows.map((r) => `${r.up_missing} / ${r.echo_missing}`)],
+      ],
+    ) +
+    (summary ? "<strong>" + esc(summary) + "</strong>" : "") +
+    hint(
+      `每轮发送 ${rows[0].sent} 条。备路统计正常期约 4 秒内收到的双向封装字节，含探测。单包到达从首次发送算起。断路间隔取目标端相邻记录。`,
+    )
+  );
+}
 function view(n) {
+  if (page === "experiment") return experimentView();
   if (page === "network") return networkView();
   if (page === "diagnosis") return diagnosis(n);
   if (page === "pools") return subscriptionView(n);
@@ -884,7 +936,9 @@ function refreshView(n) {
   const focus = document.activeElement;
   const key =
     el.contains(focus) &&
-    ["id", "route", "node", "interface", "subscription", "command"].find((k) => focus.dataset[k]);
+    ["id", "route", "node", "interface", "subscription", "protocol", "command"].find(
+      (k) => focus.dataset[k],
+    );
   const scrolling = ".scroll,.diagram";
   const old = [...el.querySelectorAll(scrolling)].map((c) => [
     c.scrollLeft,
@@ -919,7 +973,8 @@ function paint() {
   hidden("create-tunnel", !tunnel);
   hidden("basic", page === "limits");
   hidden("limits", page !== "limits");
-  const info = ["hardware", "network"].includes(page) || (page === "pools" && !n?.subscribed);
+  const info =
+    ["hardware", "network", "experiment"].includes(page) || (page === "pools" && !n?.subscribed);
   const active = n && running(n);
   const path =
     active && page === "paths" && (n.paths.find((p) => p.id === currentId) || n.paths[0]);
@@ -1069,12 +1124,13 @@ async function choose(name, show = false) {
 function submitted() {
   return { values: Object.fromEntries(new FormData(quick)), name: profile.value.trim() };
 }
-async function perform(action, target = selected, subscription = "") {
+async function perform(action, target = selected, argument = "") {
   if (busy || !model || dialog.open) return;
   if (action === "subscription-add") return byId("subscription-dialog").showModal();
   const current = model.current;
   const params = { node: target, action };
-  if (action === "subscription-open") params.name = subscription;
+  if (action === "subscription-open") params.name = argument;
+  if (action === "lab-start") params.protocol = argument;
   if (["stop", "reload", "start"].includes(action) && dirty && !(await discard())) return;
   if (action === "stop") {
     const node = model.nodes.find((n) => n.name === target);
@@ -1215,6 +1271,8 @@ async function perform(action, target = selected, subscription = "") {
         refresh: "已刷新",
         "pool-refresh": "已请求检查节点池",
         "subscription-open": "已打开客户订阅",
+        "lab-start": "本机实验正在运行",
+        "lab-stop": "正在停止本机实验",
         stop: "已停止 " + target,
         start: "已启动 " + target,
         reload: "已重载配置",
@@ -1282,7 +1340,7 @@ document.addEventListener("click", async (e) => {
       perform(
         button.dataset.command,
         button.id === "toggle" ? "in-1" : selected,
-        button.dataset.subscription,
+        button.dataset.subscription || button.dataset.protocol,
       );
     else if (button.dataset.node) choose(button.dataset.node);
     if (button.dataset.view) switchPage(button.dataset.view);

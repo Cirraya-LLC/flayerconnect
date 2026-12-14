@@ -14,6 +14,7 @@ from pathlib import Path
 
 import budget
 from demo import Demo
+from experiment import Experiment
 from monitor import NAME, Node, Problem
 from network import Network
 from sessions import Sessions
@@ -45,6 +46,7 @@ class Console:
         self.poller = threading.Thread(target=self.sample, daemon=True)
         self.hardware = {}
         self.network = Network(binary)
+        self.experiment = Experiment(binary) if sessions else None
         report = subprocess.run(
             [binary, "hardware"], capture_output=True, text=True, check=True, timeout=5
         )
@@ -96,6 +98,8 @@ class Console:
         if self.poller.is_alive():
             self.poller.join(timeout=3)
         with self.mutex:
+            if self.experiment:
+                self.experiment.close()
             for node in reversed(list(self.nodes.values())):
                 node.stop()
 
@@ -115,6 +119,8 @@ class Console:
                 "subscriptions": self.subscriptions(),
                 "bundle": self.bundle,
             }
+            if self.experiment:
+                result["experiment"] = self.experiment.snapshot()
             if network:
                 try:
                     result["network"] = self.network.read()
@@ -331,6 +337,14 @@ class Console:
             action = body.get("action")
             if action == "ips":
                 return {"addresses": interfaces(self.binary)}
+            if self.experiment and action in ("lab-start", "lab-stop"):
+                if body.keys() - {"node", "action", "protocol"}:
+                    raise Problem("本机实验仅接受协议选项")
+                if action == "lab-start":
+                    self.experiment.start(body.get("protocol"))
+                else:
+                    self.experiment.stop.set()
+                return {}
             if self.sessions:
                 if action == "subscription-install":
                     return self.install_subscription(body)
