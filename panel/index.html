@@ -266,6 +266,7 @@
                   <button type="button" id="path-addresses">查看 IP</button>
                 </div>
                 <div id="path-endpoints" hidden></div>
+                <button type="button" id="replace-ip" hidden>更换 IP…</button>
               </div>
               <div class="params">
                 <label
@@ -322,6 +323,25 @@
       </div>
       <noscript>请启用 JavaScript。</noscript>
     </main>
+    <dialog id="replace-dialog" aria-labelledby="replace-title">
+      <form id="replace-form" autocomplete="off">
+        <h2 id="replace-title">更换 IP</h2>
+        <label
+          >本机地址和端口<input id="replace-local" required maxlength="54" spellcheck="false"
+        /></label>
+        <label
+          >对端地址和端口<input id="replace-peer" required maxlength="54" spellcheck="false"
+        /></label>
+        <p class="note">
+          IPv6 用方括号包围。TCP 主动连接一侧保留端口 0。更换后需重新探测，请预留另一条可用线路。
+        </p>
+        <label id="replace-sync"><input id="replace-partner" type="checkbox" />同步本机对端</label>
+        <div class="line">
+          <button class="default" type="submit">确认更换</button
+          ><button type="button" data-dismiss>取消</button>
+        </div>
+      </form>
+    </dialog>
     <dialog id="address-dialog" aria-labelledby="address-title">
       <form id="address-form">
         <h2 id="address-title">编辑线路</h2>

@@ -833,6 +833,7 @@ body[aria-busy="true"] {
 
 #tunnel-form,
 #tunnel-form fieldset,
+#replace-form,
 #stored-form,
 #address-form,
 #t-options-form {
@@ -907,6 +908,10 @@ body[aria-busy="true"] {
   overflow-wrap: anywhere;
   margin-top: 6px;
 }
+#replace-ip {
+  margin-top: 5px;
+}
+#replace-dialog,
 #address-dialog,
 #t-options,
 #stored-dialog {
@@ -965,6 +970,7 @@ body[aria-busy="true"] {
   #ip-options button {
     margin-left: 0;
   }
+  #replace-dialog,
   #address-dialog,
   #t-options,
   #stored-dialog {

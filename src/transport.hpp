@@ -58,6 +58,10 @@ public:
     virtual bool send(Bytes packet) = 0;
     virtual std::size_t extra() const { return 0; }
     virtual void set_peer(const Endpoint&) = 0;
+    // Reserve replacement sockets before changing any live service. Discarding
+    // the returned closure releases them without disturbing the old binding.
+    using Rebind = std::function<void()>;
+    virtual Rebind prepare_local(const Endpoint&, bool active) = 0;
     virtual void maintain(Time) {}
     virtual void enable(bool) {}
 };

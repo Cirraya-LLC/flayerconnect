@@ -49,6 +49,26 @@ public:
         receive();
     }
     void set_peer(const Endpoint& peer) override { peer_ = udp_endpoint(peer); }
+    Rebind prepare_local(const Endpoint& endpoint, bool active) override {
+        if (!pool_id_)
+            throw std::logic_error("only IP pools can replace local sockets");
+        const auto local = udp_endpoint(endpoint);
+        std::shared_ptr<Udp::socket> next;
+        if (active) {
+            next = std::make_shared<Udp::socket>(socket_.get_executor(), local);
+            next->non_blocking(true);
+        }
+        return [this, local, next] {
+            enable(false);
+            local_ = local;
+            if (next) {
+                socket_ = std::move(*next);
+                enable(true);
+                if (!receiving_)
+                    receive();
+            }
+        };
+    }
     void enable(bool value) override {
         if (!pool_id_ || enabled_ == value)
             return;
@@ -180,6 +200,29 @@ public:
         if (pipe_)
             close(pipe_);
         retry_ = {};
+    }
+    Rebind prepare_local(const Endpoint& endpoint, bool active) override {
+        if (!pooled_)
+            throw std::logic_error("only IP pools can replace local sockets");
+        std::shared_ptr<Tcp::acceptor> next;
+        if (active && listener_)
+            next = std::make_shared<Tcp::acceptor>(io_, tcp_endpoint(endpoint));
+        // The entry always dials from an ephemeral port. Validate the
+        // interface here, and let maintain() choose a fresh port on connect.
+        if (active && !listener_) {
+            Tcp::socket trial(io_, tcp_endpoint(endpoint).protocol());
+            trial.bind(tcp_endpoint(endpoint));
+        }
+        return [this, endpoint, next] {
+            enable(false);
+            link_.bind = endpoint;
+            bind_failed_ = false;
+            if (next) {
+                acceptor_ = std::move(*next);
+                enable(true);
+                accept();
+            }
+        };
     }
     void maintain(Time now) override {
         if (!enabled_)

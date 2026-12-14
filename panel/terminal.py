@@ -496,6 +496,33 @@ def change_path(console, n):
         print("线路设置已生效。")
 
 
+def replace_ip(console, node):
+    addresses = show_addresses(console, node)
+    selected = choice("更换哪条线路的地址", addresses, next(iter(addresses)))
+    original = addresses[selected]
+    print("请填 IP 和端口。IPv6 用方括号包围，TCP 主动连接一侧保留端口 0。")
+    new = {
+        "local": prompt("本机地址", original["local"]),
+        "peer": prompt("对端地址", original["peer"]),
+    }
+    if new == original:
+        print("地址没有变化。")
+        return
+    params = {
+        "action": "replace-ip",
+        "node": node["name"],
+        "revision": node["revision"],
+        "settings": {"id": int(selected)},
+        "addresses": new,
+    }
+    if "partner" in node and yes("同时更新本机对端？", True):
+        params["partner"] = node["partner"]["revision"]
+    print("线路将重新探测。请确保有其他可用线路，或允许业务短暂中断。")
+    if yes("确认更换 IP？"):
+        console.action(params)
+        print("地址已更换，请等待探测。")
+
+
 def select_node(state):
     for i, node in enumerate(state["nodes"], 1):
         print(
@@ -539,6 +566,8 @@ def manage(console, standalone=False):
             actions["3"] = "线路设置"
             if n["ip_pool"]:
                 actions["i"] = "查看 IP 池"
+            if n["replace_ip"]:
+                actions["a"] = "更换 IP"
         if reloadable:
             actions["6"] = "重载配置"
         actions["7"] = "关闭会话" if quick else ("停止进程" if active else "启动进程")
@@ -565,6 +594,7 @@ def manage(console, standalone=False):
             print("    ".join(items[i : i + cols]))
         print(
             ("i 查看 IP 池    " if "i" in actions else "")
+            + ("a 更换 IP    " if "a" in actions else "")
             + "h 硬件信息    w 实时观察    回车刷新    0 "
             + actions["0"]
         )
@@ -579,6 +609,8 @@ def manage(console, standalone=False):
                 services(n)
             elif key == "3":
                 change_path(console, n)
+            elif key == "a":
+                replace_ip(console, n)
             elif key == "4":
                 traffic(n)
             elif key == "5":
@@ -709,6 +741,7 @@ def show_addresses(console, n):
         print(
             f"     {status(p, n)}{fixed}   权重 {p['weight']}   评分 {p['score']:.2f}"
         )
+    return addresses
 
 
 def pool_wizard(console, protocol, remote):

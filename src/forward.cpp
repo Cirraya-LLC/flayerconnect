@@ -73,15 +73,16 @@ void Forwarder::sent(ServiceId id, std::size_t bytes) {
     ports_.at(id).sent += bytes;
 }
 
-void Forwarder::change_link(std::size_t i, const Link& link) {
+void Forwarder::change_link(std::size_t i, const Link& link, Mask active) {
     auto& original = cfg_.links[i];
-    if (link.peer == original.peer && link.available == original.available &&
-        original.path.chain == link.path.chain)
+    if (link.bind == original.bind && link.peer == original.peer &&
+        link.available == original.available && original.path.chain == link.path.chain)
         return;
     clear_early();
     down(i);
     links_[i]->set_peer(link.peer);
-    links_[i]->enable(link.available && (enabled_ & bit(link.path.id)));
+    links_[i]->enable(link.available && (active & bit(link.path.id)));
+    original.bind = link.bind;
     original.peer = link.peer;
     original.available = link.available;
     paths_[i].loss = paths_[i].rtt_ms = 0;
@@ -91,7 +92,7 @@ void Forwarder::change_link(std::size_t i, const Link& link) {
 
 void Forwarder::relocate(const std::vector<Link>& links) {
     for (std::size_t i = 0; i < paths_.size(); ++i)
-        change_link(i, links.at(i));
+        change_link(i, links.at(i), enabled_);
     tick(Clock::now());
 }
 
@@ -140,15 +141,25 @@ void Forwarder::reconfigure(Config&& next) {
     if (Codec(next.key, next.protocol, next.role, next.numbered(), next.cipher).service_id() !=
         codec_.service_id())
         throw std::runtime_error("service key changed");
+    std::vector<Transport::Rebind> rebind(links_.size());
+    std::optional<Mask> assigned;
     // Index-based timers, health and budget history belong to the original
     // logical path. Reordering config lines must never transfer those counters.
     for (std::size_t i = 0; i < cfg_.links.size(); ++i) {
         auto& original = cfg_.links[i];
         auto match = std::ranges::find_if(
             next.links, [&](const Link& link) { return link.path.id == original.path.id; });
-        if (match == next.links.end() || match->bind != original.bind)
+        if (match == next.links.end() ||
+            (match->bind != original.bind && (!cfg_.ip_pool || cfg_.permit)))
             throw std::runtime_error("path IDs and local binds require a restart");
-        if (cfg_.ip_pool)
+        if (match->bind != original.bind) {
+            if (!assigned)
+                assigned = assigned_paths(next.links);
+            const auto path = bit(original.path.id);
+            match->available = (*assigned & path) != 0;
+            rebind[i] =
+                links_[i]->prepare_local(match->bind, match->available && (next.eligible() & path));
+        } else if (cfg_.ip_pool)
             match->available = original.available;
         if (cfg_.punches.contains(original.path.id) && match->peer != original.peer)
             throw std::runtime_error("changing rendezvous requires a restart");
@@ -161,7 +172,9 @@ void Forwarder::reconfigure(Config&& next) {
     clear_early();
     for (std::size_t i = 0; i < paths_.size(); ++i) {
         const auto& link = next.links[i];
-        change_link(i, link);
+        if (rebind[i])
+            rebind[i]();
+        change_link(i, link, rebind[i] ? next.eligible() : enabled_);
         paths_[i].domain = link.path.domain;
         paths_[i].domains = link.path.domains;
         paths_[i].chain = link.path.chain;

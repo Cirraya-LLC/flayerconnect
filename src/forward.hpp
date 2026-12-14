@@ -51,7 +51,7 @@ protected:
     std::uint64_t duplicates_ = 0, rejected_ = 0, retries_ = 0;
 
 private:
-    void change_link(std::size_t i, const Link&);
+    void change_link(std::size_t i, const Link&, Mask active);
     void apply(Mask);
     void refresh_addresses(Time now);
     void check_expiry();

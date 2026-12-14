@@ -14,7 +14,14 @@ from pathlib import Path
 from demo import Demo
 from monitor import NAME, Node, Problem
 from sessions import Sessions
-from tunnels import SIDES, Tunnels, expand_paths, interfaces, local_mapping
+from tunnels import (
+    SIDES,
+    Tunnels,
+    expand_paths,
+    interfaces,
+    local_mapping,
+    replacement_pair,
+)
 
 HERE = Path(__file__).resolve().parent
 
@@ -126,12 +133,24 @@ class Console:
 
     def change_path(self, node, body):
         settings = body.get("settings")
-        changes = [(node, *node.prepare_change(body.get("revision"), settings))]
+        pair = (
+            replacement_pair(body.get("addresses"))
+            if body["action"] == "replace-ip"
+            else None
+        )
+        changes = [(node, *node.prepare_change(body.get("revision"), settings, pair))]
         if "partner" in body:
             other = self.partner(node)
             if other is None:
                 raise Problem("本机对端已停止或已变更，请刷新")
-            changes.append((other, *other.prepare_change(body["partner"], settings)))
+            changes.append(
+                (
+                    other,
+                    *other.prepare_change(
+                        body["partner"], settings, pair[::-1] if pair else None
+                    ),
+                )
+            )
         # Validate both revisions before writing. If a later change fails,
         # restore earlier files and reload those processes with the old data.
         committed = []
@@ -250,7 +269,7 @@ class Console:
                 node.reload()
             elif action == "refresh":
                 node.refresh()
-            elif action == "path":
+            elif action in ("path", "replace-ip"):
                 self.change_path(node, body)
             elif action == "path-addresses":
                 return {"addresses": node.addresses()}

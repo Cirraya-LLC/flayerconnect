@@ -311,6 +311,44 @@ function tunnelEditor() {
   };
   draw();
   return {
+    replace(item, id, node) {
+      const modal = byId("replace-dialog");
+      const localField = byId("replace-local");
+      const peerField = byId("replace-peer");
+      const sync = byId("replace-partner");
+      put("replace-title", `更换线路 ${id} 的地址`);
+      localField.value = item.local;
+      peerField.value = item.peer;
+      hidden("replace-sync", !node.partner);
+      sync.checked = !!node.partner;
+      modal.onclose = () => {
+        localField.value = peerField.value = "";
+        byId("replace-form").onsubmit = null;
+      };
+      byId("replace-form").onsubmit = (event) => {
+        event.preventDefault();
+        const addresses = { local: localField.value.trim(), peer: peerField.value.trim() };
+        const params = {
+          node: node.name,
+          action: "replace-ip",
+          revision: node.revision,
+          settings: { id },
+          addresses,
+        };
+        if (node.partner && sync.checked) params.partner = node.partner.revision;
+        modal.close();
+        if (addresses.local === item.local && addresses.peer === item.peer) return;
+        task(async () => {
+          await api("action", params);
+          clearAddresses();
+          editKey = "";
+          report("地址已更换，等待探测");
+          await refresh(node.name);
+        });
+      };
+      modal.showModal();
+      localField.select();
+    },
     reset() {
       form.reset();
       options = defaults();

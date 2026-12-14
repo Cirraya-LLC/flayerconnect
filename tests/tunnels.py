@@ -225,6 +225,55 @@ def verify(binary, root, protocol):
         current = ready(2)
         send()
         check(current["active"] == 1 and state(other)["active"] == 1, "lost stream")
+
+        def replace(node, address, expected):
+            ui.command(
+                "replace-ip",
+                chosen,
+                expected,
+                revision=node["revision"],
+                partner=node["partner"]["revision"],
+                settings={"id": 2},
+                addresses=address,
+            )
+
+        addr = ips["2"]
+        start_config = (entry.read_bytes(), exit_file.read_bytes())
+        for invalid in (
+            "bad",
+            "0.0.0.0:2",
+            f"{LOCAL}:0",
+            f"{LOCAL}:9\ncipher none",
+            "[::1]:101",
+        ):
+            replace(current, {**addr, "peer": invalid}, 409)
+        replacement = {**addr, "peer": f"{LOCAL}:{unused}"}
+        with socket.socket(type=kind) as occupied:
+            occupied.bind((LOCAL, int(unused)))
+            if protocol == "tcp":
+                occupied.listen()
+            replace(current, replacement, 409)
+            check(
+                (entry.read_bytes(), exit_file.read_bytes()) == start_config,
+                "partial IP rollback",
+            )
+        current = ready(2)
+        send()
+        replace(current, replacement, 200)
+        current = ready(2)
+        check(
+            ui.command("path-addresses", other)["addresses"]["2"]["local"]
+            == replacement["peer"],
+            "wrong partner IP",
+        )
+        send()
+        replace(current, addr, 200)
+        current = ready(2)
+        check(
+            current["paths"][1]["weight"] == 5 and current["paths"][1]["standby"],
+            "address change overwrote path settings",
+        )
+        send()
         # Detect a cycle made from a plain mapping plus a local pair.
         ui.command(
             "open",

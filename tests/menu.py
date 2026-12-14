@@ -202,6 +202,11 @@ def tunnels(binary, root):
         ui.wait("线路设置已生效")
         client.sendall(b"same")
         check(backend.recv(4, socket.MSG_WAITALL) == b"same", "live tunnel edit")
+        replacement, _ = ports()
+        ui.send("a", 1, "", f"{LOCAL}:{replacement}", "y", "y")
+        ui.wait("地址已更换")
+        client.sendall(b"bind")
+        check(backend.recv(4, socket.MSG_WAITALL) == b"bind", "live tunnel rebind")
         folder = root / "tunnels" / "加密会话"
         for role in ("entry", "exit"):
             text = (folder / role / "flayer.local.conf").read_text()

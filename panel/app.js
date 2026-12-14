@@ -511,9 +511,7 @@ function pathForm(n, p) {
     form.elements.in_pool.checked = !!p.in_pool;
     form.elements.pinned.checked = !!p.pinned;
     form.elements.partner.checked = !!n.partner;
-    hidden("path-endpoints", true);
-    put("path-endpoints", "");
-    put("path-addresses", "查看 IP");
+    clearAddresses();
     for (const el of form.querySelectorAll("input")) {
       if (el.type === "checkbox") el.disabled = !n.edit;
       else el.readOnly = !n.edit;
@@ -1145,13 +1143,15 @@ form.addEventListener("submit", (e) => {
   e.preventDefault();
   perform("path");
 });
+function clearAddresses() {
+  put("path-endpoints", "");
+  hidden("path-endpoints", true);
+  hidden("replace-ip", true);
+  byId("replace-ip").onclick = null;
+  put("path-addresses", "查看 IP");
+}
 byId("path-addresses").onclick = async () => {
-  if (!byId("path-endpoints").hidden) {
-    put("path-endpoints", "");
-    hidden("path-endpoints", true);
-    put("path-addresses", "查看 IP");
-    return;
-  }
+  if (!byId("path-endpoints").hidden) return clearAddresses();
   const key = editKey;
   try {
     const result = await api("action", { action: "path-addresses", node: selected });
@@ -1161,6 +1161,13 @@ byId("path-addresses").onclick = async () => {
     put("path-endpoints", "本机 " + item.local + " → 对端 " + item.peer);
     hidden("path-endpoints", false);
     put("path-addresses", "隐藏 IP");
+    if (model.current.replace_ip) {
+      hidden("replace-ip", false);
+      byId("replace-ip").onclick = () => {
+        if (key !== editKey || dirty) return report("请先应用或重置线路设置。", true);
+        tunnels.replace(item, currentId, model.current);
+      };
+    }
   } catch (e) {
     report(e.message, true);
   }

@@ -89,6 +89,21 @@ def address_list(text):
     return [path_ip(value) for value in parts]
 
 
+def replacement_pair(addresses):
+    if not isinstance(addresses, dict) or addresses.keys() != {"local", "peer"}:
+        raise Problem("需要一对本机和对端地址")
+    result = []
+    for key in ("local", "peer"):
+        text = addresses[key]
+        if not isinstance(text, str) or ":" not in text:
+            raise Problem("请填写 IP 和端口，IPv6 地址加方括号")
+        host, port = text.strip().rsplit(":", 1)
+        if host.startswith("[") and host.endswith("]"):
+            host = host[1:-1]
+        result.append(endpoint(path_ip(host), number(port, 0, 65535)))
+    return tuple(result)
+
+
 def address_pairs(left, right):
     entries, exits = address_list(left), address_list(right)
     count = max(len(entries), len(exits))

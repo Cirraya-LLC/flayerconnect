@@ -321,6 +321,28 @@ async function verify(demo, root) {
           await visible("线路设置已生效");
           await ready();
           await echo("after");
+          await page.locator("tr[data-id='1']").click();
+          await click("查看 IP");
+          await click("更换 IP…");
+          await checkWidth(320);
+          assert(await page.locator("#replace-partner").isChecked());
+          const reserve = net.createServer();
+          const newPort = await listen(reserve);
+          reserve.close();
+          await once(reserve, "close");
+          await page.fill("#replace-local", "127.0.0.1:" + newPort);
+          await click("确认更换");
+          await visible("地址已更换");
+          await ready();
+          await click("刷新");
+          await ready();
+          await page.waitForFunction(() =>
+            document.querySelector(".figure-caption")?.textContent.includes("可用 2 / 2"),
+          );
+          await click("查看 IP");
+          await visible("本机 127.0.0.1:" + newPort);
+          await click("隐藏 IP");
+          await echo("replaced");
           await checkWidth(320);
           await checkWidth(1280);
         } finally {

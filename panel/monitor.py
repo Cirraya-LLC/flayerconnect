@@ -154,6 +154,21 @@ def update_pool(text, path, include, pin):
     return result
 
 
+def update_addresses(text, settings, pair):
+    if not isinstance(settings, dict) or settings.keys() != {"id"}:
+        raise Problem("请指定要更换的线路编号")
+    path = number(str(settings["id"]), 1, 32)
+    lines = text.splitlines(keepends=True)
+    for i, original in enumerate(lines):
+        line, marker, comment = original.rstrip("\r\n").partition("#")
+        words = line.split()
+        if words and words[0] == "path" and int(words[1]) == path:
+            words[3:5] = pair
+            lines[i] = " ".join(words) + (" #" + comment if marker else "") + "\n"
+            return "".join(lines)
+    raise Problem("找不到该线路")
+
+
 def update_path(text, settings):
     required = {"id", "penalty", "standby", "weight", "limit"}
     if (
@@ -465,7 +480,7 @@ class Node:
             if k == "path"
         }
 
-    def prepare_change(self, revision, settings):
+    def prepare_change(self, revision, settings, pair=None):
         if (
             not self.edit
             or self.meta["role"] not in {"entry", "exit"}
@@ -478,7 +493,13 @@ class Node:
         if digest(previous) != self.content_hash:
             raise Problem("配置已在外部变更，请先重载")
         try:
-            updated = update_path(previous.decode("utf-8"), settings).encode()
+            text = previous.decode("utf-8")
+            if pair:
+                if not self.meta.get("ip_pool") or self.meta.get("permit"):
+                    raise Problem("仅未配置签名许可的手工 IP 池可在线更换地址")
+                updated = update_addresses(text, settings, pair).encode()
+            else:
+                updated = update_path(text, settings).encode()
         except (UnicodeError, ValueError, IndexError) as error:
             raise Problem("配置需要使用有效的 UTF-8 格式") from error
         return previous, updated
@@ -534,6 +555,9 @@ class Node:
                         "tx": tx,
                         "rx": rx,
                         "edit": self.edit and not self.meta["mesh"],
+                        "replace_ip": self.edit
+                        and info["ip_pool"]
+                        and not self.meta.get("permit"),
                         "revision": self.revision,
                     }
                 )

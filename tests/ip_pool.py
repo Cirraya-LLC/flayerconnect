@@ -197,6 +197,32 @@ probe-ms 75
     for n, text in zip(nodes, orig):
         n.replace_config(text)
     verify(2, 3)
+    # Reserve a fresh local tuple and replace a v6 path with v4, keeping the
+    # logical ID and budget. A busy new local port must preserve the old link.
+    new_entry, new_exit = lab.extra
+
+    def rebound(text):
+        return text.replace(f"[::1]:{v6a}", f"{LOCAL}:{local(new_entry)}").replace(
+            f"[::1]:{v6b}", f"{LOCAL}:{new_exit}"
+        )
+
+    occupied = socket.socket(type=lab.kind)
+    with occupied:
+        occupied.bind((LOCAL, new_exit))
+        if tcp:
+            occupied.listen()
+        lab.exit.replace_config(rebound(orig[1]), "reload-rejected")
+        verify(2, 3)
+        check("path-replaced id=2" not in lab.exit.log.read_text(), "partial rebind")
+    before = [n.traffic(2)["tx_bytes"] for n in nodes]
+    for index, desired in enumerate((list(map(rebound, orig)), orig), 4):
+        for n, text in zip(nodes[::-1], desired[::-1]):
+            n.replace_config(text)
+        for n in nodes:
+            n.wait("path-up id=2 ", index)
+        verify(2, index)
+        for n, previous in zip(nodes, before):
+            check(n.traffic(2)["tx_bytes"] > previous, "IP replacement zeroed budget")
     for n in nodes:
         for path in (3, 4):
             check(
@@ -212,7 +238,7 @@ def main(binary, protocol):
         tempfile.TemporaryDirectory(prefix="flayer-pool-") as root,
         contextlib.ExitStack() as stack,
     ):
-        lab = Lab(root, protocol, binary)
+        lab = Lab(root, protocol, binary, extra=2)
         failed = True
         try:
             run(lab, stack)
