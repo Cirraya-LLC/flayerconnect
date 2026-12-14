@@ -248,6 +248,12 @@ Config read_config(std::istream& input, const std::filesystem::path& root) {
                     c.kernel = KernelMode::required;
                 else if (args[0] != "off")
                     throw Error("expected kernel off, auto or required");
+            } else if (key == "xdp" && count == 2) {
+                if ((args[0] != "auto" && args[0] != "native") || !valid_label(args[1]) ||
+                    args[1].size() > 15)
+                    throw Error("expected xdp auto|native DEVICE");
+                c.xdp = args[0] == "native" ? KernelMode::required : KernelMode::automatic;
+                c.xdp_device = args[1];
             } else if (key == "kernel-headers" && count == 1) {
                 c.kernel_headers = parse_paths(args[0]);
             } else if (key == "measure-key" && count == 1) {
@@ -434,6 +440,13 @@ Config read_config(std::istream& input, const std::filesystem::path& root) {
             if (!usable_pool_ip(l.bind.address) || !usable_pool_ip(l.peer.address))
                 throw Error("ip-pool requires explicit unicast IPs without IPv6 scopes");
     }
+    fields.erase("xdp");
+    if (c.xdp != KernelMode::off &&
+        (c.role != Role::relay || c.protocol != Protocol::udp || !c.listen.address.is_v4() ||
+         c.listen.address.is_unspecified()))
+        throw Error("xdp requires a fixed IPv4 UDP relay with a specific listening address");
+    if (c.xdp == KernelMode::required && !c.quotas.empty())
+        throw Error("native xdp cannot enforce quotas, use xdp auto for socket fallback");
     fields.erase("kernel");
     fields.erase("kernel-headers");
     if (c.kernel_headers &&

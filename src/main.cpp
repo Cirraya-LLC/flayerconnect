@@ -221,6 +221,8 @@ int main(int argc, char** argv) {
                     if (direct)
                         throw std::runtime_error("no configuration file in command-line mode");
                     auto next = load_config(argv[2]);
+                    if (next.xdp != cfg.xdp || next.xdp_device != cfg.xdp_device)
+                        throw std::runtime_error("xdp settings require restart");
                     if (next.kernel != cfg.kernel || next.kernel_headers != cfg.kernel_headers)
                         throw std::runtime_error("kernel settings require restart");
                     service->reconfigure(std::move(next));

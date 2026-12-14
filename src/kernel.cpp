@@ -195,10 +195,11 @@ Kernel::~Kernel() {
 }
 void Kernel::capabilities(std::ostream& out) {
 #ifdef FLAYER_HAVE_BPF
-    out << "kernel built=1 cgroup2=" << (access("/sys/fs/cgroup/cgroup.controllers", F_OK) == 0)
+    out << "kernel built=1 xdp=1 cgroup2="
+        << (access("/sys/fs/cgroup/cgroup.controllers", F_OK) == 0)
         << " libbpf=" << libbpf_version_string() << " scope=process\n";
 #else
-    out << "kernel built=0 scope=portable\n";
+    out << "kernel built=0 xdp=0 scope=portable\n";
 #endif
 }
 

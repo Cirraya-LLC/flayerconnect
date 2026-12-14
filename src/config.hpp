@@ -96,6 +96,8 @@ struct Config {
     Role role{};
     KernelMode kernel = KernelMode::off;
     Mask kernel_headers = 0;
+    KernelMode xdp = KernelMode::off;
+    std::string xdp_device;
     Protocol protocol{};
     Cipher cipher = Cipher::xchacha20;
     std::optional<Protocol> transport;

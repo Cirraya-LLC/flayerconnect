@@ -4,6 +4,7 @@
 #include "mesh.hpp"
 #include "rendezvous.hpp"
 #include "udp_batch.h"
+#include "xdp.hpp"
 
 #include <asio/post.hpp>
 #include <asio/read.hpp>
@@ -393,15 +394,17 @@ class UdpRelay final : public Relay {
 public:
     UdpRelay(Loop& io, const Config& c, std::shared_ptr<Quotas> shared)
         : Relay(c, std::move(shared)), socket_(io, udp_endpoint(c.listen)),
-          left_(udp_endpoint(c.left)), right_(udp_endpoint(c.right)) {
+          left_(udp_endpoint(c.left)), right_(udp_endpoint(c.right)), xdp_(io, c) {
         socket_.non_blocking(true);
         receive();
     }
     void report() const override {
         quotas_->report(std::cout);
-        std::cout << "summary relayed=" << stats_.packets << " rejected=" << stats_.rejected
-                  << " bytes=" << stats_.bytes << " errors=" << stats_.failed
-                  << " batches=" << stats_.batches << " batch_peak=" << stats_.peak << '\n';
+        const auto fast = xdp_.report(std::cout);
+        std::cout << "summary relayed=" << stats_.packets + fast.packets
+                  << " rejected=" << stats_.rejected << " bytes=" << stats_.bytes + fast.bytes
+                  << " errors=" << stats_.failed << " batches=" << stats_.batches
+                  << " batch_peak=" << stats_.peak << '\n';
     }
     void configure(const Leg& leg) override {
         enabled_ = leg.active;
@@ -466,7 +469,9 @@ private:
     Udp::socket socket_;
     Udp::endpoint left_, right_, from_;
     std::array<Byte, max_wire(Protocol::udp) + 1> buf_{};
+    void prepare_quotas(const Config& config) override { xdp_.configure(config); }
     fc_udp_stats stats_{};
+    XdpRelay xdp_;
     bool enabled_ = true;
 };
 

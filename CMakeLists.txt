@@ -74,7 +74,7 @@ target_compile_options(flayer_core PRIVATE -Wall -Wextra -Wpedantic -Wconversion
 
 add_executable(flayer src/main.cpp src/console.cpp src/transport.cpp src/listeners.cpp src/direct.cpp src/forward.cpp src/udp.cpp src/tcp.cpp src/mesh_service.cpp src/rendezvous.cpp)
 target_link_libraries(flayer PRIVATE flayer_core)
-target_sources(flayer PRIVATE src/kernel.cpp)
+target_sources(flayer PRIVATE src/kernel.cpp src/xdp.cpp)
 include(src/bpf/build.cmake)
 target_compile_options(flayer PRIVATE -Wall -Wextra -Wpedantic -Wconversion -Wshadow)
 
@@ -124,7 +124,7 @@ if(BUILD_TESTING)
             set_tests_properties(${scenario}_${protocol} PROPERTIES TIMEOUT 45 RUN_SERIAL TRUE)
         endforeach()
     endforeach()
-    foreach(scenario IN ITEMS direct via panel menu relay ip_quality udp_startup tunnels quotas kernel)
+    foreach(scenario IN ITEMS direct via panel menu relay ip_quality udp_startup tunnels quotas kernel xdp)
         add_test(NAME ${scenario}
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/${scenario}.py"
                     "$<TARGET_FILE:flayer>")

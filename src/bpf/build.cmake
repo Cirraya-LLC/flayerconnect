@@ -15,7 +15,7 @@ if(FLAYER_BPF AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
         foreach(dir IN LISTS LIBBPF_INCLUDE_DIRS)
             list(APPEND bpf_includes "-I${dir}")
         endforeach()
-        foreach(name IN ITEMS observe)
+        foreach(name IN ITEMS observe relay)
             set(elf "${CMAKE_CURRENT_BINARY_DIR}/${name}.bpf.o")
             set(header "${CMAKE_CURRENT_BINARY_DIR}/${name}.bpf.inc")
             add_custom_command(OUTPUT "${header}" BYPRODUCTS "${elf}"
@@ -23,7 +23,7 @@ if(FLAYER_BPF AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
                     -c "${bpf_dir}/${name}.bpf.c" -o "${elf}"
                 COMMAND "${CMAKE_COMMAND}" "-DINPUT=${elf}" "-DOUTPUT=${header}" "-DNAME=${name}"
                     -P "${bpf_dir}/embed.cmake"
-                DEPENDS "${bpf_dir}/${name}.bpf.c" "${bpf_dir}/observations.h" "${bpf_dir}/embed.cmake"
+                DEPENDS "${bpf_dir}/${name}.bpf.c" "${bpf_dir}/observations.h" "${bpf_dir}/relay.h" "${bpf_dir}/embed.cmake"
                 VERBATIM)
             target_sources(flayer PRIVATE "${header}")
         endforeach()

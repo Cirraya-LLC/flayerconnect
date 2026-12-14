@@ -90,12 +90,15 @@ public:
         if (next.role != Role::relay || protocol_ != next.protocol || listen_ != next.listen ||
             left_ != next.left || right_ != next.right)
             throw std::runtime_error("relay addresses and protocol require a restart");
-        *quotas_ = Quotas(next.quotas);
+        Quotas checked(next.quotas);
+        prepare_quotas(next);
+        *quotas_ = std::move(checked);
     }
     virtual void configure(const Leg& leg) = 0;
     virtual std::uint64_t forwarded_bytes() const = 0;
 
 protected:
+    virtual void prepare_quotas(const Config&) {}
     std::shared_ptr<Quotas> quotas_;
 
 private:
