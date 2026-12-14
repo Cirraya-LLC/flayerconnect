@@ -48,15 +48,16 @@ function subscriptionView(n) {
   if (n?.subscribed && running(n) && p) {
     const [state, color] = poolState(p);
     const sync = p.sources
-      ? '<button type="button" data-command="pool-refresh" id="pool-refresh"' +
-        (p.pending ? " disabled" : "") +
-        ">立即检查</button>"
+      ? '<button type="button" data-command="pool-refresh" id="pool-refresh">' +
+        (p.pending ? "完成后再查" : "立即检查") +
+        "</button>"
       : "";
     html += box(
       p.group + "　版本 " + p.revision,
       '<div class="figure-caption">' + badge(state, color) + sync + "</div>",
     );
     html += facts("自动更新", {
+      本轮检查: p.result_ready ? "已完成，等待处理结果" : null,
       到期时间: poolTime(p.expires),
       上次成功: poolTime(p.succeeded),
       最近检查: poolTime(p.checked),

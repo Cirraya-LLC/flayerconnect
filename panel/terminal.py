@@ -219,6 +219,8 @@ def pool_info(p):
     else:
         status = "已验证"
     print(f"订阅 {safe(p['group'])}   版本 {p['revision']}   {status}")
+    if p.get("result_ready"):
+        print("本轮检查已完成，等待处理结果。")
 
 
 def hop_name(n, value):

@@ -81,6 +81,25 @@ def scenario(lab, stack):
         seed,
     )
     lab.wait_paths()
+    # A finished local read must not look busy for the remaining interval
+    # before the mesh timer picks up the result.
+    deadline = time.monotonic() + 2.5
+    while time.monotonic() < deadline:
+        lab.entry.traffic(1)
+        reports = [
+            s
+            for s in lab.entry.log.read_text().splitlines()
+            if s.startswith("pool ") and "result_ready=1" in s
+        ]
+        if reports:
+            check(
+                all("pending=0 " in line for line in reports),
+                "finished download reported as pending",
+            )
+            break
+        time.sleep(0.025)
+    else:
+        raise AssertionError("missing completed subscription snapshot")
     if lab.protocol == "tcp":
         stream = pair(stack, server, lab.app)
 

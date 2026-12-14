@@ -111,13 +111,18 @@ public:
                   << " roaming=" << cfg_.mesh->roaming << '\n';
         if (segments_ && !expired_ && !retired_)
             segments_->report(std::cout);
-        if (cfg_.pool)
+        if (cfg_.pool) {
+            // A completed future stays valid until the next pulse consumes it.
+            // A console sampling every two seconds can otherwise report a
+            // one-second local subscription as perpetually downloading.
+            const bool ready = download_.ready();
             std::cout << "pool group=" << cfg_.pool->group << " revision=" << cfg_.mesh->revision
                       << " expires=" << cfg_.mesh->expires << " expired=" << expired_
-                      << " retired=" << retired_ << " pending=" << download_.pending()
+                      << " retired=" << retired_ << " pending=" << (download_.pending() && !ready)
                       << " failures=" << failures_ << " interval=" << cfg_.pool->interval
                       << " sources=" << cfg_.pool->sources.size() << " checked=" << checked_
-                      << " succeeded=" << succeeded_ << '\n';
+                      << " succeeded=" << succeeded_ << " result_ready=" << ready << '\n';
+        }
         if (quotas_)
             quotas_->report(std::cout);
         std::cout << "mesh node=" << cfg_.self << " routes=" << cfg_.mesh->routes.size()
