@@ -13,6 +13,7 @@ import sys
 import tempfile
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 LOCAL = "127.0.0.1"
@@ -173,6 +174,29 @@ right {LOCAL}:{server}""",
             for path in (1, 2):
                 child.wait(f"path-up id={path} ")
 
+    def replace_relay(self, index, old, port):
+        # The entry dials a different port. The UDP exit also pins that port,
+        # while the TCP exit still expects the same source IP on loopback.
+        position = 3 * index + 1
+        previous = self.links[position]
+        self.links[position] = port
+        relay = self.relay(index, f"replacement-{port}")
+        paths = self.entry, self.exit
+        before = {child: child.log.read_text() for child in paths}
+        for child in paths:
+            if child is self.exit and self.protocol == "tcp":
+                continue
+            child.replace_config(
+                child.path.read_text().replace(f"{LOCAL}:{previous}", f"{LOCAL}:{port}")
+            )
+            event = f"path-replaced id={index + 1}"
+            child.wait(event, before[child].count(event) + 1)
+        for child in paths:
+            for event in (f"path-down id={index + 1}", f"path-up id={index + 1} "):
+                child.wait(event, before[child].count(event) + 1)
+        old.stop()
+        return relay
+
     def finish(self):
         for child in self.children[::-1]:
             if child.process.poll() is None:
@@ -239,6 +263,40 @@ def udp_test(lab, target):
             "no proof of duplication",
         )
     check(entry["rejected"] == 1, "oversized UDP was not rejected")
+
+
+def rotation_test(lab, target):
+    lab.start(f"rule {LOCAL}/32 duplicate 1,2")
+    phase = threading.Barrier(2, timeout=8)
+    with socket.socket(socket.AF_INET, lab.kind) as client:
+        client.settimeout(3)
+        client.connect((LOCAL, lab.app))
+        peer = udp_roundtrip(client, target, b"begin")
+
+        def exchange():
+            for n in range(1200):
+                if n % 200 == 0:
+                    phase.wait()
+                data = n.to_bytes(4, "big") + b"flayer" * 127
+                check(
+                    udp_roundtrip(client, target, data) == peer, "UDP mapping changed"
+                )
+                time.sleep(0.001)
+
+        relays = [lab.a, lab.b]
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            sender = pool.submit(exchange)
+            for step, port in enumerate(lab.extra):
+                phase.wait()
+                time.sleep(0.015)
+                index = step % 2
+                relays[index] = lab.replace_relay(index, relays[index], port)
+            sender.result()
+        expect_quiet(client)
+        expect_quiet(target)
+    for stats in lab.finish():
+        check(stats["opened"] == 1 and stats["delivered"] == 1201, "UDP rotation count")
+        check(stats["unsent"] == 0 and stats["duplicates"] > 0, "missing UDP copies")
 
 
 def read_exact(sock, n):
@@ -767,7 +825,9 @@ def main(scenario):
         else "udp"
     )
     with tempfile.TemporaryDirectory(prefix="flayer-") as root:
-        lab = Lab(root, protocol, sys.argv[1])
+        lab = Lab(
+            root, protocol, sys.argv[1], extra=6 if scenario == "rotation_udp" else 0
+        )
         failed = True
         try:
             with socket.socket(socket.AF_INET, lab.kind) as target:
@@ -796,6 +856,8 @@ def main(scenario):
                     users_test(lab, target)
                 elif scenario == "udp":
                     udp_test(lab, target)
+                elif scenario == "rotation_udp":
+                    rotation_test(lab, target)
                 elif scenario == "policy":
                     policy_test(lab, target)
                 else:

@@ -63,6 +63,8 @@ ctest --test-dir build -R '^(tcp|blackhole|udp|standby|latency)$' -V
 
 需要模拟持续双向传输时，在本机执行 `python3 tests/duplex.py build/flayer`。每种策略各建一条 TCP 连接，两个方向各发送 32 MiB，同时交替强制结束和重启两个中继共 6 次，最后核对两个方向的 SHA-256。这项较长的回环实验单独运行。
 
+要验证在线替换中继地址，运行 `python3 tests/duplex.py build/flayer --replace`。这组实验在持续传输时交替更换两条路径的对端，每次启动新的中继进程并使用新的监听端口，等新线路上线再关掉旧中继。UDP 的对应实验是 `ctest --test-dir build -R '^rotation_udp$' -V`，用双发策略逐个核对 1200 次带序号的往返。所有进程都在同一台机器上，测试不涉及跨机路由变化。
+
 已有 UDP 服务时，用 `python3 examples/loopback.py udp 18081 8081 --mode adaptive`。使用高价备用线路的场景可以加上 `--standby 2`。完整实验条件和可复现的场景见[故障实验记录](relay-test.md)。
 
 ## 一对端点和两台中继

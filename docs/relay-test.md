@@ -18,6 +18,10 @@ unprivileged processes. They do not change host routes or firewall rules.
 - `udp` sends 121 requests, including an empty datagram and maximum-sized
   records. It kills relay A, restarts it, then kills relay B. It checks the
   original target socket, every reply, duplicate counters and oversize rejection.
+- `rotation_udp` exchanges one initial datagram and 1,200 numbered requests
+  using duplicate delivery. During the exchange, the endpoints move to six
+  new relay ports, one path at a time. The test checks the original UDP
+  mapping, application payloads in both directions and delivery counts.
 - `tcp` sends 2 MiB, checks SHA-256 and the reverse stream, shuts down one
   direction and sends more data in the other. It verifies that the destination
   accepts only one connection while relays are killed and replaced.
@@ -72,6 +76,12 @@ matching SHA-256 digests, EOF in both directions and a single connection at
 the target. Use `--mode best`, `--mode duplicate` or `--mode adaptive` to try
 just one policy. All sockets use loopback and the senders deliberately pace
 the transfer to exercise continuity during failures.
+
+Run `python3 tests/duplex.py build/flayer --replace` to rotate the relay
+processes and their listening ports six times during the same transfer.
+Each change starts a fresh relay, reloads the entry, waits for both endpoints
+to verify the new path and then retires the previous relay. On loopback all
+relays share a source IP, so the exit's peer rule stays unchanged.
 
 ## Small field test on 2026-12-14
 

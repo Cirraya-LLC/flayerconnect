@@ -1,4 +1,4 @@
-"""Opt-in loopback test. Each policy carries 32 MiB each way through six relay failures."""
+"""Carry 32 MiB each way through six relay failures or live replacements on loopback."""
 
 import argparse
 import hashlib
@@ -42,7 +42,7 @@ def receive(sock):
     return digest.digest()
 
 
-def exercise(lab, listener, mode):
+def exercise(lab, listener, mode, replace):
     listener.bind((LOCAL, lab.origin))
     listener.listen(1)
     listener.settimeout(8)
@@ -64,6 +64,9 @@ def exercise(lab, listener, mode):
             phase.wait()
             index, cycle = step % 2, step // 2
             time.sleep(0.09)
+            if replace:
+                relays[index] = lab.replace_relay(index, relays[index], lab.extra[step])
+                continue
             relays[index].stop(crash=True)
             for endpoint in (lab.entry, lab.exit):
                 endpoint.wait(f"path-down id={index + 1}", cycle + 1)
@@ -79,8 +82,9 @@ def exercise(lab, listener, mode):
     expect_quiet(listener)
     for stats in lab.finish():
         check(stats["opened"] == 1, "extra TCP connection")
+    event = "replacements" if replace else "cuts"
     print(
-        f"{mode}: 32 MiB each way on one TCP session, both SHA-256 digests matched after six cuts"
+        f"{mode}: 32 MiB each way on one TCP session, both SHA-256 digests matched after {CUTS} {event}"
     )
 
 
@@ -88,16 +92,21 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("--mode", choices=MODES)
+    parser.add_argument(
+        "--replace",
+        action="store_true",
+        help="switch to new relay ports during transfer",
+    )
     args = parser.parse_args()
     for mode in [args.mode] if args.mode else MODES:
         with (
             tempfile.TemporaryDirectory(prefix="flayer-duplex-") as root,
             socket.socket() as listener,
         ):
-            lab = Lab(root, "tcp", args.binary)
+            lab = Lab(root, "tcp", args.binary, extra=CUTS if args.replace else 0)
             failed = True
             try:
-                exercise(lab, listener, mode)
+                exercise(lab, listener, mode, args.replace)
                 failed = False
             finally:
                 lab.cleanup(failed)
