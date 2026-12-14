@@ -85,6 +85,10 @@ private:
     Quotas quotas_;
     Mask paused_ = 0, peer_paused_ = 0;
     Time peer_resume_{}, next_notice_{};
+    // Pings have opaque sequence numbers. Advertise support there so
+    // older peers never receive an unfamiliar frame on the surviving leg.
+    static constexpr std::uint64_t pause_support = std::uint64_t{1} << 63;
+    Epoch pause_peer_{};
     std::uint64_t notice_sent_ = 0, notice_seen_ = 0;
     unsigned notices_ = 0;
     Codec codec_;
@@ -114,7 +118,7 @@ private:
     unsigned warmup_probes_ = 4;
     Time next_probe_{};
     bool idle_ = false;
-    std::uint64_t ping_ = 0, packets_ = 0, copies_ = 0, failed_ = 0, invalid_ = 0;
+    std::uint64_t ping_ = pause_support, packets_ = 0, copies_ = 0, failed_ = 0, invalid_ = 0;
 };
 std::unique_ptr<Tunnel> make_udp_forwarder(Loop&, const Config&);
 std::unique_ptr<Tunnel> make_tcp_forwarder(Loop&, const Config&);

@@ -348,6 +348,9 @@ void Forwarder::notify_peer(Time now) {
     if ((!paused_ && !notices_) || !remote_ || now < next_notice_)
         return;
     const auto withdrawn = paused_;
+    const auto peer = *remote_;
+    if (peer != pause_peer_)
+        return;
     // One live leg is enough. Prefer regular paths to standby.
     for (bool backup : {false, true}) {
         for (std::size_t i = 0; i < paths_.size(); ++i) {
@@ -356,7 +359,7 @@ void Forwarder::notify_peer(Time now) {
                 continue;
             if (!transmit(i, Frame{Kind::pause,
                                    local_,
-                                   *remote_,
+                                   peer,
                                    0,
                                    ++notice_sent_,
                                    {Mode::best, withdrawn},
@@ -378,21 +381,24 @@ void Forwarder::notify_peer(Time now) {
 bool Forwarder::room(std::size_t i, std::size_t size) {
     if (!cfg_.links[i].available || !(enabled_ & ~paused_ & bit(paths_[i].id)))
         return false;
+    auto& usage = usage_[i];
+    if (usage.exhausted)
+        return false;
+    // Don't seal a shared group for a frame already barred by a stricter
+    // per-path cap.
+    const auto limit = cfg_.links[i].tx_limit;
+    if (limit && (usage.tx > *limit || size > *limit - usage.tx)) {
+        usage.exhausted = true;
+        down(i);
+        std::cout << "budget-exhausted id=" << +paths_[i].id << " tx_bytes=" << usage.tx
+                  << " limit=" << *limit << '\n';
+        return false;
+    }
     if (auto* q = quotas_[paths_[i].id]; q && !q->fits(size)) {
         pause_group(q);
         return false;
     }
-    auto& usage = usage_[i];
-    if (usage.exhausted)
-        return false;
-    const auto limit = cfg_.links[i].tx_limit;
-    if (!limit || (usage.tx <= *limit && size <= *limit - usage.tx))
-        return true;
-    usage.exhausted = true;
-    down(i);
-    std::cout << "budget-exhausted id=" << +paths_[i].id << " tx_bytes=" << usage.tx
-              << " limit=" << *limit << '\n';
-    return false;
+    return true;
 }
 
 bool Forwarder::transmit(std::size_t i, const Frame& frame, std::span<const Byte> data) {
@@ -510,6 +516,8 @@ bool Forwarder::incoming(std::size_t i, std::span<const Byte> packet) {
         // An old ping can be replayed. Never replace a peer on this evidence.
         if (changed)
             return true;
+        if (f->serial & pause_support)
+            pause_peer_ = f->source;
         transmit(i, Frame{Kind::pong, local_, f->source, 0, f->serial, {}, {}});
         return true;
     }

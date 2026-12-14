@@ -11,6 +11,7 @@ import time
 from integration import LOCAL, Child, Lab, check, expect_quiet, udp_roundtrip
 from ip_events import ip, isolate
 from ip_pool import catalog, snapshot
+from quotas import quota
 from reconfigure import exchange, pair
 from services import backend
 
@@ -148,6 +149,61 @@ probe-ms 60
         node.wait("path-up id=2 ", 2)
         check(all(row["live"] == "1" for row in snapshot(node).values()), "no recovery")
     check_payload({1, 2})
+    # The exit owns the limited interface. The entry has no local cap.
+    # Let the kernel meter real frames on one veth, then verify that the
+    # other veth alone carries both directions of the original association.
+    meter = lab.exit.path.parent / "server.quota"
+    quota(
+        "create",
+        meter,
+        "40KB",
+        "--reserve",
+        "5KB",
+        "--interface",
+        "server1",
+        "--direction",
+        "tx",
+    )
+    original = lab.exit.path.read_text()
+    lab.exit.replace_config(original + "quota 1 server.quota\n")
+    transfer(64, 0.003)
+    lab.exit.wait("quota-paused id=1")
+    lab.entry.wait("peer-quota paths=1")
+    check_payload({2})
+    readings = quota("show", meter)
+    check(
+        30000 <= int(readings["used"]) < 65000 and readings["blocked"] == "1",
+        "veth meter did not stop",
+    )
+    quota("update", meter, "--limit", "10MB")
+    lab.exit.wait("quota-restored id=1")
+    lab.entry.wait("peer-quota paths=0")
+    for node in nodes:
+        node.wait("path-up id=1 ", 3)
+    check_payload({1, 2})
+
+    # Missing counters must not silently switch to local byte estimates.
+    ip("link", "add", "meter0", "type", "veth", "peer", "name", "meter1")
+    quota("update", meter, "--interface", "meter0")
+    ip("link", "del", "meter0")
+    lab.exit.wait("quota-paused id=1", 2)
+    lab.entry.wait("peer-quota paths=1", 2)
+    check(quota("show", meter)["unavailable"] == "1", "missing interface not reported")
+    check_payload({2})
+    ip("link", "add", "meter0", "type", "veth", "peer", "name", "meter1")
+    lab.exit.wait("quota-restored id=1", 2)
+    lab.entry.wait("peer-quota paths=0", 2)
+    for node in nodes:
+        node.wait("path-up id=1 ", 4)
+    check_payload({1, 2})
+    lab.exit.replace_config(original)
+    ip("link", "del", "meter0")
+    print(
+        lab.protocol,
+        "veth cutoff at",
+        readings["used"],
+        "bytes; standby and recovery checked",
+    )
     expect_quiet(target)
     if not tcp:
         expect_quiet(client)

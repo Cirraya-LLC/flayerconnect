@@ -264,6 +264,34 @@ def shared_and_restart():
         print("Shared group survives SIGKILL and recovers after top-up")
 
 
+def restricted_pool():
+    with environment("udp") as (lab, target):
+        f = lab.root / "narrow.quota"
+        quota("create", f, "100KB")
+        lab.start("rule 127.0.0.1/32 best 1\nquota 1 narrow.quota", standby=2)
+        with socket.socket(socket.AF_INET, lab.kind) as client:
+            client.settimeout(4)
+            client.connect((LOCAL, lab.app))
+            original = udp_roundtrip(client, target, b"first")
+            quota("update", f, "--used", "100KB")
+            lab.entry.wait("quota-paused id=1")
+            lab.exit.wait("peer-quota paths=1")
+            client.send(b"must not borrow unapproved path 2")
+            expect_quiet(target)
+            check(
+                lab.entry.traffic(2)["tx_payload_bytes"] == 0,
+                "policy widened at exhaustion",
+            )
+            quota("update", f, "--limit", "200KB")
+            for ch in (lab.entry, lab.exit):
+                ch.wait("path-up id=1 ", 2)
+            check(
+                udp_roundtrip(client, target, b"back") == original,
+                "lost restricted mapping",
+            )
+        print("A healthy but unauthorized standby does not receive payloads")
+
+
 def server_limit(protocol):
     with environment(protocol) as (lab, target):
         f = lab.root / "server.quota"
@@ -337,6 +365,7 @@ def main():
     for protocol in ("udp", "tcp"):
         path_handover(protocol)
         server_limit(protocol)
+    restricted_pool()
     shared_and_restart()
     interface_limit()
 

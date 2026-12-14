@@ -488,7 +488,7 @@ void quota_checks(const fs::path& dir) {
     using namespace std::chrono;
     auto at = [](int year_value, unsigned m, unsigned d, int h = 0) {
         return duration_cast<seconds>(
-                   (sys_days{year{year_value} / m / d} + hours{h}).time_since_epoch())
+                   (sys_days{year{year_value} / month{m} / day{d}} + hours{h}).time_since_epoch())
             .count();
     };
     CHECK(quota_next_reset(at(2024, 2, 1), 31, 0) == at(2024, 2, 29));
@@ -501,6 +501,7 @@ void quota_checks(const fs::path& dir) {
 
     auto invoke = [&](std::vector<std::string> args) {
         std::vector<char*> ptrs;
+        ptrs.reserve(args.size());
         for (auto& s : args)
             ptrs.push_back(s.data());
         CHECK(quota_command(static_cast<int>(ptrs.size()), ptrs.data()) == 0);

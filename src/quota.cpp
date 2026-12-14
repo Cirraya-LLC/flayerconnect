@@ -121,10 +121,13 @@ std::optional<Counters> sample(const char* device) {
             return {};
         if (msg.ifm_type == RTM_IFINFO2 && msg.ifm_msglen >= sizeof(msg) && msg.ifm_index == index)
             return Counters{msg.ifm_data.ifi_obytes, msg.ifm_data.ifi_ibytes,
-                            static_cast<Bytes>(boot.tv_sec)};
+                            (static_cast<Bytes>(boot.tv_sec) << 32) | index};
         pos += msg.ifm_msglen;
     }
 #elif defined(__linux__)
+    const auto index = if_nametoindex(device);
+    if (!index)
+        return {};
     std::ifstream net("/proc/net/dev");
     for (std::string line; std::getline(net, line);) {
         const auto sep = line.rfind(':');
@@ -142,7 +145,7 @@ std::optional<Counters> sample(const char* device) {
         for (std::string item; std::getline(stats, item);) {
             Bytes boot = 0;
             if (item.starts_with("btime ") && (std::istringstream(item.substr(6)) >> boot))
-                return Counters{values[8], values[0], boot};
+                return Counters{values[8], values[0], (boot << 32) | index};
         }
     }
 #endif
@@ -252,6 +255,8 @@ struct Quota::Impl {
     Profile profile{};
     Bytes revision = 0, claim_revision = 0, claimed = 0;
     std::int64_t checked = 0;
+    Time sampled{};
+    Bytes activity = 0;
     bool failed = false;
     std::atomic_ref<Bytes> meter() const { return std::atomic_ref<Bytes>(state->meter); }
     std::atomic_ref<Bytes> version() const { return std::atomic_ref<Bytes>(state->revision); }
@@ -328,7 +333,7 @@ struct Quota::Impl {
             auto status = flags(updated, used);
             if (missing && !switch_device)
                 status |= offline;
-            if (!renew && (previous & stop) && !*p.device &&
+            if (!renew && (previous & stop) &&
                 (!changes ||
                  (!changes->used && updated.limit - updated.reserve <= p.limit - p.reserve &&
                   !switch_device && updated.direction == p.direction)))
@@ -344,10 +349,12 @@ struct Quota::Impl {
         profile = updated;
         revision = version().load();
         checked = now;
+        sampled = Clock::now();
+        activity = 0;
         failed = false;
     }
-    void refresh(std::int64_t now) {
-        if (now == checked &&
+    void refresh(std::int64_t now, bool force = false) {
+        if (!force && now == checked &&
             (failed || (version().load() == revision && !(meter().load() & editing))))
             return;
         try {
@@ -357,7 +364,22 @@ struct Quota::Impl {
             failed = true;
         }
     }
+    // Traffic on the bound links is a hint for *when* to read the NIC.
+    // It never increments the NIC counter. Normal operation samples about
+    // once per second. Approach the cutoff in progressively shorter steps.
+    bool resample(Bytes bytes, Bytes remaining) const {
+        if (!bytes)
+            return false;
+        const bool burst = add(activity, bytes) >= remaining / 4;
+        if (!burst && remaining > 64 * 1024 * 1024)
+            return false;
+        const auto elapsed = Clock::now() - sampled;
+        if (burst)
+            return elapsed >= Millis{1} || activity >= 65536;
+        return elapsed >= (remaining > 1024 * 1024 ? Millis{100} : Millis{5});
+    }
     bool charge(Bytes tx, Bytes rx, bool commit) {
+        bool sampled_now = false;
         for (;;) {
             refresh(std::time(nullptr));
             if (failed)
@@ -367,12 +389,27 @@ struct Quota::Impl {
                 continue;
             if (observed & (stop | offline))
                 return false;
-            if (*profile.device)
-                return true;
             const auto sent = (profile.direction & out) ? tx : 0;
+            const auto cap = profile.limit - profile.reserve;
+            if (*profile.device) {
+                const auto remaining = cap - std::min(cap, observed & max_bytes);
+                const auto bytes = add(tx, rx);
+                if (!sampled_now && (sent > remaining || resample(bytes, remaining))) {
+                    refresh(std::time(nullptr), true);
+                    sampled_now = true;
+                    continue;
+                }
+                if (sent > remaining) {
+                    if (meter().compare_exchange_weak(observed, observed | stop))
+                        return false;
+                    continue;
+                }
+                if (commit)
+                    activity = add(activity, bytes);
+                return true;
+            }
             const auto received = (profile.direction & in) ? rx : 0;
             const auto used = add(observed & max_bytes, received);
-            const auto cap = profile.limit - profile.reserve;
             const bool allowed = used < cap && sent <= cap - used;
             if (allowed && !commit)
                 return true;
