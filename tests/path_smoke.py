@@ -114,7 +114,7 @@ def main():
         tempfile.TemporaryDirectory(prefix="flayer-path-") as root,
         contextlib.ExitStack() as stack,
     ):
-        lab = Lab(root, "udp")
+        lab = Lab(root, "udp", args.binary)
         failed = True
         try:
             signal.alarm(9)

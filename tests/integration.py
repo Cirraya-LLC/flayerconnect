@@ -15,7 +15,6 @@ import threading
 import time
 from pathlib import Path
 
-BIN = str(Path(sys.argv[1]).resolve())
 LOCAL = "127.0.0.1"
 
 
@@ -35,14 +34,14 @@ def ports(kind, count):
 
 
 class Child:
-    def __init__(self, root, name, config):
+    def __init__(self, binary, root, name, config):
         self.name = name
         path = root / (name + ".conf")
         path.write_text(config)
         self.log = root / (name + ".log")
         with self.log.open("w") as output:
             self.process = subprocess.Popen(
-                [BIN, "run", str(path)], stdout=output, stderr=subprocess.STDOUT
+                [binary, "run", str(path)], stdout=output, stderr=subprocess.STDOUT
             )
 
     def wait(self, pattern, count=1, timeout=6):
@@ -88,16 +87,19 @@ class Child:
 
 
 class Lab:
-    def __init__(self, root, protocol):
+    def __init__(self, root, protocol, binary):
+        self.binary = Path(binary).resolve()
         self.root = Path(root)
         self.protocol = protocol
         self.kind = socket.SOCK_DGRAM if protocol == "udp" else socket.SOCK_STREAM
         self.app, self.origin, *self.links = ports(self.kind, 8)
         self.children = []
-        subprocess.run([BIN, "keygen", str(self.root / "test.key")], check=True)
+        subprocess.run([self.binary, "keygen", str(self.root / "test.key")], check=True)
 
     def child(self, name, config):
-        child = Child(self.root, name, f"protocol {self.protocol}\n{config}\n")
+        child = Child(
+            self.binary, self.root, name, f"protocol {self.protocol}\n{config}\n"
+        )
         self.children.append(child)
         child.wait("ready")
         return child
@@ -593,9 +595,10 @@ class Permits:
         self.file.write_text(self.initial)
         lab.start("rule 127.0.0.1/32 best 1,2", issuer=self.pub)
 
-    @staticmethod
-    def command(*args):
-        return subprocess.check_output([BIN, *map(str, args)], text=True).strip()
+    def command(self, *args):
+        return subprocess.check_output(
+            [self.lab.binary, *map(str, args)], text=True
+        ).strip()
 
     def sign(self, revision, ids, seconds=90):
         return self.command(
@@ -678,7 +681,7 @@ def permit_test(lab, target):
     ):
         grants.file.write_text(record)
         attempt = subprocess.run(
-            [BIN, "run", str(config)],
+            [lab.binary, "run", str(config)],
             capture_output=True,
             text=True,
             check=False,
@@ -693,7 +696,7 @@ def permit_test(lab, target):
     grants.command("check", config)
     state.write_text("broken")
     attempt = subprocess.run(
-        [BIN, "check", str(config)], capture_output=True, text=True, check=False
+        [lab.binary, "check", str(config)], capture_output=True, text=True, check=False
     )
     check(attempt.returncode != 0, "ignored a damaged state record")
 
@@ -710,7 +713,7 @@ def expiry_test(lab, target):
         client.send(b"expired")
         expect_quiet(target)
         old = subprocess.run(
-            [BIN, "check", str(lab.root / "entry.conf")],
+            [lab.binary, "check", str(lab.root / "entry.conf")],
             capture_output=True,
             text=True,
             check=False,
@@ -738,7 +741,7 @@ def main(scenario):
         else "udp"
     )
     with tempfile.TemporaryDirectory(prefix="flayer-") as root:
-        lab = Lab(root, protocol)
+        lab = Lab(root, protocol, sys.argv[1])
         failed = True
         try:
             with socket.socket(socket.AF_INET, lab.kind) as target:

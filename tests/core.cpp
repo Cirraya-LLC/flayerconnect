@@ -154,6 +154,17 @@ void configs() {
               .role == Role::relay);
     rejects(
         [] { parse("role relay\nprotocol udp\nlisten [::]:10\nleft [::]:33\nright [::1]:35"); });
+    rejects(
+        [] { parse("role relay\nprotocol udp\nlisten [::]:10\nleft [::1]:33\nright [::1]:10"); });
+    rejects([] {
+        parse(
+            "role relay\nprotocol tcp\nlisten 127.0.0.1:22\nleft 127.0.0.1:0\nright 127.0.0.1:22");
+    });
+    for (const std::string path :
+         {"127.0.0.1:1101 127.0.0.1:44", "0.0.0.0:1101 127.0.0.1:44", "127.0.0.1:43 127.0.0.1:43",
+          "127.0.0.1:42 127.0.0.1:8100", "127.0.0.1:8100 127.0.0.1:44"}) {
+        rejects([&] { parse(base + rules + "path 2 b " + path); });
+    }
     rejects([] {
         parse("role exit\nprotocol tcp\nservice 0.0.0.0:80\nkey-file k\npath 1 a [::1]:22 [::1]:0");
     });

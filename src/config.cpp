@@ -51,6 +51,13 @@ Rule make_rule(const std::string& network, const std::string& mode, std::string_
     r.policy.allowed = parse_paths(list);
     return r;
 }
+
+bool points_to_self(const Endpoint& local, const Endpoint& other) {
+    if (!local.port || local.port != other.port || local.address.is_v4() != other.address.is_v4())
+        return false;
+    return local.address == other.address ||
+           (local.address.is_unspecified() && other.address.is_loopback());
+}
 } // namespace
 
 Mask parse_paths(std::string_view list) {
@@ -174,6 +181,8 @@ Config read_config(std::istream& input) {
                  : (!c.left.port || c.left == c.right ||
                     c.left.address.is_v4() != c.right.address.is_v4())))
             throw Error("relay requires listen, left (TCP port 0) and right only");
+        if (points_to_self(c.listen, c.left) || points_to_self(c.listen, c.right))
+            throw Error("relay peer points back to its own listener");
         return c;
     }
     if (fields.contains("listen") || fields.contains("left") || fields.contains("right") ||
@@ -186,6 +195,14 @@ Config read_config(std::istream& input) {
     for (auto& l : c.links) {
         l.path.standby = (standby & bit(l.path.id)) != 0;
         const bool entry = c.role == Role::entry;
+        if (points_to_self(l.bind, l.peer) || points_to_self(l.bind, c.service) ||
+            (entry && points_to_self(c.service, l.peer)))
+            throw Error("a path conflicts with the local service or points to itself");
+        for (const auto& other : c.links)
+            if (l.path.id != other.path.id && l.bind.port && l.bind.port == other.bind.port &&
+                l.bind.address.is_v4() == other.bind.address.is_v4() &&
+                (l.bind.address == other.bind.address || l.bind.address.is_unspecified()))
+                throw Error("paths cannot share a local listening socket");
         if (l.bind.address.is_v4() != l.peer.address.is_v4() || l.peer.address.is_unspecified() ||
             (l.bind.port == 0) != (tcp && entry) || (l.peer.port == 0) != (tcp && !entry))
             throw Error("bad path endpoints: TCP entry bind / exit peer use port 0, all other "
