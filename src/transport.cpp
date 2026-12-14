@@ -1,5 +1,6 @@
 #include "transport.hpp"
 #include "mesh.hpp"
+#include "rendezvous.hpp"
 
 #include <asio/read.hpp>
 #include <asio/write.hpp>
@@ -33,16 +34,25 @@ using namespace std::chrono_literals;
 
 class UdpLink final : public Transport {
 public:
-    UdpLink(Loop& io, const Link& link, Receiver receiver)
+    UdpLink(Loop& io, const Config& config, const Link& link, Receiver receiver)
         : socket_(io, udp_endpoint(link.bind)), peer_(udp_endpoint(link.peer)),
           receiver_(std::move(receiver)) {
+        if (config.punches.contains(link.path.id))
+            punch_ = std::make_unique<PunchClient>(socket_, receiver_, config, link);
         socket_.non_blocking(true);
         receive();
     }
     void set_peer(const Endpoint& peer) override { peer_ = udp_endpoint(peer); }
+    void maintain(Time now) override {
+        if (punch_)
+            punch_->maintain(now);
+    }
+    std::size_t extra() const override { return punch_ && punch_->relayed() ? relay_wrapper : 0; }
     bool send(Bytes packet) override {
         Error ec;
-        const bool ok = socket_.send_to(asio::buffer(packet), peer_, 0, ec) == packet.size() && !ec;
+        const bool ok =
+            punch_ ? punch_->send_data(packet)
+                   : socket_.send_to(asio::buffer(packet), peer_, 0, ec) == packet.size() && !ec;
         receiver_.buffers.recycle(std::move(packet));
         return ok;
     }
@@ -51,18 +61,27 @@ private:
     void receive() {
         // Check the current tuple on completion. An old relay's packet can
         // already be queued when the operator replaces its address.
-        socket_.async_receive_from(asio::buffer(buffer_), from_,
-                                   [this](Error ec, std::size_t size) {
-                                       if (!ec && from_ == peer_)
-                                           receiver_.incoming(std::span(buffer_).first(size));
-                                       if (ec != asio::error::operation_aborted)
-                                           receive();
-                                   });
+        socket_.async_receive_from(
+            asio::buffer(buffer_), from_, [this](Error ec, std::size_t size) {
+                if (!ec) {
+                    const auto packet = std::span(buffer_).first(size);
+                    if (punch_ && from_ == peer_)
+                        punch_->receive(packet);
+                    else if (size <= max_wire(Protocol::udp) && punch_ && punch_->peer() == from_) {
+                        if (receiver_.incoming(packet))
+                            punch_->authenticated();
+                    } else if (size <= max_wire(Protocol::udp) && !punch_ && from_ == peer_)
+                        receiver_.incoming(packet);
+                }
+                if (ec != asio::error::operation_aborted)
+                    receive();
+            });
     }
     Udp::socket socket_;
     Udp::endpoint peer_, from_;
     Receiver receiver_;
-    std::array<Byte, max_wire(Protocol::udp) + 1> buffer_{};
+    std::unique_ptr<PunchClient> punch_;
+    std::array<Byte, max_wire(Protocol::udp) + relay_wrapper + 1> buffer_{};
 };
 
 // One independent framed TCP connection per path. Losing it must never close
@@ -361,8 +380,8 @@ private:
 
 std::unique_ptr<Transport> connect_link(Loop& io, const Config& c, const Link& link,
                                         Receiver receiver) {
-    if (c.protocol == Protocol::udp)
-        return std::make_unique<UdpLink>(io, link, std::move(receiver));
+    if (c.outer() == Protocol::udp)
+        return std::make_unique<UdpLink>(io, c, link, std::move(receiver));
     return std::make_unique<TcpLink>(io, c, link, std::move(receiver));
 }
 std::unique_ptr<Relay> make_relay(Loop& io, const Config& c) {

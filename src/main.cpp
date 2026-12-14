@@ -1,5 +1,6 @@
 #include "mesh.hpp"
 #include "permit.hpp"
+#include "rendezvous.hpp"
 #include "transport.hpp"
 
 #include <asio/signal_set.hpp>
@@ -140,6 +141,8 @@ int main(int argc, char** argv) {
             service = make_mesh(io, cfg);
         else if (cfg.role == Role::forward)
             service = make_direct(io, std::move(cfg.direct));
+        else if (cfg.role == Role::rendezvous)
+            service = make_rendezvous(io, cfg);
         else if (cfg.role == Role::relay)
             service = make_relay(io, cfg);
         else

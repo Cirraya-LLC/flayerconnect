@@ -47,12 +47,16 @@ struct Receiver {
     PacketPool& buffers;
     std::function<bool(std::span<const Byte>)> incoming;
     std::function<void()> down;
+    std::function<void()> start_probes;
+    std::function<bool(std::size_t)> control_room;
+    std::function<void(std::size_t, std::size_t)> control_bytes;
 };
 
 class Transport {
 public:
     virtual ~Transport() = default;
     virtual bool send(Bytes packet) = 0;
+    virtual std::size_t extra() const { return 0; }
     virtual void set_peer(const Endpoint&) = 0;
     virtual void maintain(Time) {}
     virtual void enable(bool) {}

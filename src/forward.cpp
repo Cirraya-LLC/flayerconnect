@@ -13,7 +13,24 @@ Forwarder::Forwarder(Loop& io, const Config& cfg)
         health_.emplace_back(cfg.interval);
         links_.push_back(connect_link(
             io, cfg, l,
-            {buffers_, [this, i](auto b) { return incoming(i, b); }, [this, i] { down(i); }}));
+            {buffers_, [this, i](auto b) { return incoming(i, b); }, [this, i] { down(i); },
+             [this, i] {
+                 // Send the first authenticated probe immediately after
+                 // rendezvous. A scheduled probe confirms path health.
+                 warmup_probes_ = 4;
+                 transmit(i, Frame{Kind::ping, local_, {}, 0, ping_, {}, {}});
+             },
+             [this, i](std::size_t n) {
+                 check_expiry();
+                 return room(i, n);
+             },
+             [this, i](std::size_t tx, std::size_t rx) {
+                 auto& usage = usage_[i];
+                 usage.tx += tx;
+                 usage.controls += tx;
+                 usage.rx += rx;
+                 usage.control_rx += rx;
+             }}));
         if (!l.available)
             links_.back()->enable(false);
     }
@@ -72,10 +89,10 @@ void Forwarder::relocate(const std::vector<Link>& links) {
 }
 
 void Forwarder::reconfigure(Config&& next) {
-    if (cfg_.role != next.role || cfg_.protocol != next.protocol ||
-        cfg_.mesh_file != next.mesh_file || cfg_.numbered() != next.numbered() ||
-        cfg_.interval != next.interval || cfg_.key != next.key || cfg_.permit != next.permit ||
-        cfg_.mask() != next.mask())
+    if (cfg_.role != next.role || cfg_.protocol != next.protocol || cfg_.outer() != next.outer() ||
+        cfg_.punches != next.punches || cfg_.mesh_file != next.mesh_file ||
+        cfg_.numbered() != next.numbered() || cfg_.interval != next.interval ||
+        cfg_.key != next.key || cfg_.permit != next.permit || cfg_.mask() != next.mask())
         throw std::runtime_error("tunnel identity, probe-ms and path IDs require a restart");
     if (Codec(next.key, next.protocol, next.role, next.numbered()).service_id() !=
         codec_.service_id())
@@ -88,6 +105,8 @@ void Forwarder::reconfigure(Config&& next) {
             next.links, [&](const Link& link) { return link.path.id == original.path.id; });
         if (match == next.links.end() || match->bind != original.bind)
             throw std::runtime_error("path IDs and local binds require a restart");
+        if (cfg_.punches.contains(original.path.id) && match->peer != original.peer)
+            throw std::runtime_error("changing rendezvous requires a restart");
         if (cfg_.permit &&
             (match->peer != original.peer || match->path.domain != original.path.domain))
             throw std::runtime_error("cannot replace a permitted path during reload");
@@ -116,7 +135,7 @@ void Forwarder::reconfigure(Config&& next) {
     for (const auto& [id, address] : cfg_.services)
         ports_.try_emplace(id);
     for (std::size_t i = 0; i < paths_.size(); ++i)
-        room(i, wire_bytes(overhead));
+        room(i, wire_bytes(overhead) + links_[i]->extra());
     next_probe_ = {};
     tick(Clock::now());
 }
@@ -166,7 +185,7 @@ void Forwarder::down(std::size_t i) {
     auto& path = paths_[i];
     if (path.live) {
         std::cout << "path-down id=" << +path.id << '\n';
-        if (cfg_.protocol == Protocol::tcp)
+        if (cfg_.outer() == Protocol::tcp)
             wake_probes();
     }
     health_[i].down(path);
@@ -187,7 +206,7 @@ void Forwarder::wake_probes() {
 }
 
 std::size_t Forwarder::wire_bytes(std::size_t size) const {
-    return size + (cfg_.protocol == Protocol::tcp ? 2u : 0u);
+    return size + (cfg_.outer() == Protocol::tcp ? 2u : 0u);
 }
 
 // The cap is local to this process and covers encrypted records, including
@@ -209,11 +228,11 @@ bool Forwarder::room(std::size_t i, std::size_t size) {
 }
 
 bool Forwarder::transmit(std::size_t i, const Frame& frame, std::span<const Byte> data) {
-    const auto size = wire_bytes(overhead + data.size());
+    const auto size = wire_bytes(overhead + data.size()) + links_[i]->extra();
     if (!room(i, size))
         return false;
-    auto packet = buffers_.acquire(size);
-    codec_.seal_into(paths_[i].id, frame, data, packet, cfg_.protocol == Protocol::tcp);
+    auto packet = buffers_.acquire(size - links_[i]->extra());
+    codec_.seal_into(paths_[i].id, frame, data, packet, cfg_.outer() == Protocol::tcp);
     if (!links_[i]->send(std::move(packet)))
         return false;
     usage_[i].tx += size;
@@ -253,7 +272,7 @@ void Forwarder::probe(Time now) {
     if (any_live())
         pinned_through_ = ping_;
     for (std::size_t i = 0; i < paths_.size(); ++i) {
-        if (!room(i, wire_bytes(overhead)))
+        if (!room(i, wire_bytes(overhead) + links_[i]->extra()))
             continue;
         links_[i]->maintain(now);
         auto& path = paths_[i];
@@ -268,7 +287,7 @@ void Forwarder::probe(Time now) {
 bool Forwarder::incoming(std::size_t i, std::span<const Byte> packet) {
     check_expiry();
     auto& path = paths_[i];
-    usage_[i].rx += wire_bytes(packet.size());
+    usage_[i].rx += wire_bytes(packet.size()) + links_[i]->extra();
     if (!cfg_.links[i].available || !(enabled_ & bit(path.id))) {
         ++rejected_;
         return false;
@@ -384,7 +403,8 @@ void Forwarder::send(Route& route, Kind kind, std::uint64_t serial, std::span<co
         bool reselect = false;
         for (Mask b = mask; b; b &= b - 1) {
             const auto i = table_.index(static_cast<PathId>(std::countr_zero(b) + 1));
-            if (!paths_[i].live || !room(i, wire_bytes(overhead + data.size())))
+            if (!paths_[i].live ||
+                !room(i, wire_bytes(overhead + data.size()) + links_[i]->extra()))
                 reselect = true;
         }
         if (!reselect)
@@ -438,7 +458,8 @@ void Forwarder::report() const {
         std::cout << "traffic id=" << +path.id << " tx_bytes=" << usage.tx
                   << " rx_bytes=" << usage.rx << " exhausted=" << usage.exhausted
                   << " tx_probe_bytes=" << usage.probes
-                  << " tx_flow_bytes=" << usage.tx - usage.probes
+                  << " tx_flow_bytes=" << usage.tx - usage.probes - usage.controls
+                  << " tx_punch_bytes=" << usage.controls << " rx_punch_bytes=" << usage.control_rx
                   << " tx_payload_bytes=" << usage.payload << '\n';
     }
     std::cout << "buffers reused=" << buffers_.hits() << " allocated=" << buffers_.misses() << '\n';

@@ -1,4 +1,5 @@
 #include "config.hpp"
+#include "keys.hpp"
 #include "mesh.hpp"
 
 #include <algorithm>
@@ -203,9 +204,9 @@ Config read_config(std::istream& input, const std::filesystem::path& root) {
             args.push_back(s);
         try {
             const auto count = args.size();
-            if (key != "path" && key != "limit" && key != "weight" && key != "carrier" &&
-                key != "carrier-file" && key != "rule" && key != "service" && key != "map" &&
-                !fields.insert(key).second)
+            if (key != "path" && key != "via" && key != "punch" && key != "limit" &&
+                key != "weight" && key != "carrier" && key != "carrier-file" && key != "rule" &&
+                key != "service" && key != "map" && !fields.insert(key).second)
                 throw Error("repeated option");
             if (key == "map" && (count == 3 || count == 4)) {
                 add_map(c.direct, args[0], args[1], args[2], count == 4 ? args[3] : "");
@@ -222,6 +223,20 @@ Config read_config(std::istream& input, const std::filesystem::path& root) {
                                   number<std::uint64_t>(args[1], 0, UINT64_MAX))
                          .second)
                     throw Error("duplicate limit");
+            } else if (key == "via" && (count == 2 || count == 3)) {
+                const auto id = number<PathId>(args[0], 1, max_paths);
+                PunchConfig registration{args[1], {}};
+                if (count == 3)
+                    registration.refresh = Millis{number(args[2], 250, 30000)};
+                if (!c.punches.emplace(id, std::move(registration)).second)
+                    throw Error("repeated registration for path");
+            } else if (key == "punch" && (count == 3 || count == 4)) {
+                const auto id = number<PathId>(args[0], 1, max_paths);
+                PunchConfig punch{args[1], args[2]};
+                if (count == 4)
+                    punch.refresh = Millis{number(args[3], 250, 30000)};
+                if (!c.punches.emplace(id, std::move(punch)).second)
+                    throw Error("duplicate punch");
             } else if (key == "weight" && count == 2) {
                 if (!weights
                          .emplace(number<PathId>(args[0], 1, max_paths), number(args[1], 1, 1000))
@@ -262,6 +277,8 @@ Config read_config(std::istream& input, const std::filesystem::path& root) {
                 c.role = Role::exit;
             else if (key == "role" && args[0] == "relay")
                 c.role = Role::relay;
+            else if (key == "role" && args[0] == "rendezvous")
+                c.role = Role::rendezvous;
             else if (key == "role" && args[0] == "transit")
                 c.role = Role::transit;
             else if (key == "mesh-file")
@@ -282,6 +299,10 @@ Config read_config(std::istream& input, const std::filesystem::path& root) {
                 c.protocol = Protocol::tcp;
             else if (key == "protocol" && args[0] == "udp")
                 c.protocol = Protocol::udp;
+            else if (key == "transport" && args[0] == "udp")
+                c.transport = Protocol::udp;
+            else if (key == "transport" && args[0] == "tcp")
+                c.transport = Protocol::tcp;
             else if (key == "key-file")
                 c.key = args[0];
             else if (key == "listen")
@@ -296,6 +317,10 @@ Config read_config(std::istream& input, const std::filesystem::path& root) {
                 c.client_rtt_ms = number(args[0], 1, 60000);
             else if (key == "idle-probe-ms")
                 c.idle_interval = Millis{number(args[0], 50, 60000)};
+            else if (key == "relay-paths")
+                c.relay_paths = parse_paths(args[0]);
+            else if (key == "relay-limit")
+                c.relay_limit = number<std::uint64_t>(args[0], 0, UINT64_MAX);
             else if (key == "standby")
                 standby = parse_paths(args[0]);
             else
@@ -307,6 +332,26 @@ Config read_config(std::istream& input, const std::filesystem::path& root) {
     if (input.bad())
         throw Error("reading config failed");
     c.standby_mask = standby;
+    if ((c.relay_paths || c.relay_limit) &&
+        (c.role != Role::rendezvous || !c.relay_paths || !c.relay_limit))
+        throw Error("relay-paths and relay-limit must be used together on rendezvous");
+    if ((c.transport || !c.punches.empty()) &&
+        (!c.mesh_file.empty() || (c.role != Role::entry && c.role != Role::exit)))
+        throw Error("transport and punch require manual endpoint paths");
+    if (!c.punches.empty() && (c.outer() != Protocol::udp || c.permit))
+        throw Error("punch requires UDP transport without a fixed path permit");
+    for (const auto& [id, options] : c.punches) {
+        const auto path =
+            std::ranges::find_if(c.links, [id](const auto& l) { return l.path.id == id; });
+        if (path == c.links.end())
+            throw Error("punch refers to an unknown path");
+        if (options.relayed())
+            continue;
+        const auto scope = parse_source(options.scope);
+        if (path->bind.address.is_v4() !=
+            std::holds_alternative<asio::ip::network_v4>(scope.network))
+            throw Error("punch scope address family must match path");
+    }
     if (!c.mesh_file.empty()) {
         if (!fields.contains("role") || !fields.contains("protocol") ||
             (c.role != Role::entry && c.role != Role::exit && c.role != Role::transit) ||
@@ -368,7 +413,14 @@ Config read_config(std::istream& input, const std::filesystem::path& root) {
         throw Error("role and protocol required");
     if (fields.contains("idle-probe-ms") && c.idle_interval < c.interval)
         throw Error("idle-probe-ms must be at least probe-ms");
-    const bool tcp = c.protocol == Protocol::tcp;
+    const bool tcp = c.outer() == Protocol::tcp;
+    if (c.role == Role::rendezvous) {
+        if (fields.size() != (c.relay_paths ? 6u : 4u) || tcp || !c.listen.port || c.key.empty() ||
+            !c.links.empty() || !c.services.empty() || !c.rules.empty())
+            throw Error("rendezvous requires protocol udp, listen, key-file and optional "
+                        "relay-paths with relay-limit");
+        return c;
+    }
     if (c.role == Role::relay) {
         if (!c.services.empty() || !c.links.empty() || !c.rules.empty() || fields.size() != 5 ||
             !fields.contains("left") || !c.listen.port || !c.right.port ||
@@ -393,7 +445,8 @@ Config read_config(std::istream& input, const std::filesystem::path& root) {
         if (entry && !listeners.insert(address).second)
             throw Error("services cannot share an entry listener");
         for (const auto& l : c.links)
-            if (points_to_self(l.bind, address) || (entry && points_to_self(address, l.peer)))
+            if (c.outer() == c.protocol &&
+                (points_to_self(l.bind, address) || (entry && points_to_self(address, l.peer))))
                 throw Error("a path conflicts with a service");
     }
     if ((c.role == Role::entry && c.rules.empty()) || (c.role == Role::exit && !c.rules.empty()))
@@ -438,6 +491,20 @@ Config load_config(const std::filesystem::path& path) {
     }
     if (!c.key.empty() && c.key.is_relative())
         c.key = path.parent_path() / c.key;
+    if (c.role == Role::rendezvous || !c.punches.empty()) {
+        Secret<32> main_key;
+        read_key(c.key, main_key.bytes);
+        for (auto& [id, options] : c.punches) {
+            if (options.key.is_relative())
+                options.key = path.parent_path() / options.key;
+            Secret<32> registration;
+            read_key(options.key, registration.bytes);
+            if (sodium_memcmp(registration.bytes.data(), main_key.bytes.data(),
+                              main_key.bytes.size()) == 0)
+                throw Error("punch requires a separate rendezvous key");
+            options.key_id = key_id(registration.bytes);
+        }
+    }
     if (c.permit) {
         if (c.permit->file.is_relative())
             c.permit->file = path.parent_path() / c.permit->file;

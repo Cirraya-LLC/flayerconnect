@@ -19,6 +19,14 @@ struct File {
 };
 } // namespace
 
+std::string key_id(std::span<const unsigned char> key) {
+    std::array<unsigned char, 16> fingerprint{};
+    crypto_generichash(fingerprint.data(), fingerprint.size(), key.data(), key.size(), nullptr, 0);
+    std::array<char, 33> hex{};
+    sodium_bin2hex(hex.data(), hex.size(), fingerprint.data(), fingerprint.size());
+    return hex.data();
+}
+
 void create_private_file(const std::filesystem::path& path, std::span<const unsigned char> key) {
     File file{::open(path.c_str(), O_WRONLY | O_CLOEXEC | O_CREAT | O_EXCL, 0600)};
     if (file.fd < 0)

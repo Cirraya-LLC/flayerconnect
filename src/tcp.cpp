@@ -167,21 +167,23 @@ private:
         if (f->closed || !f->connected || f->sent_fin || f->reading || f->pending.size() >= window)
             return;
         f->reading = true;
-        f->socket.async_read_some(asio::buffer(f->input), [this, f](Error ec, std::size_t n) {
-            f->reading = false;
-            if (f->closed)
-                return;
-            if (ec == asio::error::eof) {
-                f->sent_fin = true;
-                enqueue(f, Kind::fin, {});
-                return;
-            }
-            if (ec)
-                return abort(f);
-            sent(f->route.policy.service, n);
-            enqueue(f, Kind::data, Bytes(f->input.data(), f->input.data() + n));
-            read(f);
-        });
+        const auto chunk = cfg_.outer() == Protocol::udp ? udp_payload : tcp_chunk;
+        f->socket.async_read_some(
+            asio::buffer(f->input, chunk), [this, f](Error ec, std::size_t n) {
+                f->reading = false;
+                if (f->closed)
+                    return;
+                if (ec == asio::error::eof) {
+                    f->sent_fin = true;
+                    enqueue(f, Kind::fin, {});
+                    return;
+                }
+                if (ec)
+                    return abort(f);
+                sent(f->route.policy.service, n);
+                enqueue(f, Kind::data, Bytes(f->input.data(), f->input.data() + n));
+                read(f);
+            });
     }
     void enqueue(const Ptr& f, Kind kind, Bytes bytes) {
         const auto now = Clock::now();

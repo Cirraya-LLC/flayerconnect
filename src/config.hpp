@@ -26,7 +26,7 @@ struct Endpoint {
     }
 };
 
-enum class Role { entry, exit, relay, forward, transit };
+enum class Role { entry, exit, relay, forward, transit, rendezvous };
 enum class Protocol : std::uint8_t { udp = 1, tcp = 2 };
 struct Link {
     Path path;
@@ -63,9 +63,22 @@ struct PermitFile {
     std::filesystem::path state;
     bool operator==(const PermitFile&) const = default;
 };
+struct PunchConfig {
+    std::filesystem::path key;
+    std::string scope;
+    Millis refresh{10000};
+    std::string key_id{};
+    bool relayed() const { return scope.empty(); }
+    bool operator==(const PunchConfig&) const = default;
+};
 struct Config {
     Role role{};
     Protocol protocol{};
+    std::optional<Protocol> transport;
+    std::map<PathId, PunchConfig> punches;
+    Mask relay_paths = 0;
+    std::optional<std::uint64_t> relay_limit;
+    Protocol outer() const { return transport.value_or(protocol); }
     std::filesystem::path mesh_file, identity;
     std::string self;
     std::shared_ptr<const Mesh> mesh;

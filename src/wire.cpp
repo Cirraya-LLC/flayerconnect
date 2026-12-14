@@ -89,12 +89,7 @@ Codec::Codec(const std::filesystem::path& path, Protocol protocol, Role role, bo
 }
 
 std::string Codec::service_id() const {
-    std::array<Byte, 16> fingerprint{};
-    crypto_generichash(fingerprint.data(), fingerprint.size(), key_.bytes.data(), key_.bytes.size(),
-                       nullptr, 0);
-    std::array<char, 33> hex{};
-    sodium_bin2hex(hex.data(), hex.size(), fingerprint.data(), fingerprint.size());
-    return hex.data();
+    return key_id(key_.bytes);
 }
 
 Bytes Codec::seal(PathId id, const Frame& frame) const {

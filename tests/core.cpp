@@ -158,6 +158,26 @@ void configs() {
     const std::string rules =
         "rule 127.0.0.2/32 best 32\nrule 127.0.0.0/24 duplicate 1,32 # fallback\n";
     auto c = parse(base + rules);
+    const std::string punch = "punch 1 registry.key 127.0.0.1/32 500\n";
+    CHECK(parse(base + rules + punch).punches.at(1).refresh == Millis{500});
+    CHECK(parse(base + rules + "punch 32 registry.key ::1/128").punches.at(32).refresh ==
+          Millis{10000});
+    for (const auto* extra :
+         {"punch 1 file 127.0.0.1/32", "punch 2 file 127.0.0.0/8", "punch 32 file 127.0.0.1/32",
+          "punch 32 file ::1/128 249", "punch 32 file ::1/128 30001", "permit issuer grant",
+          "transport tcp", "transport tcp\ntransport udp"})
+        rejects([&] { parse(base + rules + punch + extra); });
+    const std::string registry =
+        "role rendezvous\nprotocol udp\nkey-file registration\nlisten 127.0.0.1:8101\n";
+    CHECK(parse(registry).role == Role::rendezvous);
+    CHECK(parse(registry + "relay-paths 1,2\nrelay-limit 1000").relay_paths == 3);
+    CHECK(parse(base + rules + "via 32 file 300").punches.at(32).relayed());
+    for (const auto* extra : {"relay-paths 1", "relay-limit 10", "via 2 file"})
+        rejects([&] { parse(registry + extra); });
+    rejects([&] { parse(base + rules + punch + "via 1 file"); });
+    for (const auto* extra : {"rule 127.0.0.1/32 best all", "transport udp", "probe-ms 80",
+                              "path 1 r 127.0.0.1:8102 127.0.0.1:8103", "service 127.0.0.1:8080"})
+        rejects([&] { parse(registry + extra); });
     CHECK(c.policy_for(asio::ip::make_address("127.0.0.2")) == Policy{Mode::best, bit(32)});
     CHECK(c.policy_for(asio::ip::make_address("127.0.0.1")) ==
           Policy{Mode::duplicate, bit(1) | bit(32)});
