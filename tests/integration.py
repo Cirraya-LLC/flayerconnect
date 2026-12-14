@@ -142,12 +142,15 @@ right {LOCAL}:{server}""",
         exit_services=None,
         direct_a=False,
         external_b=False,
+        cipher=None,
     ):
         if not external_a and not direct_a:
             self.a = self.relay(0, "a")
         if not external_b:
             self.b = self.relay(1, "b")
         base = "key-file test.key\nprobe-ms 75\n"
+        if cipher is not None:
+            base += f"cipher {cipher}\n"
         if idle is not None:
             base += f"idle-probe-ms {idle}\n"
         if standby is not None:

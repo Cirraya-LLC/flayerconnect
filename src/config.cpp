@@ -25,6 +25,27 @@ UInt number(std::string_view text, std::type_identity_t<UInt> low,
 }
 
 } // namespace
+std::string_view cipher_name(Cipher cipher) {
+    switch (cipher) {
+    case Cipher::xchacha20:
+        return "xchacha20-poly1305";
+    case Cipher::xsalsa20:
+        return "xsalsa20-poly1305";
+    case Cipher::aes256gcm:
+        return "aes-256-gcm";
+    case Cipher::none:
+        return "none";
+    }
+    throw Error("invalid cipher");
+}
+
+Cipher parse_cipher(std::string_view text) {
+    for (auto c : {Cipher::xchacha20, Cipher::xsalsa20, Cipher::aes256gcm, Cipher::none})
+        if (text == cipher_name(c))
+            return c;
+    throw Error("cipher must be xchacha20-poly1305, xsalsa20-poly1305, aes-256-gcm or none");
+}
+
 Address parse_ip(std::string_view text) {
     const auto ip = asio::ip::make_address(text);
     if (ip.is_unspecified() || ip.is_multicast() || (ip.is_v6() && ip.to_v6().is_v4_mapped()) ||
@@ -315,6 +336,8 @@ Config read_config(std::istream& input, const std::filesystem::path& root) {
                 c.target_source = parse_ip(args[0]);
             else if (key == "key-file")
                 c.key = args[0];
+            else if (key == "cipher")
+                c.cipher = parse_cipher(args[0]);
             else if (key == "listen")
                 c.listen = parse_endpoint(args[0]);
             else if (key == "left")
@@ -342,6 +365,8 @@ Config read_config(std::istream& input, const std::filesystem::path& root) {
     if (input.bad())
         throw Error("reading config failed");
     c.standby_mask = standby;
+    if (fields.contains("cipher") && c.role != Role::entry && c.role != Role::exit)
+        throw Error("cipher applies only to tunnel endpoints");
     if (c.target_source && c.role != Role::exit)
         throw Error("target-source only applies to an exit");
     if ((c.relay_paths || c.relay_limit) &&

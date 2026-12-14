@@ -6,7 +6,8 @@
 
 namespace flayer {
 Forwarder::Forwarder(Loop& io, const Config& cfg)
-    : io_(io), cfg_(cfg), codec_(cfg.key, cfg.protocol, cfg.role, cfg.numbered()), timer_(io) {
+    : io_(io), cfg_(cfg), codec_(cfg.key, cfg.protocol, cfg.role, cfg.numbered(), cfg.cipher),
+      timer_(io) {
     for (const auto& l : cfg_.links) {
         const auto i = paths_.size();
         paths_.push_back(l.path);
@@ -90,12 +91,12 @@ void Forwarder::relocate(const std::vector<Link>& links) {
 
 void Forwarder::reconfigure(Config&& next) {
     if (cfg_.role != next.role || cfg_.protocol != next.protocol || cfg_.outer() != next.outer() ||
-        cfg_.target_source != next.target_source || cfg_.punches != next.punches ||
-        cfg_.mesh_file != next.mesh_file || cfg_.numbered() != next.numbered() ||
-        cfg_.interval != next.interval || cfg_.key != next.key || cfg_.permit != next.permit ||
-        cfg_.mask() != next.mask())
+        cfg_.cipher != next.cipher || cfg_.target_source != next.target_source ||
+        cfg_.punches != next.punches || cfg_.mesh_file != next.mesh_file ||
+        cfg_.numbered() != next.numbered() || cfg_.interval != next.interval ||
+        cfg_.key != next.key || cfg_.permit != next.permit || cfg_.mask() != next.mask())
         throw std::runtime_error("tunnel identity, probe-ms and path IDs require a restart");
-    if (Codec(next.key, next.protocol, next.role, next.numbered()).service_id() !=
+    if (Codec(next.key, next.protocol, next.role, next.numbered(), next.cipher).service_id() !=
         codec_.service_id())
         throw std::runtime_error("service key changed");
     // Index-based timers, health and budget history belong to the original

@@ -351,9 +351,32 @@ kill -HUP "$ENTRY_PID" "$EXIT_PID"
 
 用 `ctest --test-dir build -R '^restart_' -V` 可以单独验证端点重启。测试会在本机结束并重新启动进程，还会延迟重放旧的 UDP 数据与探测包，检查新会话没有收到上一轮的内容。
 
+## 流量保护
+
+**两个 FlayerConnect 端点之间默认加密。** 现有配置无需改动。请在两端各运行一次
+`flayer check 配置文件`，确认显示的 `cipher` 完全一致。选项写在 `role entry` 和
+`role exit` 的配置中。用 `protect` 生成多组网关时，在清单中写一次即可同时设置内外两层。
+
+| 配置 | 用途 |
+| --- | --- |
+| `cipher xchacha20-poly1305` | 默认值，[XChaCha20-Poly1305](https://doc.libsodium.org/secret-key_cryptography/aead/chacha20-poly1305/xchacha20-poly1305_construction)。保留原有帧格式 |
+| `cipher xsalsa20-poly1305` | [XSalsa20-Poly1305](https://doc.libsodium.org/secret-key_cryptography/secretbox)，可跨平台使用 |
+| `cipher aes-256-gcm` | 需要两边的 `flayer hardware` 都显示 `aes256gcm=1`。[libsodium 会检查可用的硬件加速](https://doc.libsodium.org/secret-key_cryptography/aead/aes-256-gcm) |
+| `cipher none` | **明文可读**。仍需服务密钥，用[带密钥的 BLAKE2b](https://www.rfc-editor.org/rfc/rfc7693)校验报文完整性，保留会话隔离和去重 |
+
+每个副本使用新的 24 字节随机数和 16 字节认证标签。新增方式用
+[libsodium 的密钥派生和随机数扩展](https://doc.libsodium.org/key_derivation)
+分隔算法、版本、协议、方向和路径。AES 模式用随机数前 16 字节经 HChaCha20 派生单帧密钥，
+剩余 8 字节前补 4 个零作为 GCM 随机数。两端固定配置，网络报文无法要求切换算法。
+算法不匹配时探测无法通过认证。更换算法需一起重启两端，已有业务连接需要重建。
+
+从应用到入口、出口到目标的连接沿用应用自己的协议。`flayer forward` 或 `role forward`
+只做普通端口映射，不添加隧道加密。敏感应用可另行使用 TLS 等自身的端到端保护。
+加密不隐藏通信双方地址、时序和长度，不保证流量不可识别。
+
 ## 当前边界
 
-- 两端共享每个服务独有的密钥，使用 XChaCha20-Poly1305 加密并认证，关联数据区分版本、协议、方向和路径编号。每个副本独立加密。中继仍然能观察地址、长度和时间。尚无前向保密、自动密钥协商或设备身份体系。
+- 每对端点共享独立的服务密钥。尚无前向保密、自动密钥协商或设备身份体系。使用 `cipher none` 时中继也能读到载荷。
 - 入口和出口各在启动时生成随机标识，配对后拒绝来自其他启动实例的业务帧。每份密钥只用于一对端点，不应同时运行多个使用相同密钥的入口或出口。新配对无法迁移旧业务套接字。
 - TCP 每个方向按序确认，接收端完成本地套接字写入后才推进累计确认。每条流最多 16 个未确认片段，使用 TCP 线路时每片最多 16 KiB，使用 UDP 线路时最多 1100 字节。每条 TCP 线路的待发队列上限为 1 MiB。最多 128 个并发流。没有可用路径或存在待确认数据且持续约 30 秒没有进展时会终止流。远端应用是否完成业务处理需由应用协议确认。
 - UDP 每个数据报允许 0–1100 字节，最大 512 个映射，空闲 60 秒回收。每个传输方向以 8192 个序号为窗口跨路径去重。过迟的记录可能被丢弃。没有全局有序或必达保证，两条线路同时掉包时无法通过去重恢复。

@@ -6,6 +6,7 @@
 #include <sodium.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -166,6 +167,12 @@ void configs() {
     const std::string rules =
         "rule 127.0.0.2/32 best 32\nrule 127.0.0.0/24 duplicate 1,32 # fallback\n";
     auto c = parse(base + rules);
+    CHECK(c.cipher == Cipher::xchacha20);
+    for (auto suite : {Cipher::xchacha20, Cipher::xsalsa20, Cipher::aes256gcm, Cipher::none})
+        CHECK(parse(base + rules + "cipher " + std::string(cipher_name(suite))).cipher == suite);
+    rejects([&] { parse(base + rules + "cipher auto"); });
+    rejects([&] { parse(base + rules + "cipher none\ncipher none"); });
+    rejects([&] { parse("role forward\nmap tcp 127.0.0.1:1 127.0.0.1:2\ncipher none"); });
     const std::string fixed = "role exit\nprotocol udp\nkey-file x\nservice 127.0.0.1:9999\npath 1 "
                               "a 127.0.0.1:5001 127.0.0.1:5002\ntarget-source ";
     CHECK(parse(fixed + "127.0.0.1").target_source == asio::ip::make_address("127.0.0.1"));
@@ -348,11 +355,69 @@ void mesh_planner(const fs::path& temp) {
         rejects([&] { read(base + bad); });
 }
 
+void suites(const fs::path& temp) {
+    const auto key = temp / "secret.key";
+    std::vector<Cipher> choices{Cipher::xchacha20, Cipher::xsalsa20, Cipher::none};
+    if (crypto_aead_aes256gcm_is_available())
+        choices.push_back(Cipher::aes256gcm);
+    else
+        rejects(
+            [&] { Codec unavailable(key, Protocol::tcp, Role::exit, false, Cipher::aes256gcm); });
+    Frame f{Kind::datagram, random_epoch(), random_epoch(), 123, 1, {Mode::best, bit(1) | bit(32)},
+            Bytes(67, 0x6c)};
+    for (const auto suite : choices) {
+        Codec sender(key, Protocol::udp, Role::entry, false, suite);
+        Codec receiver(key, Protocol::udp, Role::exit, false, suite);
+        Codec wrong(temp / "other.key", Protocol::udp, Role::exit, false, suite);
+        Codec numbered(key, Protocol::udp, Role::exit, true, suite);
+        Codec tcp(key, Protocol::tcp, Role::exit, false, suite);
+        auto wire = sender.seal(32, f);
+        CHECK(wire.size() == overhead + f.body.size());
+        CHECK(receiver.open(32, wire) == f);
+        CHECK(sender.open(32, receiver.seal(32, f)) == f);
+        CHECK(!sender.open(32, wire) && !wrong.open(32, wire));
+        CHECK(!receiver.open(0, wire) && !receiver.open(33, wire) && !receiver.open(1, wire));
+        CHECK(!tcp.open(32, wire) && !numbered.open(32, wire));
+        CHECK(sender.seal(32, f) != wire);
+        CHECK((std::ranges::search(wire, f.body).begin() != wire.end()) == (suite == Cipher::none));
+        CHECK(!numbered.open(32, sender.seal(32, {Kind::ping, random_epoch(), {}, 0, 1, {}, {}})));
+        Bytes framed;
+        sender.seal_into(32, f, f.body, framed, true);
+        CHECK(framed.size() == wire.size() + 2 && framed[0] == 0 && framed[1] == wire.size());
+        CHECK(receiver.open(32, std::span(framed).subspan(2)) == f);
+        for (const auto alternate : choices) {
+            Codec other(key, Protocol::udp, Role::exit, false, alternate);
+            CHECK(other.service_id() == sender.service_id());
+            CHECK(other.open(32, wire).has_value() == (alternate == suite));
+        }
+        for (std::size_t i = 0; i < wire.size(); ++i) {
+            CHECK(!receiver.open(32, std::span(wire).first(i)));
+            wire[i] ^= 0x40;
+            CHECK(!receiver.open(32, wire));
+            wire[i] ^= 0x40;
+        }
+        if (suite == Cipher::xchacha20) {
+            // Check directly against the original envelope and context.
+            Secret<32> master;
+            read_key(key, master.bytes);
+            const Byte ad[] = {'F', 'L', 'Y', 1, 1, 1, 32};
+            Bytes plain(wire.size());
+            unsigned long long n = 0;
+            CHECK(!crypto_aead_xchacha20poly1305_ietf_decrypt(
+                plain.data(), &n, nullptr, wire.data() + 24, wire.size() - 24, ad, sizeof(ad),
+                wire.data(), master.bytes.data()));
+            CHECK(n == wire.size() - 40 &&
+                  std::equal(f.body.begin(), f.body.end(), plain.begin() + 54));
+        }
+    }
+}
+
 void codec(const fs::path& temp) {
     const auto key = temp / "secret.key";
     generate_key(key);
     rejects([&] { generate_key(key); });
     generate_key(temp / "other.key");
+    suites(temp);
     Codec entry(key, Protocol::udp, Role::entry), exit(key, Protocol::udp, Role::exit);
     Codec other(temp / "other.key", Protocol::udp, Role::exit), tcp(key, Protocol::tcp, Role::exit);
     Frame f{Kind::datagram,       random_epoch(),   random_epoch(), 42, 99,

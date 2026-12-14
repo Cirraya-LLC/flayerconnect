@@ -10,6 +10,22 @@ constexpr auto nonce_size = crypto_aead_xchacha20poly1305_ietf_NPUBBYTES;
 constexpr auto tag_size = crypto_aead_xchacha20poly1305_ietf_ABYTES;
 static_assert(nonce_size == 24 && tag_size == 16 &&
               crypto_aead_xchacha20poly1305_ietf_KEYBYTES == 32);
+static_assert(crypto_secretbox_NONCEBYTES == nonce_size && crypto_secretbox_MACBYTES == tag_size &&
+              crypto_secretbox_KEYBYTES == 32 && crypto_aead_aes256gcm_KEYBYTES == 32 &&
+              crypto_aead_aes256gcm_ABYTES == tag_size && crypto_aead_aes256gcm_NPUBBYTES == 12);
+
+// Extend the AES nonce using libsodium's PRF construction. A fresh random
+// 128-bit prefix selects a per-record subkey. The remaining 64 bits are
+// left-padded to a GCM nonce. Never truncate a random nonce to 96 bits.
+struct AesRecord {
+    Secret<32> key;
+    std::array<Byte, 12> iv{};
+    AesRecord(const Secret<32>& base, const Byte* nonce) {
+        if (crypto_core_hchacha20(key.bytes.data(), nonce, base.bytes.data(), nullptr) != 0)
+            throw Error("record key derivation failed");
+        std::copy_n(nonce + 16, 8, iv.begin() + 4);
+    }
+};
 
 // Numbered services keep the same envelope size. Use a separate authenticated
 // version so an older exit cannot mistake a numbered flow for its only service.
@@ -81,11 +97,33 @@ Epoch random_epoch() {
     return epoch;
 }
 
-Codec::Codec(const std::filesystem::path& path, Protocol protocol, Role role, bool numbered)
-    : protocol_(protocol), role_(role), numbered_(numbered) {
+Codec::Codec(const std::filesystem::path& path, Protocol protocol, Role role, bool numbered,
+             Cipher cipher)
+    : protocol_(protocol), role_(role), numbered_(numbered), cipher_(cipher) {
     if (role != Role::entry && role != Role::exit)
         throw Error("only tunnel endpoints can open a service key");
+    if (cipher == Cipher::aes256gcm && !crypto_aead_aes256gcm_is_available())
+        throw Error(
+            "aes-256-gcm is unavailable on this host; select xchacha20-poly1305 on both endpoints");
     read_key(path, key_.bytes);
+    // The original XChaCha20 format remains byte-compatible. Opt-in modes
+    // use different keys for each suite, service version, protocol, direction
+    // and path. This also binds context for secretbox, which has no AD input.
+    if (cipher == Cipher::xchacha20)
+        return;
+    keys_ = std::make_unique<DirectionKeys>();
+    const auto derive = [&](Secret<32>& output, Role sender, PathId id) {
+        std::uint64_t index = static_cast<Byte>(cipher);
+        for (const auto b : context(protocol, sender, id, numbered))
+            index = (index << 8) | b;
+        if (crypto_kdf_derive_from_key(output.bytes.data(), output.bytes.size(), index, "FLCIPH01",
+                                       key_.bytes.data()) != 0)
+            throw Error("tunnel key derivation failed");
+    };
+    for (PathId id = 1; id <= max_paths; ++id) {
+        derive(keys_->transmit[id - 1], role, id);
+        derive(keys_->receive[id - 1], role == Role::entry ? Role::exit : Role::entry, id);
+    }
 }
 
 std::string Codec::service_id() const {
@@ -123,23 +161,73 @@ void Codec::seal_into(PathId id, const Frame& frame, std::span<const Byte> paylo
     std::copy(payload.begin(), payload.end(), cursor.begin());
     const auto ad = context(protocol_, role_, id, numbered_);
     randombytes_buf(nonce, nonce_size);
-    if (crypto_aead_xchacha20poly1305_ietf_encrypt(plain.data(), nullptr, plain.data(),
-                                                   plain.size(), ad.data(), ad.size(), nullptr,
-                                                   nonce, key_.bytes.data()) != 0)
-        throw Error("encryption failed");
+    auto* tag = plain.data() + plain.size();
+    int rc = -1;
+    switch (cipher_) {
+    case Cipher::xchacha20:
+        rc = crypto_aead_xchacha20poly1305_ietf_encrypt(plain.data(), nullptr, plain.data(),
+                                                        plain.size(), ad.data(), ad.size(), nullptr,
+                                                        nonce, key_.bytes.data());
+        break;
+    case Cipher::xsalsa20:
+        rc = crypto_secretbox_detached(plain.data(), tag, plain.data(), plain.size(), nonce,
+                                       keys_->transmit[id - 1].bytes.data());
+        break;
+    case Cipher::aes256gcm: {
+        const AesRecord record(keys_->transmit[id - 1], nonce);
+        rc = crypto_aead_aes256gcm_encrypt(plain.data(), nullptr, plain.data(), plain.size(),
+                                           ad.data(), ad.size(), nullptr, record.iv.data(),
+                                           record.key.bytes.data());
+        break;
+    }
+    case Cipher::none:
+        rc = crypto_generichash(tag, tag_size, nonce, size - tag_size,
+                                keys_->transmit[id - 1].bytes.data(), key_.bytes.size());
+        break;
+    }
+    if (rc != 0)
+        throw Error("record protection failed");
 }
 
 std::optional<Frame> Codec::open(PathId id, std::span<const Byte> packet) const {
-    if (packet.size() < overhead || packet.size() > max_wire(protocol_))
+    if (!bit(id) || packet.size() < overhead || packet.size() > max_wire(protocol_))
         return {};
     const auto sender = role_ == Role::entry ? Role::exit : Role::entry;
     const auto ad = context(protocol_, sender, id, numbered_);
     alignas(64) std::array<Byte, max_wire(Protocol::tcp) - nonce_size - tag_size> plain;
-    if (crypto_aead_xchacha20poly1305_ietf_decrypt(
-            plain.data(), nullptr, nullptr, packet.data() + nonce_size, packet.size() - nonce_size,
-            ad.data(), ad.size(), packet.data(), key_.bytes.data()) != 0)
+    const auto body = packet.subspan(nonce_size, packet.size() - nonce_size - tag_size);
+    const auto* tag = packet.last(tag_size).data();
+    int rc = -1;
+    switch (cipher_) {
+    case Cipher::xchacha20:
+        rc = crypto_aead_xchacha20poly1305_ietf_decrypt(
+            plain.data(), nullptr, nullptr, body.data(), body.size() + tag_size, ad.data(),
+            ad.size(), packet.data(), key_.bytes.data());
+        break;
+    case Cipher::xsalsa20:
+        rc = crypto_secretbox_open_detached(plain.data(), body.data(), tag, body.size(),
+                                            packet.data(), keys_->receive[id - 1].bytes.data());
+        break;
+    case Cipher::aes256gcm: {
+        const AesRecord record(keys_->receive[id - 1], packet.data());
+        rc = crypto_aead_aes256gcm_decrypt(plain.data(), nullptr, nullptr, body.data(),
+                                           body.size() + tag_size, ad.data(), ad.size(),
+                                           record.iv.data(), record.key.bytes.data());
+        break;
+    }
+    case Cipher::none: {
+        std::array<Byte, tag_size> mac{};
+        if (crypto_generichash(mac.data(), tag_size, packet.data(), packet.size() - tag_size,
+                               keys_->receive[id - 1].bytes.data(), key_.bytes.size()) != 0)
+            return {};
+        rc = sodium_memcmp(tag, mac.data(), tag_size);
+        break;
+    }
+    }
+    if (rc != 0)
         return {};
-    std::span<const Byte> bytes(plain.data(), packet.size() - nonce_size - tag_size);
+    std::span<const Byte> bytes =
+        cipher_ == Cipher::none ? body : std::span<const Byte>(plain.data(), body.size());
     Frame f;
     f.kind = static_cast<Kind>(get<Byte>(bytes));
     for (auto* epoch : {&f.source, &f.destination}) {

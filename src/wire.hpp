@@ -35,7 +35,8 @@ Epoch random_epoch();
 
 class Codec {
 public:
-    Codec(const std::filesystem::path& file, Protocol protocol, Role role, bool numbered = false);
+    Codec(const std::filesystem::path& file, Protocol protocol, Role role, bool numbered = false,
+          Cipher cipher = Cipher::xchacha20);
     std::string service_id() const;
     Codec(const Codec&) = delete;
     Codec& operator=(const Codec&) = delete;
@@ -47,9 +48,14 @@ public:
     std::optional<Frame> open(PathId path, std::span<const Byte> packet) const;
 
 private:
+    struct DirectionKeys {
+        std::array<Secret<32>, max_paths> transmit, receive;
+    };
+    std::unique_ptr<DirectionKeys> keys_;
     Secret<32> key_;
     Protocol protocol_;
     Role role_;
     bool numbered_;
+    Cipher cipher_;
 };
 } // namespace flayer

@@ -69,7 +69,8 @@ int main(int argc, char** argv) {
                       << " buffers_per_class=" << tuning.buffers
                       << " udp_relay_batch=" << fc_udp_capacity() << " sse2=" << cpu.has_sse2
                       << " avx2=" << cpu.has_avx2 << " avx512f=" << cpu.has_avx512
-                      << " neon=" << cpu.has_neon << '\n';
+                      << " neon=" << cpu.has_neon
+                      << " aes256gcm=" << crypto_aead_aes256gcm_is_available() << '\n';
             return 0;
         }
         if (action == "protect" && argc == 4) {
@@ -140,18 +141,26 @@ int main(int argc, char** argv) {
         }
         auto cfg = direct ? single_mapping(argv[2], argv[3], argv[4], argc == 6 ? argv[5] : "")
                           : load_config(argv[2]);
+        auto report_cipher = [&cfg] {
+            if (cfg.role == Role::entry || cfg.role == Role::exit)
+                std::cout << "cipher=" << cipher_name(cfg.cipher)
+                          << (cfg.cipher == Cipher::none ? " WARNING: authenticated plaintext" : "")
+                          << '\n';
+        };
         if (action == "check") {
             if (cfg.role == Role::entry || cfg.role == Role::exit) {
-                Codec validation(cfg.key, cfg.protocol, cfg.role, cfg.numbered());
+                Codec validation(cfg.key, cfg.protocol, cfg.role, cfg.numbered(), cfg.cipher);
                 if (cfg.permit)
                     verify_permit(*cfg.permit, validation.service_id(), cfg.mask(), 0,
                                   PermitUse::check);
             }
             std::cout << "Configuration OK\n";
+            report_cipher();
             return 0;
         }
         std::signal(SIGPIPE, SIG_IGN);
         std::cout << std::unitbuf;
+        report_cipher();
         Loop io;
         asio::signal_set signals(io, SIGTERM, SIGINT);
         signals.async_wait([&io](Error, int) { io.stop(); });

@@ -4,7 +4,8 @@
 
 [纯终端入门](docs/terminal.zh-CN.md) · [图形控制台](docs/panel.zh-CN.md) · [配置与运行](docs/guide.zh-CN.md) · [自动组网与多跳](docs/mesh.zh-CN.md) · [NAT 与中继](docs/nat.zh-CN.md) · [Relay outage experiment](docs/relay-test.md)
 
-FlayerConnect forwards TCP or UDP ports over a pool of encrypted paths.
+FlayerConnect forwards TCP or UDP ports over a pool of paths. Tunnels use
+[XChaCha20-Poly1305 by default](docs/guide.zh-CN.md#流量保护).
 An entry and an exit keep the application sockets open while relays fail, recover
 or trade places. Each endpoint measures and selects paths locally. A relay has
 two fixed peers and no service key. No online controller is required.

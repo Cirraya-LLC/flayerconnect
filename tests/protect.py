@@ -45,6 +45,9 @@ gateway 2 east {c}:{p[3]} {d}:{p[4]} {p[5]} 80
 probe-ms 75
 """
 
+    if lab.protocol == "udp":
+        plan += "cipher xsalsa20-poly1305\n"
+
     def create(text, ok):
         source.write_text(text)
         r = subprocess.run(
@@ -56,6 +59,7 @@ probe-ms 75
         check((r.returncode == 0) == ok, f"unexpected generation result {r.stderr}")
 
     for bad in (
+        plan + "cipher unknown\n",
         plan.replace("east", "west"),
         plan.replace(f" {p[5]} 80", f" {p[2]} 80"),
         plan.replace("gateway 2", "gateway 1"),
@@ -76,7 +80,9 @@ probe-ms 75
             check(
                 stat.S_IMODE(item.stat().st_mode) & 0o077 == 0, "world-readable bundle"
             )
-        subprocess.run([lab.binary, "check", config], check=True, capture_output=True)
+        report = subprocess.check_output([lab.binary, "check", config], text=True)
+        suite = "xchacha20-poly1305" if lab.protocol == "tcp" else "xsalsa20-poly1305"
+        check(f"cipher={suite}" in report, "inconsistent bundle cipher")
         keys.append((part / "tunnel.key").read_bytes())
     check(keys[::2] == keys[1::2] and len(set(keys)) == 3, "incorrect key separation")
     create(plan, False)

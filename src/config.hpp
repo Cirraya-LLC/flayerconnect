@@ -28,6 +28,11 @@ struct Endpoint {
 
 enum class Role { entry, exit, relay, forward, transit, rendezvous };
 enum class Protocol : std::uint8_t { udp = 1, tcp = 2 };
+// The values below are part of the wire key derivation. They are never
+// selected by a received packet or negotiated down to a weaker mode.
+enum class Cipher : std::uint8_t { xchacha20 = 1, xsalsa20 = 2, aes256gcm = 3, none = 4 };
+std::string_view cipher_name(Cipher cipher);
+Cipher parse_cipher(std::string_view text);
 struct Link {
     Path path;
     Endpoint bind;
@@ -74,6 +79,7 @@ struct PunchConfig {
 struct Config {
     Role role{};
     Protocol protocol{};
+    Cipher cipher = Cipher::xchacha20;
     std::optional<Protocol> transport;
     std::optional<Address> target_source;
     std::map<PathId, PunchConfig> punches;

@@ -23,7 +23,7 @@ struct Gateway {
 };
 struct Plan {
     std::optional<Address> access, origin;
-    std::string protocol, probes, policy, paths;
+    std::string protocol, probes, policy, paths, cipher;
     Lines services;
     std::vector<Gateway> gateways;
 };
@@ -57,6 +57,8 @@ void parse_line(Plan& p, const std::string& line) {
         p.origin = parse_ip(v[0]);
     else if (key == "protocol" && v.size() == 1 && p.protocol.empty())
         p.protocol = v[0];
+    else if (key == "cipher" && v.size() == 1 && p.cipher.empty())
+        p.cipher = "cipher " + std::string(cipher_name(parse_cipher(v[0]))) + "\n";
     else if (key == "service" && (v.size() == 2 || v.size() == 3)) {
         const auto prefix = v.size() == 3 ? "service " + v[0] + " " : std::string("service ");
         p.services.first += prefix + v[v.size() - 2] + "\n";
@@ -90,11 +92,11 @@ struct Pair {
 std::vector<Pair> compile(const Plan& p) {
     if (!p.access || !p.origin || p.protocol.empty() || p.gateways.size() < 2)
         throw Error("protect requires access-ip, origin-ip, protocol and at least two gateways");
-    const std::string header =
-        "protocol " + p.protocol + "\ntransport tcp\nkey-file tunnel.key\n" + p.probes + p.paths;
+    const std::string header = "protocol " + p.protocol + "\ntransport tcp\nkey-file tunnel.key\n" +
+                               p.cipher + p.probes + p.paths;
     std::string access = "role entry\n" + header + p.services.first + p.policy;
     std::string origin = "role exit\n" + header + p.services.second;
-    const std::string outer = "protocol tcp\nkey-file tunnel.key\n" + p.probes;
+    const std::string outer = "protocol tcp\nkey-file tunnel.key\n" + p.cipher + p.probes;
     std::set<Endpoint> listeners;
     std::set<std::string> domains;
     std::vector<Pair> out;
