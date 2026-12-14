@@ -554,8 +554,10 @@ void Forwarder::probe(Time now) {
         const bool was_live = path.live;
         const bool sent = transmit(i, Frame{Kind::ping, local_, {}, 0, ping_, {}, {}});
         health_[i].probe(path, now, ping_, sent);
-        if (was_live && !path.live)
+        if (was_live && !path.live) {
+            links_[i]->lost_probes();
             std::cout << "path-down id=" << +path.id << '\n';
+        }
     }
 }
 

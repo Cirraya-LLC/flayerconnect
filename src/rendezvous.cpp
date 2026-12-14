@@ -1,4 +1,5 @@
 #include "rendezvous.hpp"
+#include "mesh.hpp"
 
 #include <algorithm>
 #include <iostream>
@@ -148,6 +149,116 @@ std::optional<Message> decode(std::span<const Byte> data, const Secret<32>& key)
     }
     return m;
 }
+
+// The first hop of a roaming mesh terminates the registration envelope
+// only. It has a per-ingress key, never the endpoint service key. Downstream
+// legs still expect the original authenticated tunnel frames.
+class AccessRelay final : public Relay {
+public:
+    AccessRelay(Loop& io, const Config& cfg, PathId id, std::shared_ptr<Quotas> shared)
+        : Relay(cfg, std::move(shared)), socket_(io, udp_endpoint(slot(cfg.listen, id))), id_(id) {
+        read_key(cfg.access_key, key_.bytes);
+        if (key_id(key_.bytes) != cfg.access_key_id)
+            throw std::runtime_error("ingress key changed");
+        socket_.non_blocking(true);
+        receive();
+    }
+    void configure(const Leg& leg) override {
+        enabled_ = leg.active;
+        right_ = udp_endpoint(leg.right);
+        if (!enabled_) {
+            until_ = deadline_ = {};
+            client_ = {};
+        }
+    }
+    void report() const override {
+        std::cout << "access id=" << +id_ << " registered=" << (Clock::now() < until_)
+                  << " bytes=" << bytes_ << " rejected=" << rejected_ << '\n';
+    }
+    std::uint64_t forwarded_bytes() const override { return bytes_; }
+    bool registered(const Address& ip) const override {
+        return enabled_ && Clock::now() < until_ && ip == client_.address();
+    }
+
+private:
+    void receive() {
+        socket_.async_receive_from(asio::buffer(buffer_), from_, [this](Error ec, std::size_t n) {
+            if (!ec && enabled_) {
+                auto* q = quotas_->server();
+                if ((q && !q->spend(0, n)) || !process(std::span(buffer_).first(n)))
+                    ++rejected_;
+            }
+            if (ec != asio::error::operation_aborted)
+                receive();
+        });
+    }
+    bool send(std::span<const Byte> data, const Udp::endpoint& to) {
+        auto* q = quotas_->server();
+        if (q && !q->spend(data.size(), 0))
+            return false;
+        Error ec;
+        socket_.send_to(asio::buffer(data.data(), data.size()), to, 0, ec);
+        if (ec && q)
+            q->refund(data.size());
+        if (!ec)
+            bytes_ += data.size();
+        return !ec;
+    }
+    bool process(std::span<const Byte> data) {
+        const auto now = Clock::now();
+        if (from_ == right_) {
+            if (now >= until_ || data.size() < overhead || data.size() > max_wire(Protocol::udp))
+                return false;
+            std::array<Byte, max_relay> buf;
+            auto packet = std::span(buf).first(data.size() + relay_wrapper);
+            sent_.wrap(packet, 1, id_, data);
+            return send(packet, client_);
+        }
+        if (data.size() != Record{}.size()) {
+            if (now >= until_ || from_ != client_ || data.size() < overhead + relay_wrapper ||
+                data[0] != id_ || data[1] != 0 || !received_.verify(data))
+                return false;
+            return send(data.subspan(header_size, data.size() - relay_wrapper), right_);
+        }
+        auto m = decode(data, key_);
+        if (!m || m->path != id_ || m->side != 0 || m->session == Epoch{})
+            return false;
+        if (m->action == Action::hello) {
+            if (now < next_)
+                return false;
+            next_ = now + 100ms;
+            deadline_ = now + transaction;
+            candidate_ = from_;
+            m->challenge = random_epoch();
+            m->action = Action::challenge;
+            pending_ = *m;
+        } else if (m->action == Action::proof && now < deadline_ && from_ == candidate_ &&
+                   m->request == pending_.request && m->session == pending_.session &&
+                   m->challenge == pending_.challenge) {
+            deadline_ = {};
+            if (received_.set(m->session, key_))
+                sent_.set(random_epoch(), key_);
+            if (from_ != client_ || now >= until_)
+                std::cout << "access-ready id=" << +id_ << '\n';
+            until_ = now + lease;
+            client_ = from_;
+            m->session = sent_.epoch();
+            m->action = Action::relayed;
+        } else
+            return false;
+        return send(encode(*m, key_), from_);
+    }
+    Udp::socket socket_;
+    PathId id_;
+    Udp::endpoint right_, from_, client_, candidate_;
+    Secret<32> key_;
+    RelayAuth received_, sent_;
+    Time deadline_{}, until_{}, next_{};
+    Message pending_{};
+    bool enabled_{};
+    std::array<Byte, max_relay + 1> buffer_{};
+    std::uint64_t bytes_{}, rejected_{};
+};
 
 class Rendezvous final : public Service {
     struct Slot {
@@ -313,8 +424,18 @@ private:
 
 PunchClient::PunchClient(Udp::socket& socket, Receiver& receiver, const Config& c, const Link& link)
     : socket_(socket), receiver_(receiver), id_(link.path.id), side_(c.role == Role::entry ? 0 : 1),
-      server_(udp_endpoint(link.peer)), refresh_(c.punches.at(id_).refresh) {
+      refresh_(Millis{10000}) {
+    if (!c.access_key.empty()) {
+        access_ = std::make_unique<Secret<32>>();
+        read_key(c.access_key, access_->bytes);
+        if (key_id(access_->bytes) != c.access_key_id)
+            throw std::runtime_error("client access key changed");
+        set_server(udp_endpoint(link.peer));
+        return;
+    }
+    server_ = udp_endpoint(link.peer);
     const auto& cfg = c.punches.at(id_);
+    refresh_ = cfg.refresh;
     read_key(cfg.key, key_.bytes);
     if (key_id(key_.bytes) != cfg.key_id)
         throw std::runtime_error("rendezvous key changed");
@@ -322,6 +443,20 @@ PunchClient::PunchClient(Udp::socket& socket, Receiver& receiver, const Config& 
         sent_.set(random_epoch(), key_);
     else
         scope_ = parse_source(cfg.scope);
+}
+
+void PunchClient::set_server(const Udp::endpoint& server) {
+    if (!access_ || server == server_)
+        return;
+    server_ = server;
+    stage_ = Stage::idle;
+    peer_.reset();
+    next_ = {};
+    if (server.port() <= id_)
+        return;
+    ingress_key(access_->bytes,
+                {server.address(), static_cast<unsigned short>(server.port() - id_)}, key_.bytes);
+    sent_.set(random_epoch(), key_);
 }
 
 void PunchClient::send(bool proof) {
@@ -359,7 +494,18 @@ bool PunchClient::send_data(std::span<const Byte> data) {
            !ec;
 }
 
+void PunchClient::lost_probes() {
+    // Ask for a fresh NAT mapping on loss, without waiting for the ordinary
+    // lease refresh. Retain both replay windows until a new epoch is proved.
+    if (access_ && stage_ == Stage::idle) {
+        peer_.reset();
+        next_ = {};
+    }
+}
+
 void PunchClient::maintain(Time now) {
+    if (!server_.port())
+        return;
     if (peer_ && now >= keep_until_) {
         peer_.reset();
         receiver_.down();
@@ -430,6 +576,11 @@ void PunchClient::receive(std::span<const Byte> packet) {
         receiver_.start_probes();
         std::cout << (relayed() ? "via-peer id=" : "punch-peer id=") << +id_ << '\n';
     }
+}
+
+std::unique_ptr<Relay> make_ingress(Loop& io, const Config& cfg, PathId id,
+                                    std::shared_ptr<Quotas> shared) {
+    return std::make_unique<AccessRelay>(io, cfg, id, std::move(shared));
 }
 
 std::unique_ptr<Service> make_rendezvous(Loop& io, const Config& cfg) {

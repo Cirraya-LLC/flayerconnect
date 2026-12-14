@@ -14,7 +14,7 @@ from reconfigure import exchange, pair
 from services import backend
 
 
-def run(lab, stack):
+def run(lab, stack, roaming=False):
     def cli(*args, ok=True):
         r = subprocess.run(
             [lab.binary, *args],
@@ -34,6 +34,18 @@ def run(lab, stack):
     deadline = str(int(time.time()) + 180)
     names = ["inA", "inB", "midA", "midB", "outA", "outB"]
     header = f"entry {LOCAL}:{client}\nexit {LOCAL}:{origin}\nlayers 2 2 2\n"
+
+    keys = {}
+    if roaming:
+        header = header.replace("entry " + LOCAL, "client 0.0.0.0")
+        cli("keygen", "client.key")
+        for i, name in ((0, "inA"), (1, "inB"), (6, "nextinA")):
+            keys[name] = name + ".key"
+            cli("pool", "ingress-key", "client.key", f"{LOCAL}:{nodes[i]}", keys[name])
+        check(
+            len({(lab.root / file).read_bytes() for file in keys.values()}) == 3,
+            "ingress key reuse",
+        )
 
     def graph(replace=False, omit=()):
         text = header
@@ -68,6 +80,9 @@ def run(lab, stack):
     plan(graph().replace("2 2 2", "6 6 2"), False)
     plan(graph().replace("member 1 2", "member 1 1"), False)
     plan(graph() + "edge entry inA 0\n", False)
+    if roaming:
+        plan(graph().replace("client 0.0.0.0", "entry 0.0.0.0"), False)
+        plan(graph() + f"client-source 1 {LOCAL}\n", False)
     plan(graph(omit=(2, 3)), False)
     partial = plan(graph(omit=(2,)))
     check(
@@ -77,11 +92,14 @@ def run(lab, stack):
     check(len(plan(graph()).splitlines()) == 8, "missing combinations")
     sign(1)
 
-    def create(name, role, others):
+    def create(name, role, others, wrong=False):
         (lab.root / (name + ".pool")).write_bytes(
             (lab.root / "latest.pool").read_bytes()
         )
         base = f"role {role}\nmesh-file {name}.pool\npool-trust layered {issuer}\npool-source latest.pool\npool-interval 1\nmeasure-key metrics.key\nmeasure-ms 250\n"
+        if roaming and (name in keys or role == "entry"):
+            key = "client.key" if role == "entry" else keys["inA" if wrong else name]
+            base += f"access-key {key}\n"
         return lab.child(name, base + others)
 
     members = {n: create(n, "transit", "self " + n) for n in names}
@@ -149,7 +167,18 @@ def run(lab, stack):
     plan(graph(True))
     sign(2)
     for n in ("nextinA", "nextmidA", "nextoutA"):
-        members[n] = create(n, "transit", "self " + n)
+        members[n] = create(n, "transit", "self " + n, wrong=roaming and n == "nextinA")
+    if roaming:
+        for ch in ends:
+            ch.wait("pool-updated revision=2")
+        time.sleep(1.2)
+        check(
+            "access-ready" not in members["nextinA"].log.read_text(),
+            "retired ingress key accepted",
+        )
+        transfer()
+        members["nextinA"].stop()
+        members["nextinA"] = create("nextinA", "transit", "self nextinA")
     for ch in ends:
         ch.wait("pool-updated revision=2")
         ch.wait("path-up id=1 ", 2)
@@ -183,7 +212,7 @@ def main():
         lab = Lab(d, sys.argv[2], sys.argv[1])
         failed = True
         try:
-            run(lab, stack)
+            run(lab, stack, "roaming" in sys.argv[3:])
             failed = False
         finally:
             lab.cleanup(failed)

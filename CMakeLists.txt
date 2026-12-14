@@ -124,6 +124,11 @@ if(BUILD_TESTING)
             set_tests_properties(${scenario}_${protocol} PROPERTIES TIMEOUT 45 RUN_SERIAL TRUE)
         endforeach()
     endforeach()
+    foreach(protocol IN ITEMS tcp udp)
+        add_test(NAME client_${protocol} COMMAND "${Python3_EXECUTABLE}"
+                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/layers.py" "$<TARGET_FILE:flayer>" ${protocol} roaming)
+        set_tests_properties(client_${protocol} PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
+    endforeach()
     foreach(scenario IN ITEMS direct via panel menu relay ip_quality udp_startup tunnels quotas kernel xdp)
         add_test(NAME ${scenario}
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/${scenario}.py"
@@ -136,7 +141,7 @@ if(BUILD_TESTING)
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/affinity.py"
                     "$<TARGET_FILE:flayer>")
         set_tests_properties(affinity PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 10)
-        foreach(scenario IN ITEMS ip_events ip_network)
+        foreach(scenario IN ITEMS ip_events ip_network client_network)
             add_test(NAME ${scenario}
                 COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/${scenario}.py"
                         "$<TARGET_FILE:flayer>")

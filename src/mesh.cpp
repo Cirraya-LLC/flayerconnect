@@ -28,13 +28,18 @@ bool overlaps(const Endpoint& a, const Endpoint& b, unsigned slots) {
 
 void parse_node(Mesh& m, const std::vector<std::string>& v) {
     const auto& kind = v[0];
-    const bool endpoint = kind == "entry" || kind == "exit";
+    const bool endpoint = kind == "entry" || kind == "client" || kind == "exit";
     const bool dynamic = kind == "discover";
     Node node;
     std::string name;
     if (endpoint && v.size() == 2) {
-        name = kind;
+        name = kind == "client" ? "entry" : kind;
         node.base = parse_endpoint(v[1]);
+        if (kind == "client") {
+            if (!node.base.address.is_unspecified())
+                throw Error("client requires a wildcard local base");
+            m.roaming = true;
+        }
     } else if (dynamic || kind == "node") {
         const std::size_t size = dynamic ? 5 : 4;
         if (v.size() != size && (v.size() != size + 1 || v.back() != "standby"))
@@ -64,6 +69,8 @@ void parse_node(Mesh& m, const std::vector<std::string>& v) {
 void validate(Mesh& m, Edges& edges) {
     if (!m.nodes.contains("entry") || !m.nodes.contains("exit"))
         throw Error("mesh needs entry and exit");
+    if (m.roaming && (m.layers.empty() || !m.sources.empty()))
+        throw Error("client requires layers and no fixed client-source");
     const bool ipv4 = m.nodes.at("entry").base.address.is_v4();
     std::set<NodeKey> keys;
     for (const auto& [name, node] : m.nodes) {
@@ -71,7 +78,8 @@ void validate(Mesh& m, Edges& edges) {
             if (std::holds_alternative<asio::ip::network_v4>(node.allowed->network) != ipv4 ||
                 !keys.insert(node.key).second)
                 throw Error("discovery address family mismatch or repeated public key");
-        } else if (!node.base.port || node.base.address.is_unspecified() ||
+        } else if (!node.base.port ||
+                   (node.base.address.is_unspecified() && !(m.roaming && name == "entry")) ||
                    node.base.address.is_v4() != ipv4 || node.base.port + m.slots > 65535)
             throw Error(
                 "mesh needs specific addresses of one family and space above each base port");
@@ -146,6 +154,8 @@ void combine(Mesh& m, const Positions& members, bool explicit_slots) {
         throw Error("layers accept only positioned members");
     for (const auto& [position, member] : members) {
         const auto [level, index] = position;
+        if (level == 1)
+            m.ingress.insert(member.name);
         if (level > m.layers.size() || index > m.layers[level - 1])
             throw Error("member outside declared layer");
     }
@@ -323,6 +333,14 @@ Mesh parse_mesh(std::istream& file) {
     return m;
 }
 
+void ingress_key(std::span<const unsigned char, 32> master, const Endpoint& base,
+                 std::span<unsigned char, 32> derived) {
+    const auto name =
+        "flayer-access-v1/[" + base.address.to_string() + "]:" + std::to_string(base.port);
+    crypto_generichash(derived.data(), derived.size(),
+                       reinterpret_cast<const unsigned char*>(name.data()), name.size(),
+                       master.data(), master.size());
+}
 Endpoint slot(Endpoint base, PathId id) {
     if (!base.port || static_cast<unsigned>(base.port) + id > 65535)
         throw Error("bad base port");
@@ -381,7 +399,7 @@ void locate_links(Config& cfg, const Locations& locations) {
         link.available = peer.has_value();
         if (peer) {
             link.peer = *peer;
-            if (!entry && cfg.protocol == Protocol::tcp)
+            if (!entry && cfg.outer() == Protocol::tcp)
                 link.peer.port = 0;
         }
     }
@@ -398,7 +416,7 @@ std::vector<Leg> transit_legs(const Config& cfg, const Locations& locations) {
         auto right = address(cfg, locations, *std::next(it), route.path.id);
         if (!left || !right)
             continue;
-        if (cfg.protocol == Protocol::tcp)
+        if (cfg.outer() == Protocol::tcp)
             left->port = 0;
         legs.at(route.path.id - 1) = {*left, *right, true};
     }
@@ -416,6 +434,13 @@ void apply_mesh(Config& cfg, std::shared_ptr<const Mesh> topology,
                 const std::filesystem::path& root) {
     cfg.mesh = std::move(topology);
     const auto& mesh = *cfg.mesh;
+    const bool needs_access =
+        mesh.roaming &&
+        (cfg.role == Role::entry || (cfg.role == Role::transit && mesh.ingress.contains(cfg.self)));
+    if (needs_access != !cfg.access_key.empty())
+        throw Error("only a roaming client and its first hop require access-key");
+    if (mesh.roaming)
+        cfg.transport = Protocol::udp;
     if (cfg.role == Role::transit) {
         if (cfg.self == "entry" || cfg.self == "exit" || !mesh.nodes.contains(cfg.self))
             throw Error("unknown transit node");
@@ -460,7 +485,7 @@ void apply_mesh(Config& cfg, std::shared_ptr<const Mesh> topology,
                 throw Error("access-bind address family mismatch");
             bind.address = *cfg.access_bind;
         }
-        if (entry && cfg.protocol == Protocol::tcp)
+        if (entry && cfg.outer() == Protocol::tcp)
             bind.port = 0;
         if (cfg.uplinks.contains(id))
             bind.address = cfg.uplinks.at(id).source;

@@ -6,8 +6,8 @@
 #include <ostream>
 
 namespace flayer {
-Segments::Segments(const Config& cfg, Tunnel* tunnel, Transmit send)
-    : cfg_(cfg), tunnel_(tunnel), send_(std::move(send)) {
+Segments::Segments(const Config& cfg, Tunnel* tunnel, Transmit send, Registered reg)
+    : cfg_(cfg), tunnel_(tunnel), send_(std::move(send)), registered_(std::move(reg)) {
     read_key(cfg.measure_key, key_.bytes);
     reset();
 }
@@ -37,6 +37,12 @@ void Segments::authenticate(Packet& p) const {
                        offsetof(Packet, tag), key_.bytes.data(), key_.bytes.size());
 }
 Endpoint Segments::endpoint(const Circuit& route, Byte pos, const Locations& locations) const {
+    if (!pos && cfg_.mesh->roaming) {
+        const auto& o = observations_[route.path.id - 1];
+        if (Clock::now() < o.valid_until && registered_(route.path.id, o.client.address))
+            return o.client;
+        return {};
+    }
     const auto& name = route.nodes.at(pos);
     auto address = cfg_.mesh->nodes.at(name).base;
     if (auto it = locations.find(name); it != locations.end())
@@ -97,7 +103,9 @@ void Segments::tick(Time now, const Locations& locations) {
             s.nonce = {};
             const auto dest = static_cast<Byte>(side ? o.pos - 1 : o.pos + 1);
             const auto target = endpoint(*o.circuit, dest, locations);
-            if (!target.port)
+            // A roaming client initiates all first-hop measurements from
+            // behind its NAT. Never send a probe to its wildcard address.
+            if (!target.port || target.address.is_unspecified())
                 continue;
             Packet p;
             p.network = cfg_.mesh->digest;
@@ -126,9 +134,11 @@ bool Segments::receive(std::span<const Byte> data, const Endpoint& from,
         p.nonce == Epoch{})
         return false;
     auto& o = observations_[p.id - 1];
+    const bool learn =
+        cfg_.mesh->roaming && !p.sender && !p.reply && registered_(p.id, from.address);
     if (!o.circuit || p.receiver != o.pos || p.sender >= o.circuit->nodes.size() ||
         std::abs(int(p.sender) - int(p.receiver)) != 1 ||
-        endpoint(*o.circuit, p.sender, locations) != from)
+        (!learn && endpoint(*o.circuit, p.sender, locations) != from))
         return false;
     const auto tag = p.tag;
     authenticate(p);
@@ -139,6 +149,12 @@ bool Segments::receive(std::span<const Byte> data, const Endpoint& from,
         return true;
     const auto now = Clock::now();
     if (!p.reply) {
+        if (learn) {
+            // Accept a different NAT port only after both the data-plane
+            // registration and the authenticated control request match.
+            o.client = from;
+            o.valid_until = now + cfg_.measure_interval * 3;
+        }
         p.reply = 1;
         p.trail = trail(o, p.sender < p.receiver ? 0 : 1, now);
         std::swap(p.sender, p.receiver);

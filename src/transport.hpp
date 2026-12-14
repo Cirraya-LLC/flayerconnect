@@ -64,6 +64,7 @@ public:
     using Rebind = std::function<void()>;
     virtual Rebind prepare_local(const Endpoint&, bool active) = 0;
     virtual void maintain(Time) {}
+    virtual void lost_probes() {}
     virtual void enable(bool) {}
 };
 std::unique_ptr<Transport> connect_link(Loop&, const Config&, const Link&, Receiver);
@@ -96,6 +97,7 @@ public:
     }
     virtual void configure(const Leg& leg) = 0;
     virtual std::uint64_t forwarded_bytes() const = 0;
+    virtual bool registered(const Address&) const { return false; }
 
 protected:
     virtual void prepare_quotas(const Config&) {}

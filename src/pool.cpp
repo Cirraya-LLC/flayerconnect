@@ -94,7 +94,7 @@ void check_next(const Mesh& old, const Mesh& next) {
     if (next.revision < old.revision ||
         (next.revision == old.revision && old.signature != next.signature))
         throw Error("pool rollback or conflicting revision");
-    if (next.slots != old.slots || next.layers != old.layers ||
+    if (next.roaming != old.roaming || next.slots != old.slots || next.layers != old.layers ||
         next.nodes.at("entry").base != old.nodes.at("entry").base ||
         next.nodes.at("exit").base != old.nodes.at("exit").base)
         throw Error("pool identity or reserved slot count changed");
@@ -257,6 +257,16 @@ void PoolDownload::start(const Config& cfg) {
 
 int pool_command(int argc, char** argv) {
     const std::string action = argc > 2 ? argv[2] : "";
+    if (action == "ingress-key" && argc == 6) {
+        Secret<32> master, derived;
+        read_key(argv[3], master.bytes);
+        const auto base = parse_endpoint(argv[4]);
+        if (!base.port || base.address.is_unspecified())
+            throw Error("expected a specific first-hop base");
+        ingress_key(master.bytes, base, derived.bytes);
+        create_private_file(argv[5], derived.bytes);
+        return 0;
+    }
     if (action == "status" && argc == 4) {
         auto cfg = load_config(argv[3]);
         if (!cfg.pool)

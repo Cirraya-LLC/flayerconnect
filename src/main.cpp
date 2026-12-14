@@ -29,6 +29,7 @@ constexpr auto usage =
     "       flayer explain CONFIG SOURCE_IP [SERVICE_ID]\n"
     "       flayer quota create FILE LIMIT | update FILE [OPTIONS] | show FILE\n"
     "       flayer plan MESH_FILE\n"
+    "       flayer pool ingress-key CLIENT_KEY IP:BASE KEY\n"
     "       flayer pool sign KEY GROUP REVISION EXPIRY_UNIX MESH OUTPUT\n"
     "       flayer pool inspect GROUP PUBLIC_KEY FILE | pool status CONFIG\n"
     "       flayer pool fetch GROUP PUBLIC_KEY HTTPS_URL OUTPUT [CA_FILE]\n"

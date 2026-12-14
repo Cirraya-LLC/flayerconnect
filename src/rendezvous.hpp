@@ -25,6 +25,8 @@ private:
 class PunchClient {
 public:
     PunchClient(Udp::socket&, Receiver&, const Config&, const Link&);
+    void set_server(const Udp::endpoint&);
+    void lost_probes();
     void maintain(Time now);
     void receive(std::span<const Byte> packet);
     const std::optional<Udp::endpoint>& peer() const { return peer_; }
@@ -43,6 +45,7 @@ private:
     RelayAuth sent_, received_;
     Millis refresh_;
     Secret<32> key_;
+    std::unique_ptr<Secret<32>> access_;
     Stage stage_ = Stage::idle;
     Epoch request_{}, challenge_{};
     Time next_{}, expires_{}, keep_until_{};
@@ -50,5 +53,6 @@ private:
     void send(bool proof);
 };
 
+std::unique_ptr<Relay> make_ingress(Loop&, const Config&, PathId, std::shared_ptr<Quotas>);
 std::unique_ptr<Service> make_rendezvous(Loop&, const Config&);
 } // namespace flayer

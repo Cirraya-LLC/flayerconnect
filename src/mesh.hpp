@@ -22,6 +22,8 @@ struct Circuit {
 
 using Locations = std::map<std::string, Endpoint>;
 struct Mesh {
+    bool roaming{};
+    std::set<std::string> ingress;
     unsigned slots = 8;
     std::vector<unsigned> layers;
     std::map<PathId, Address> sources;
@@ -40,6 +42,8 @@ struct Leg {
     bool active = false;
 };
 
+void ingress_key(std::span<const unsigned char, 32> master, const Endpoint& base,
+                 std::span<unsigned char, 32> derived);
 Mesh read_mesh(const std::filesystem::path&);
 Mesh parse_mesh(std::istream&);
 void apply_mesh(Config&, std::shared_ptr<const Mesh>, const std::filesystem::path& root);

@@ -7,7 +7,8 @@ namespace flayer {
 class Segments {
 public:
     using Transmit = std::function<bool(PathId, const Endpoint&, std::span<const Byte>)>;
-    Segments(const Config&, Tunnel*, Transmit);
+    using Registered = std::function<bool(PathId, const Address&)>;
+    Segments(const Config&, Tunnel*, Transmit, Registered);
     void reset();
     void tick(Time now, const Locations&);
     bool receive(std::span<const Byte>, const Endpoint& from, const Locations&);
@@ -40,6 +41,8 @@ private:
         std::array<Direction, 2> sides{};
         const Circuit* circuit{};
         Byte pos{};
+        Endpoint client{};
+        Time valid_until{};
     };
     static Field encode(double value, double unit);
     static double decode(Field value, double unit);
@@ -50,6 +53,7 @@ private:
     const Config& cfg_;
     Tunnel* tunnel_;
     Transmit send_;
+    Registered registered_;
     Secret<32> key_;
     std::array<Observation, max_paths> observations_{};
     Time next_{};

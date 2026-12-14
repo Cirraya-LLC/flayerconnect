@@ -44,17 +44,21 @@ public:
           receiver_(std::move(receiver)),
           pool_id_((config.ip_pool || !link.device.empty()) ? link.path.id : 0),
           device_(link.device) {
+        if (config.punches.contains(link.path.id) || !config.access_key.empty())
+            punch_ = std::make_unique<PunchClient>(socket_, receiver_, config, link);
         if (pool_id_)
             return;
         socket_.open(local_.protocol());
         socket_.bind(local_);
         Kernel::tag(socket_.native_handle(), link.path.id);
-        if (config.punches.contains(link.path.id))
-            punch_ = std::make_unique<PunchClient>(socket_, receiver_, config, link);
         socket_.non_blocking(true);
         receive();
     }
-    void set_peer(const Endpoint& peer) override { peer_ = udp_endpoint(peer); }
+    void set_peer(const Endpoint& peer) override {
+        peer_ = udp_endpoint(peer);
+        if (punch_)
+            punch_->set_server(peer_);
+    }
     Rebind prepare_local(const Endpoint& endpoint, bool active) override {
         if (!pool_id_)
             throw std::logic_error("only IP pools can replace local sockets");
@@ -90,6 +94,10 @@ public:
             socket_.close(ec);
         }
     }
+    void lost_probes() override {
+        if (punch_)
+            punch_->lost_probes();
+    }
     void maintain(Time now) override {
         if (pool_id_ && enabled_ && !socket_.is_open() && now >= retry_) {
             Error ec;
@@ -113,7 +121,7 @@ public:
             if (!receiving_)
                 receive();
         }
-        if (punch_)
+        if (punch_ && socket_.is_open())
             punch_->maintain(now);
     }
     std::size_t extra() const override { return punch_ && punch_->relayed() ? relay_wrapper : 0; }

@@ -256,6 +256,8 @@ Config read_config(std::istream& input, const std::filesystem::path& root) {
                 c.xdp_device = args[1];
             } else if (key == "kernel-headers" && count == 1) {
                 c.kernel_headers = parse_paths(args[0]);
+            } else if (key == "access-key" && count == 1) {
+                c.access_key = (root / args[0]).lexically_normal();
             } else if (key == "measure-key" && count == 1) {
                 c.measure_key = (root / args[0]).lexically_normal();
             } else if (key == "measure-ms" && count == 1) {
@@ -482,6 +484,8 @@ Config read_config(std::istream& input, const std::filesystem::path& root) {
             throw Error("pool updates require mesh-file and pool-trust GROUP PUBLIC_KEY");
         c.pool = std::move(pool);
     }
+    if (!c.access_key.empty() && c.mesh_file.empty())
+        throw Error("access-key requires a client mesh");
     if ((!c.measure_key.empty() && c.mesh_file.empty()) ||
         (fields.contains("measure-ms") && c.measure_key.empty()))
         throw Error("segment measurement requires mesh-file and a dedicated measure-key");
@@ -501,7 +505,7 @@ Config read_config(std::istream& input, const std::filesystem::path& root) {
                 if (name != "role" && name != "protocol" && name != "self" && name != "mesh-file" &&
                     name != "listen" && name != "identity-file" && name != "pool-trust" &&
                     name != "pool-interval" && name != "pool-ca" && name != "measure-key" &&
-                    name != "measure-ms")
+                    name != "measure-ms" && name != "access-key")
                     throw Error("invalid transit directive");
             if (c.self.empty() || !limits.empty() || !weights.empty() || !c.carriers.empty() ||
                 !c.carrier_files.empty() || !c.rules.empty() || !c.services.empty() ||
@@ -685,6 +689,19 @@ Config load_config(const std::filesystem::path& path) {
     }
     if (!c.key.empty() && c.key.is_relative())
         c.key = path.parent_path() / c.key;
+    if (!c.access_key.empty()) {
+        Secret<32> access;
+        read_key(c.access_key, access.bytes);
+        c.access_key_id = key_id(access.bytes);
+        for (const auto& file : {c.key, c.measure_key}) {
+            if (file.empty())
+                continue;
+            Secret<32> other;
+            read_key(file, other.bytes);
+            if (!sodium_memcmp(access.bytes.data(), other.bytes.data(), 32))
+                throw Error("access-key must be distinct from the other keys");
+        }
+    }
     if (!c.measure_key.empty()) {
         Secret<32> measurement;
         read_key(c.measure_key, measurement.bytes);

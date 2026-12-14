@@ -113,6 +113,8 @@ struct Config {
     std::map<PathId, Uplink> uplinks;
     std::optional<Address> access_bind;
     std::filesystem::path measure_key;
+    std::filesystem::path access_key;
+    std::string access_key_id;
     Millis measure_interval{2000};
     std::string self;
     std::shared_ptr<const Mesh> mesh;

@@ -2,6 +2,7 @@
 #include "mesh.hpp"
 #include "permit.hpp"
 #include "pool.hpp"
+#include "rendezvous.hpp"
 #include "segments.hpp"
 #include "transport.hpp"
 
@@ -74,10 +75,14 @@ public:
             Config leg;
             leg.role = Role::transit;
             quotas_ = std::make_shared<Quotas>(cfg_.quotas);
-            leg.protocol = cfg_.protocol;
+            leg.protocol = cfg_.outer();
             for (unsigned i = 1; i <= cfg_.mesh->slots; ++i) {
-                leg.listen = slot(base(cfg_), static_cast<PathId>(i));
-                relays_.push_back(make_relay(io, leg, quotas_));
+                const auto id = static_cast<PathId>(i);
+                leg.listen = slot(base(cfg_), id);
+                if (!cfg_.access_key.empty())
+                    relays_.push_back(make_ingress(io, cfg_, id, quotas_));
+                else
+                    relays_.push_back(make_relay(io, leg, quotas_));
             }
             configure_relays();
         } else
@@ -88,6 +93,9 @@ public:
                 cfg_, tunnel_.get(),
                 [this](PathId id, const Endpoint& dest, std::span<const Byte> packet) {
                     return measure_send(id, dest, packet);
+                },
+                [this](PathId id, const Address& ip) {
+                    return bit(id) && id <= relays_.size() && relays_[id - 1]->registered(ip);
                 });
         }
         receive();
@@ -120,6 +128,8 @@ public:
         for (std::size_t i = 0; i < relays_.size(); ++i) {
             const auto bytes = relays_[i]->forwarded_bytes();
             total += bytes;
+            if (!cfg_.access_key.empty() && (legs_[i].active || bytes))
+                relays_[i]->report();
             if (legs_[i].active || bytes)
                 std::cout << "transit id=" << i + 1 << " active=" << legs_[i].active
                           << " bytes=" << bytes << '\n';
@@ -136,7 +146,8 @@ public:
 
     void reconfigure(Config&& next) override {
         if (!next.mesh || next.mesh_file != cfg_.mesh_file || next.role != cfg_.role ||
-            next.pool != cfg_.pool ||
+            next.pool != cfg_.pool || next.outer() != cfg_.outer() ||
+            next.access_key != cfg_.access_key || next.access_key_id != cfg_.access_key_id ||
             (cfg_.pool && (next.mesh->revision < cfg_.mesh->revision ||
                            (next.mesh->revision == cfg_.mesh->revision &&
                             next.mesh->signature != cfg_.mesh->signature))) ||
@@ -447,7 +458,8 @@ private:
         auto& port = extra_[source];
         if (!port) {
             Error ec;
-            const Udp::endpoint local{source, base(cfg_).port};
+            const Udp::endpoint local{source, cfg_.mesh->roaming ? static_cast<unsigned short>(0)
+                                                                 : base(cfg_).port};
             Udp::socket s(control_.get_executor());
             s.open(local.protocol(), ec);
             if (ec || bind_device(s.native_handle(), uplink.device, source.is_v6()))
