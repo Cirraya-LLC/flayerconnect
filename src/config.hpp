@@ -28,6 +28,7 @@ struct Endpoint {
 };
 
 enum class Role { entry, exit, relay, forward, transit, rendezvous };
+enum class KernelMode { off, automatic, required };
 enum class Protocol : std::uint8_t { udp = 1, tcp = 2 };
 // The values below are part of the wire key derivation. They are never
 // selected by a received packet or negotiated down to a weaker mode.
@@ -93,6 +94,8 @@ struct PunchConfig {
 };
 struct Config {
     Role role{};
+    KernelMode kernel = KernelMode::off;
+    Mask kernel_headers = 0;
     Protocol protocol{};
     Cipher cipher = Cipher::xchacha20;
     std::optional<Protocol> transport;

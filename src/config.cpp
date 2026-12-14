@@ -241,7 +241,16 @@ Config read_config(std::istream& input, const std::filesystem::path& root) {
                 key != "carrier-file" && key != "rule" && key != "service" && key != "map" &&
                 key != "pool-source" && !fields.insert(key).second)
                 throw Error("repeated option");
-            if (key == "measure-key" && count == 1) {
+            if (key == "kernel" && count == 1) {
+                if (args[0] == "auto")
+                    c.kernel = KernelMode::automatic;
+                else if (args[0] == "required")
+                    c.kernel = KernelMode::required;
+                else if (args[0] != "off")
+                    throw Error("expected kernel off, auto or required");
+            } else if (key == "kernel-headers" && count == 1) {
+                c.kernel_headers = parse_paths(args[0]);
+            } else if (key == "measure-key" && count == 1) {
                 c.measure_key = (root / args[0]).lexically_normal();
             } else if (key == "measure-ms" && count == 1) {
                 c.measure_interval = Millis{number(args[0], 250, 60000)};
@@ -425,6 +434,11 @@ Config read_config(std::istream& input, const std::filesystem::path& root) {
             if (!usable_pool_ip(l.bind.address) || !usable_pool_ip(l.peer.address))
                 throw Error("ip-pool requires explicit unicast IPs without IPv6 scopes");
     }
+    fields.erase("kernel");
+    fields.erase("kernel-headers");
+    if (c.kernel_headers &&
+        (c.kernel != KernelMode::required || (c.role != Role::entry && c.role != Role::exit)))
+        throw Error("kernel-headers requires kernel required and endpoint quotas");
     if (fields.contains("cipher") && c.role != Role::entry && c.role != Role::exit)
         throw Error("cipher applies only to tunnel endpoints");
     if (c.target_source && c.role != Role::exit)
@@ -496,6 +510,8 @@ Config read_config(std::istream& input, const std::filesystem::path& root) {
         it->device = uplink.device;
         it->bind.address = uplink.source;
     }
+    if (c.kernel_headers && c.quotas.empty())
+        throw Error("kernel-headers requires a quota");
     if (!c.quotas.empty()) {
         if (c.role == Role::forward)
             throw Error("quota requires a tunnel or relay");
@@ -513,6 +529,8 @@ Config read_config(std::istream& input, const std::filesystem::path& root) {
                 throw Error("overlapping quota or duplicate quota file, group paths with commas");
             seen |= binding.paths;
         }
+        if (c.kernel_headers & ~seen)
+            throw Error("kernel-headers refers to a path without a quota");
     }
     if (c.role == Role::transit)
         return c;

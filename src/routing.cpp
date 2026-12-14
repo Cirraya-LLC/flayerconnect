@@ -80,7 +80,7 @@ void RouteTable::rank(std::span<const Path> paths) {
         if (!p.standby)
             regular_ |= b;
         score_[p.id - 1] = p.score();
-        loss_[p.id - 1] = std::max(p.loss, p.segment_loss);
+        loss_[p.id - 1] = std::max({p.loss, p.segment_loss, p.kernel_penalty_ms > 0 ? 0.05 : 0.0});
         candidates[n++] = {p.score(), b};
     }
     std::ranges::sort(std::span(candidates).first(n));

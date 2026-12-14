@@ -1,4 +1,5 @@
 #include "forward.hpp"
+#include "kernel.hpp"
 #include "listeners.hpp"
 
 #include <asio/write.hpp>
@@ -37,6 +38,7 @@ struct Stream {
     Time sample_at{};
     std::optional<double> client_rtt;
     std::uint64_t retransmissions = 0;
+    std::uint64_t kernel_events = 0;
 };
 
 // Only the socket accepted from the user measures the access network.
@@ -47,12 +49,19 @@ void sample_client(Stream& f, unsigned threshold, Time now) {
     f.sample_at = now + 1s;
     const auto before = f.retransmissions;
 #if defined(__linux__)
-    tcp_info info{};
-    socklen_t len = sizeof(info);
-    if (getsockopt(f.socket.native_handle(), IPPROTO_TCP, TCP_INFO, &info, &len) != 0)
-        return;
-    f.client_rtt = info.tcpi_rtt / 1000.0;
-    f.retransmissions = info.tcpi_total_retrans;
+    if (const auto sample = Kernel::sample(f.socket.native_handle()); sample && sample->events) {
+        f.client_rtt = sample->rtt_ms;
+        f.retransmissions = sample->retransmits;
+        f.kernel_events = sample->events;
+        f.sample_at = now + 250ms;
+    } else {
+        tcp_info info{};
+        socklen_t len = sizeof(info);
+        if (getsockopt(f.socket.native_handle(), IPPROTO_TCP, TCP_INFO, &info, &len) != 0)
+            return;
+        f.client_rtt = info.tcpi_rtt / 1000.0;
+        f.retransmissions = info.tcpi_total_retrans;
+    }
 #elif defined(__APPLE__)
     tcp_connection_info info{};
     socklen_t len = sizeof(info);
@@ -87,6 +96,8 @@ private:
             if (entry() && f->client_rtt)
                 std::cout << " client_rtt_ms=" << f->client_rtt.value()
                           << " client_retransmits=" << f->retransmissions;
+            if (f->kernel_events)
+                std::cout << " client_kernel_events=" << f->kernel_events;
             std::cout << '\n';
         }
     }

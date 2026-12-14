@@ -61,6 +61,8 @@ private:
     void refresh_addresses(Time now);
     void check_expiry();
     void refresh_quotas();
+    void flush_usage() override;
+    void observe_transport(std::size_t, Time);
     void pause_group(Quota*);
     void notify_peer(Time now);
     void peer_pause(Mask paused, Time now);
@@ -78,6 +80,9 @@ private:
     std::size_t wire_bytes(std::size_t size) const;
     struct Usage {
         std::uint64_t tx = 0, rx = 0, probes = 0, payload = 0, controls = 0, control_rx = 0;
+        std::uint64_t header_tx{}, header_rx{}, cookie{};
+        unsigned retransmits{}, timeouts{};
+        Time protect_until{};
         bool exhausted = false;
     };
     struct PortUsage {

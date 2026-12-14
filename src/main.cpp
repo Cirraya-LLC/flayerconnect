@@ -1,5 +1,6 @@
 #include "addresses.hpp"
 #include "console.hpp"
+#include "kernel.hpp"
 #include "mesh.hpp"
 #include "permit.hpp"
 #include "pool.hpp"
@@ -33,7 +34,7 @@ constexpr auto usage =
     "       flayer pool fetch GROUP PUBLIC_KEY HTTPS_URL OUTPUT [CA_FILE]\n"
     "       flayer pair MANIFEST NEW_DIRECTORY\n"
     "       flayer protect MANIFEST NEW_DIRECTORY\n"
-    "       flayer hardware\n"
+    "       flayer hardware | kernel\n"
     "       flayer ips\n"
     "       flayer --cpu N COMMAND ... (Linux)\n"
     "       flayer signer PRIVATE_KEY\n"
@@ -78,6 +79,10 @@ int main(int argc, char** argv) {
                 std::cout << "interface=" << item.device << " address=" << item.address.to_string()
                           << " family=" << (item.address.is_v4() ? 4 : 6)
                           << " loopback=" << item.address.is_loopback() << '\n';
+            return 0;
+        }
+        if (action == "kernel" && argc == 2) {
+            Kernel::capabilities(std::cout);
             return 0;
         }
         if (action == "hardware" && argc == 2) {
@@ -188,6 +193,7 @@ int main(int argc, char** argv) {
         std::signal(SIGPIPE, SIG_IGN);
         std::cout << std::unitbuf;
         report_cipher();
+        Kernel kernel(cfg);
         Loop io;
         asio::signal_set signals(io, SIGTERM, SIGINT);
         signals.async_wait([&io](Error, int) { io.stop(); });
@@ -208,11 +214,16 @@ int main(int argc, char** argv) {
                 return;
             try {
                 if (signum == SIGUSR1) {
+                    service->flush_usage();
+                    kernel.report(std::cout);
                     service->report();
                 } else if (signum == SIGUSR2 || cfg.role == Role::forward) {
                     if (direct)
                         throw std::runtime_error("no configuration file in command-line mode");
-                    service->reconfigure(load_config(argv[2]));
+                    auto next = load_config(argv[2]);
+                    if (next.kernel != cfg.kernel || next.kernel_headers != cfg.kernel_headers)
+                        throw std::runtime_error("kernel settings require restart");
+                    service->reconfigure(std::move(next));
                     std::cout << "reloaded\n";
                 } else {
                     service->reload();
@@ -225,6 +236,8 @@ int main(int argc, char** argv) {
         updates.async_wait(update);
         std::cout << "ready\n";
         io.run();
+        service->flush_usage();
+        kernel.report(std::cout);
         service->report();
     } catch (const std::exception& e) {
         std::cerr << "flayer: " << e.what() << '\n';

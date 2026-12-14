@@ -1,5 +1,6 @@
 #include "transport.hpp"
 #include "addresses.hpp"
+#include "kernel.hpp"
 #include "mesh.hpp"
 #include "rendezvous.hpp"
 #include "udp_batch.h"
@@ -46,6 +47,7 @@ public:
             return;
         socket_.open(local_.protocol());
         socket_.bind(local_);
+        Kernel::tag(socket_.native_handle(), link.path.id);
         if (config.punches.contains(link.path.id))
             punch_ = std::make_unique<PunchClient>(socket_, receiver_, config, link);
         socket_.non_blocking(true);
@@ -69,6 +71,7 @@ public:
             local_ = local;
             if (next) {
                 socket_ = std::move(*next);
+                Kernel::tag(socket_.native_handle(), pool_id_);
                 enable(true);
                 if (!receiving_)
                     receive();
@@ -104,6 +107,7 @@ public:
                 retry_ = now + 1s;
                 return;
             }
+            Kernel::tag(socket_.native_handle(), pool_id_);
             retry_ = {};
             if (!receiving_)
                 receive();
@@ -280,6 +284,7 @@ public:
         }
         bind_failed_ = false;
         pipe_ = std::make_shared<Pipe>(std::move(s));
+        Kernel::tag(pipe_->socket.native_handle(), link_.path.id);
         pipe_->socket.async_connect(tcp_endpoint(link_.peer), [this, p = pipe_](Error ec) {
             if (pipe_ != p)
                 return;
@@ -317,6 +322,7 @@ private:
                 return;
             if (!ec && enabled_ && !pipe_ &&
                 s.remote_endpoint(ec).address() == link_.peer.address && !ec) {
+                Kernel::tag(s.native_handle(), link_.path.id);
                 pipe_ = std::make_shared<Pipe>(std::move(s));
                 start(pipe_);
             }

@@ -94,6 +94,10 @@ public:
         pulse();
     }
 
+    void flush_usage() override {
+        if (tunnel_)
+            tunnel_->flush_usage();
+    }
     void report() const override {
         if (segments_ && !expired_ && !retired_)
             segments_->report(std::cout);

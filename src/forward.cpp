@@ -1,5 +1,6 @@
 #include "forward.hpp"
 #include "addresses.hpp"
+#include "kernel.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -212,6 +213,7 @@ void Forwarder::reconfigure(Config&& next) {
         std::iter_swap(next.links.begin() + static_cast<std::ptrdiff_t>(i), match);
     }
     Quotas quotas(next.quotas);
+    flush_usage();
     remap(next);
     quotas_ = std::move(quotas);
     clear_early();
@@ -345,6 +347,29 @@ void Forwarder::pause_group(Quota* q) {
     }
 }
 
+// Frame bytes are already claimed at send/receive time. Only add the
+// observed network and transport headers. Segmentation offload can make
+// this smaller than wire overhead. Interface quotas keep their own source.
+void Forwarder::flush_usage() {
+    if (!cfg_.kernel_headers)
+        return;
+    for (std::size_t i = 0; i < paths_.size(); ++i) {
+        const auto id = paths_[i].id;
+        if (!(cfg_.kernel_headers & bit(id)))
+            continue;
+        const auto observed = Kernel::usage(id);
+        if (!observed)
+            continue;
+        auto& u = usage_[i];
+        const auto tx = observed->tx_headers - u.header_tx;
+        const auto rx = observed->rx_headers - u.header_rx;
+        u.header_tx = observed->tx_headers;
+        u.header_rx = observed->rx_headers;
+        if (tx || rx)
+            claim(i, tx, rx);
+    }
+}
+
 void Forwarder::refresh_quotas() {
     for (std::size_t i = 0; i < paths_.size(); ++i) {
         const auto id = paths_[i].id;
@@ -460,6 +485,7 @@ void Forwarder::heartbeat() {
     check_expiry();
     const auto now = Clock::now();
     refresh_addresses(now);
+    flush_usage();
     if (!quotas_.empty() || paused_)
         refresh_quotas();
     if (peer_paused_ && now >= peer_resume_)
@@ -488,6 +514,30 @@ void Forwarder::heartbeat() {
     });
 }
 
+// Transport callbacks cover just the adjacent TCP hop. A fresh
+// retransmission temporarily raises the cost and arms adaptive replication.
+// The full path RTT is already measured by authenticated probes.
+void Forwarder::observe_transport(std::size_t i, Time now) {
+    auto& path = paths_[i];
+    auto& u = usage_[i];
+    const auto sample = Kernel::path_sample(path.id);
+    if (!sample || sample->cookie != u.cookie) {
+        u.cookie = sample ? sample->cookie : 0;
+        u.retransmits = u.timeouts = 0;
+        u.protect_until = {};
+        path.kernel_penalty_ms = 0;
+    }
+    if (!sample)
+        return;
+    if (sample->timeouts > u.timeouts || sample->retransmits > u.retransmits) {
+        path.kernel_penalty_ms = sample->timeouts > u.timeouts ? 100.0 : 25.0;
+        u.protect_until = now + Millis{2000};
+    } else if (now >= u.protect_until)
+        path.kernel_penalty_ms = 0;
+    u.retransmits = sample->retransmits;
+    u.timeouts = sample->timeouts;
+}
+
 void Forwarder::probe(Time now) {
     ++ping_;
     rank_dirty_ = true;
@@ -498,6 +548,8 @@ void Forwarder::probe(Time now) {
             !room(i, wire_bytes(overhead) + links_[i]->extra()))
             continue;
         links_[i]->maintain(now);
+        if (cfg_.outer() == Protocol::tcp && Kernel::active())
+            observe_transport(i, now);
         auto& path = paths_[i];
         const bool was_live = path.live;
         const bool sent = transmit(i, Frame{Kind::ping, local_, {}, 0, ping_, {}, {}});
@@ -768,6 +820,12 @@ void Forwarder::report() const {
                       << " segment_loss=" << path.segment_loss;
         if (!cfg_.links[i].device.empty())
             std::cout << " uplink=" << cfg_.links[i].device;
+        if (const auto sample = Kernel::path_sample(path.id))
+            std::cout << " kernel_rtt_ms=" << sample->rtt_ms
+                      << " kernel_retransmits=" << sample->retransmits
+                      << " kernel_timeouts=" << sample->timeouts
+                      << " kernel_events=" << sample->events
+                      << " kernel_penalty_ms=" << path.kernel_penalty_ms;
         if (const auto limit = cfg_.links[i].tx_limit)
             std::cout << " limit=" << *limit;
         std::cout << '\n';
@@ -778,7 +836,12 @@ void Forwarder::report() const {
                   << " tx_probe_bytes=" << usage.probes
                   << " tx_flow_bytes=" << usage.tx - usage.probes - usage.controls
                   << " tx_punch_bytes=" << usage.controls << " rx_punch_bytes=" << usage.control_rx
-                  << " tx_payload_bytes=" << usage.payload << '\n';
+                  << " tx_payload_bytes=" << usage.payload;
+        if (const auto total = Kernel::usage(path.id))
+            std::cout << " l3_tx=" << total->tx << " l3_rx=" << total->rx
+                      << " headers_tx=" << total->tx_headers << " headers_rx=" << total->rx_headers
+                      << " quota_headers=" << bool(cfg_.kernel_headers & bit(path.id));
+        std::cout << '\n';
     }
     std::cout << "buffers reused=" << buffers_.hits() << " allocated=" << buffers_.misses() << '\n';
     std::cout << "summary opened=" << opened_ << " delivered=" << delivered_

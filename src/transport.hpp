@@ -71,6 +71,7 @@ std::unique_ptr<Transport> connect_link(Loop&, const Config&, const Link&, Recei
 class Service {
 public:
     virtual ~Service() = default;
+    virtual void flush_usage() {}
     virtual void report() const = 0;
     virtual void reload() { throw std::runtime_error("no permit configured"); }
     virtual void reconfigure(Config&&) {

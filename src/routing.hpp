@@ -67,10 +67,11 @@ struct Path {
     double preference_ms = 0;
     double segment_penalty_ms = 0;
     double segment_loss = 0;
+    double kernel_penalty_ms = 0;
     bool independent(const Path& other) const;
     double score() const {
         return rtt_ms + (loss > segment_loss ? loss : segment_loss) * 500.0 + penalty_ms +
-               preference_ms + segment_penalty_ms;
+               preference_ms + segment_penalty_ms + kernel_penalty_ms;
     }
 };
 
