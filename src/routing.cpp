@@ -86,6 +86,13 @@ Choice Selector::select(std::span<const Path> paths, Policy policy, Time now) {
     }
     if (best->loss >= 0.05)
         protect_until_ = now + Millis{1000};
+    if (policy.mode == Mode::stripe) {
+        Mask pool = 0;
+        for (const auto& p : paths)
+            if (eligible(p))
+                pool |= bit(p.id);
+        return {primary_, 0, pool};
+    }
     if (policy.mode == Mode::best || (policy.mode == Mode::adaptive && now >= protect_until_))
         return {primary_, 0};
 
@@ -95,5 +102,29 @@ Choice Selector::select(std::span<const Path> paths, Policy policy, Time now) {
             second = &p;
     }
     return {primary_, second ? second->id : PathId{0}};
+}
+
+PathId Selector::stripe(std::span<const Path> paths, Mask pool, std::size_t bytes) {
+    // Each frame earns every eligible leg its weighted share in bytes.
+    // Never build up credit on a path while it is unavailable or on standby.
+    if (stripe_pool_ != pool) {
+        credits_.fill(0);
+        stripe_pool_ = pool;
+    }
+    std::int64_t total = 0;
+    PathId next = 0;
+    for (const auto& path : paths) {
+        if (!(bit(path.id) & pool))
+            continue;
+        auto& credit = credits_[path.id - 1];
+        const auto share = static_cast<std::int64_t>(bytes) * path.weight;
+        total += share;
+        credit += share;
+        if (!next || credit > credits_[next - 1])
+            next = path.id;
+    }
+    if (next)
+        credits_[next - 1] -= total;
+    return next;
 }
 } // namespace flayer

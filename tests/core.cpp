@@ -82,6 +82,20 @@ void routing() {
     CHECK(s.select(p, dup, t + Millis{5702}) == Choice{1, 0});
     p[2].live = true;
     CHECK(s.select(p, dup, t + Millis{5703}) == Choice{3, 0});
+    const Policy split{Mode::stripe, 7};
+    CHECK(s.select(p, split, t).pool == bit(3));
+    p[0].standby = false;
+    p[1].live = true;
+    p[1].weight = 2;
+    CHECK(s.select(p, split, t).pool == 7);
+    std::array<int, 4> bytes{};
+    for (int i = 1; i <= 4096; i++) {
+        const auto size = i % 1000 + 1;
+        bytes[s.stripe(p, 7, static_cast<std::size_t>(size))] += size;
+    }
+    CHECK(!bytes[0] && std::abs(bytes[1] * 2 - bytes[2]) <= 3000);
+    CHECK(std::abs(bytes[1] - bytes[3]) <= 2000);
+    CHECK(s.stripe(p, 4, 500) == 3);
 }
 
 void health() {
@@ -131,6 +145,10 @@ void configs() {
     CHECK(!c.policy_for(asio::ip::make_address("::1")));
     CHECK(!c.links.front().tx_limit);
     CHECK(!c.links.front().path.standby);
+    CHECK(parse(base + rules + "weight 32 3").links.back().path.weight == 3);
+    for (const auto* weight :
+         {"weight 1 0", "weight 2 1", "weight 32 1001", "weight 1 1\nweight 1 2"})
+        rejects([&] { parse(base + rules + weight); });
     CHECK(parse(base + rules + "standby 32").links.back().path.standby);
     rejects([&] { parse(base + rules + "standby 2"); });
     rejects([&] { parse(base + rules + "standby 1,1"); });

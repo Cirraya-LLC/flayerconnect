@@ -49,8 +49,10 @@ Rule make_rule(const std::string& network, const std::string& mode, std::string_
         r.policy.mode = Mode::duplicate;
     else if (mode == "adaptive")
         r.policy.mode = Mode::adaptive;
+    else if (mode == "stripe")
+        r.policy.mode = Mode::stripe;
     else
-        throw Error("rule mode must be best, duplicate or adaptive");
+        throw Error("rule mode must be best, duplicate, adaptive or stripe");
     r.policy.allowed = parse_paths(list);
     return r;
 }
@@ -174,6 +176,7 @@ Mask Config::mask() const {
 Config read_config(std::istream& input) {
     Config c;
     Mask standby = 0;
+    std::map<PathId, unsigned> weights;
     std::set<std::string> fields;
     std::size_t n = 0;
     for (std::string line; std::getline(input, line);) {
@@ -187,11 +190,16 @@ Config read_config(std::istream& input) {
             args.push_back(s);
         try {
             const auto count = args.size();
-            if (key != "path" && key != "rule" && key != "service" && key != "map" &&
-                !fields.insert(key).second)
+            if (key != "path" && key != "weight" && key != "rule" && key != "service" &&
+                key != "map" && !fields.insert(key).second)
                 throw Error("repeated option");
             if (key == "map" && (count == 3 || count == 4)) {
                 add_map(c.direct, args[0], args[1], args[2], count == 4 ? args[3] : "");
+            } else if (key == "weight" && count == 2) {
+                if (!weights
+                         .emplace(number<PathId>(args[0], 1, max_paths), number(args[1], 1, 1000))
+                         .second)
+                    throw Error("duplicate weight");
             } else if (key == "path" && count >= 4 && count <= 6) {
                 const auto id = static_cast<PathId>(number(args[0], 1, max_paths));
                 if (bit(id) & c.mask())
@@ -258,6 +266,12 @@ Config read_config(std::istream& input) {
     }
     if (input.bad())
         throw Error("reading config failed");
+    for (auto& link : c.links) {
+        if (auto weight = weights.extract(link.path.id); !weight.empty())
+            link.path.weight = weight.mapped();
+    }
+    if (!weights.empty())
+        throw Error("weight refers to an unknown path");
     const auto direct_fields =
         fields.count("connect-ms") + fields.count("udp-idle-ms") + fields.count("max-flows");
     if (c.role == Role::forward) {

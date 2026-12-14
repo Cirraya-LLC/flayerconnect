@@ -14,7 +14,7 @@ from integration import LOCAL, Lab, check, expect_quiet
 BLOCK = 8192
 BLOCKS = 4096
 CUTS = 6
-MODES = ("best", "duplicate", "adaptive")
+MODES = ("best", "duplicate", "adaptive", "stripe")
 
 
 def send(sock, tag, phase):

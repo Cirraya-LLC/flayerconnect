@@ -81,6 +81,7 @@ void Forwarder::reconfigure(Config&& next) {
         paths_[i].domain = link.path.domain;
         paths_[i].penalty_ms = link.path.penalty_ms;
         paths_[i].standby = link.path.standby;
+        paths_[i].weight = link.path.weight;
         const auto old = cfg_.links[i].tx_limit;
         if (usage_[i].exhausted && (!link.tx_limit || (old && *link.tx_limit > *old))) {
             usage_[i].exhausted = false;
@@ -188,6 +189,7 @@ bool Forwarder::transmit(std::size_t i, const Frame& frame) {
     if (!room(i, size) || !links_[i]->send(codec_.seal(paths_[i].id, frame)))
         return false;
     usage_[i].tx += size;
+    usage_[i].payload += frame.body.size();
     if (frame.kind == Kind::ping || frame.kind == Kind::pong)
         usage_[i].probes += size;
     return true;
@@ -308,11 +310,42 @@ bool Forwarder::select(Route& flow, Time now) {
               << " secondary=" << +next.backup;
     if (flow.policy.service)
         std::cout << " service=" << flow.policy.service;
+    if (next.pool)
+        std::cout << " stripe_mask=" << next.pool;
     std::cout << '\n';
     return true;
 }
 
 void Forwarder::send(Route& route, Kind kind, std::uint64_t serial, const Bytes& data) {
+    if (route.policy.mode == Mode::stripe) {
+        // Opening, acknowledgement and close records prefer the best RTT.
+        // Charge only a selected leg, then try another on a full queue or cap.
+        Mask attempted = 0;
+        while (remote_ && (route.choice.pool & ~attempted)) {
+            const auto mask = route.choice.pool & ~attempted;
+            const auto id =
+                ((kind == Kind::data || kind == Kind::datagram) ||
+                 !(bit(route.choice.primary) & mask))
+                    ? route.selector.stripe(paths_, mask, wire_bytes(overhead + data.size()))
+                    : route.choice.primary;
+            if (!id)
+                break;
+            attempted |= bit(id);
+            for (std::size_t i = 0; i < paths_.size(); ++i) {
+                if (paths_[i].id != id)
+                    continue;
+                if (paths_[i].live && transmit(i, Frame{kind, local_, *remote_, route.id, serial,
+                                                        route.policy, data})) {
+                    ++packets_;
+                    return;
+                }
+                break;
+            }
+            select(route, Clock::now());
+        }
+        ++failed_;
+        return;
+    }
     // Preflight all copies. Each failed check removes a path from consideration
     // so the datagram crossing a budget boundary can still use another route.
     auto mask = route.choice.mask();
@@ -356,11 +389,13 @@ void Forwarder::report() const {
         std::cout << "health id=" << +path.id << " enabled=" << bool(enabled_ & bit(path.id))
                   << " live=" << path.live << " standby=" << path.standby
                   << " rtt_ms=" << path.rtt_ms << " loss=" << path.loss
-                  << " penalty_ms=" << path.penalty_ms << " score=" << path.score() << '\n';
+                  << " penalty_ms=" << path.penalty_ms << " score=" << path.score()
+                  << " weight=" << path.weight << '\n';
         std::cout << "traffic id=" << +path.id << " tx_bytes=" << usage.tx
                   << " rx_bytes=" << usage.rx << " exhausted=" << usage.exhausted
                   << " tx_probe_bytes=" << usage.probes
-                  << " tx_flow_bytes=" << usage.tx - usage.probes << '\n';
+                  << " tx_flow_bytes=" << usage.tx - usage.probes
+                  << " tx_payload_bytes=" << usage.payload << '\n';
     }
     std::cout << "summary opened=" << opened_ << " delivered=" << delivered_
               << " duplicates=" << duplicates_ << " packets=" << packets_

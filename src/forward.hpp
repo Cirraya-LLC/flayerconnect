@@ -55,7 +55,7 @@ private:
     bool room(std::size_t index, std::size_t size);
     std::size_t wire_bytes(std::size_t size) const;
     struct Usage {
-        std::uint64_t tx = 0, rx = 0, probes = 0;
+        std::uint64_t tx = 0, rx = 0, probes = 0, payload = 0;
         bool exhausted = false;
     };
     struct PortUsage {

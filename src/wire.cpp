@@ -45,7 +45,7 @@ bool valid(const Frame& f, Protocol p, PathId path, bool numbered) {
     if (numbered != (f.policy.service != 0) || (numbered && f.flow > flow_mask))
         return false;
     if (!f.flow || f.destination == Epoch{} || !(f.policy.allowed & bit(path)) ||
-        f.policy.mode < Mode::best || f.policy.mode > Mode::adaptive)
+        f.policy.mode < Mode::best || f.policy.mode > Mode::stripe)
         return false;
     if (p == Protocol::udp)
         return f.kind == Kind::datagram && f.serial && f.body.size() <= udp_payload;

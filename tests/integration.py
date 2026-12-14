@@ -140,10 +140,12 @@ right {LOCAL}:{server}""",
         entry_services=None,
         exit_services=None,
         direct_a=False,
+        external_b=False,
     ):
         if not external_a and not direct_a:
             self.a = self.relay(0, "a")
-        self.b = self.relay(1, "b")
+        if not external_b:
+            self.b = self.relay(1, "b")
         base = "key-file test.key\nprobe-ms 75\n"
         if idle is not None:
             base += f"idle-probe-ms {idle}\n"

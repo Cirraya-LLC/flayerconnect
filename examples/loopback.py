@@ -161,7 +161,9 @@ def main():
     parser.add_argument("listen", type=int, help="local listening port")
     parser.add_argument("target", type=int, help="port of an existing local service")
     parser.add_argument(
-        "--mode", choices=["best", "duplicate", "adaptive"], default="duplicate"
+        "--mode",
+        choices=["best", "duplicate", "adaptive", "stripe"],
+        default="duplicate",
     )
     parser.add_argument("--binary", type=Path, default=DEFAULT_BINARY)
     parser.add_argument(

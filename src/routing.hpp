@@ -20,7 +20,7 @@ constexpr Mask bit(PathId id) {
     return id >= 1 && id <= max_paths ? Mask{1} << (id - 1) : 0;
 }
 
-enum class Mode : std::uint8_t { best = 1, duplicate, adaptive };
+enum class Mode : std::uint8_t { best = 1, duplicate, adaptive, stripe };
 struct Policy {
     Mode mode = Mode::best;
     Mask allowed = 0;
@@ -46,6 +46,7 @@ struct Path {
     double rtt_ms = 0;
     double loss = 0;
     bool standby = false;
+    unsigned weight = 1;
     double score() const { return rtt_ms + loss * 500.0 + penalty_ms; }
 };
 
@@ -70,17 +71,25 @@ private:
 struct Choice {
     PathId primary = 0;
     PathId backup = 0;
-    Mask mask() const { return bit(primary) | bit(backup); }
+    Mask pool = 0;
+    Mask mask() const { return pool ? pool : bit(primary) | bit(backup); }
     bool operator==(const Choice&) const = default;
 };
 
 class Selector {
 public:
     Choice select(std::span<const Path> paths, Policy policy, Time now);
+    PathId stripe(std::span<const Path> paths, Mask pool, std::size_t bytes);
+    void protect(Time until) {
+        if (until > protect_until_)
+            protect_until_ = until;
+    }
 
 private:
     PathId primary_ = 0;
     Time hold_until_{};
     Time protect_until_{};
+    Mask stripe_pool_ = 0;
+    std::array<std::int64_t, max_paths> credits_{};
 };
 } // namespace flayer

@@ -71,6 +71,7 @@ relay changes without requiring a separate application.
 | `best` | Pick one healthy path using smoothed probe RTT, probe loss and a configured penalty. |
 | `duplicate` | Send two copies when two eligible failure domains are available. Deduplicate at the receiver. |
 | `adaptive` | Add a copy for the first second after selection or a primary change, and while probe loss is elevated. |
+| `stripe` | Split one flow over healthy paths by byte weight. Use `weight 1 3` and `weight 2 1` on each endpoint for a 3:1 target. |
 
 Try `--mode adaptive` or `--standby 2` with the demo. A standby path carries
 only probes while any permitted ordinary path is healthy. This saves traffic
