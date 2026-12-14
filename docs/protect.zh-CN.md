@@ -40,7 +40,7 @@ probe-ms 150
 
 输出目录必须尚不存在。每次生成新密钥，目录权限为 0700，文件权限为 0600。
 每台机器只需要自己的子目录和 `flayer`。把对应目录放到指定机器后，在目录内执行 `flayer run flayer.local.conf`。
-单机试验可以在六个终端中分别运行以下命令。
+单机试验可以用[图形控制台](panel.zh-CN.md)一次启动整个目录，也可以在六个终端中分别运行以下命令。
 
 ```sh
 ./build/flayer run deployment/origin/flayer.local.conf

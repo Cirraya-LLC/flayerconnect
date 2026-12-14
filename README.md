@@ -40,6 +40,18 @@ for Xeon and EPYC builds, optional Linux CPU affinity and local benchmarks.
 All CTest scenarios use loopback. For an instrumented debug build, use a new
 build directory with `-DCMAKE_BUILD_TYPE=Debug -DFLAYER_SANITIZE=ON`.
 
+## Open the local console
+
+```sh
+python3 panel/run.py --open
+python3 panel/run.py --demo --open
+```
+
+The first command opens the local port editor and saved sessions. The second
+starts an isolated two-path demonstration with a real TCP echo connection.
+The [console guide](docs/panel.zh-CN.md) covers the topology view, live settings
+and keyboard controls. Keep the launch URL private. Ctrl+C stops the managed processes.
+
 ## Forward a port on one machine
 
 ```sh

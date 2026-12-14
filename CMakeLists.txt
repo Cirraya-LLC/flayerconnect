@@ -97,7 +97,7 @@ if(BUILD_TESTING)
             set_tests_properties(${scenario}_${protocol} PROPERTIES TIMEOUT 45 RUN_SERIAL TRUE)
         endforeach()
     endforeach()
-    foreach(scenario IN ITEMS direct via)
+    foreach(scenario IN ITEMS direct via panel)
         add_test(NAME ${scenario}
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/${scenario}.py"
                     "$<TARGET_FILE:flayer>")
@@ -116,3 +116,7 @@ if(BUILD_TESTING)
     set_tests_properties(metered_loopback PROPERTIES TIMEOUT 20 RUN_SERIAL TRUE)
 endif()
 install(TARGETS flayer RUNTIME DESTINATION bin)
+install(DIRECTORY panel/ DESTINATION share/flayer/panel
+    FILES_MATCHING PATTERN "*.py" PATTERN "*.js" PATTERN "*.html" PATTERN "*.css"
+    PATTERN "__pycache__" EXCLUDE)
+install(FILES assets/icon.svg DESTINATION share/flayer/assets)

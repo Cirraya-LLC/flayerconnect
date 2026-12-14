@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light" />
+    <title>FlayerConnect 配置</title>
+    <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/style.css" />
+    <script defer src="/app.js"></script>
+  </head>
+  <body>
+    <main id="window">
+      <header>
+        <img src="/icon.svg" width="16" height="16" alt="" />
+        <h1>FlayerConnect 配置</h1>
+        <span id="scope"></span>
+      </header>
+      <div id="gate" role="status">正在连接本机控制台…</div>
+      <div id="layout" hidden>
+        <aside>
+          <div class="column">
+            <label id="categories">类别(<u>C</u>)</label>
+            <div class="inset" id="tree" role="tree" aria-labelledby="categories"></div>
+            <select id="category" aria-labelledby="categories"></select>
+          </div>
+          <div class="column" id="processes">
+            <label for="nodes">本机进程(<u>P</u>) <span id="count"></span></label>
+            <select id="nodes" size="6" aria-label="本机进程"></select>
+          </div>
+        </aside>
+        <article>
+          <h2 id="title"></h2>
+          <form id="quick" hidden>
+            <fieldset id="basic">
+              <legend>指定转发的端口</legend>
+              <div class="pair">
+                <label
+                  >监听地址<input
+                    name="listen"
+                    required
+                    value="127.0.0.1"
+                    maxlength="45"
+                    spellcheck="false"
+                /></label>
+                <label
+                  >本地端口<input
+                    name="port"
+                    required
+                    inputmode="numeric"
+                    pattern="[0-9]{1,5}"
+                    maxlength="5"
+                    placeholder="18080"
+                /></label>
+              </div>
+              <div class="pair">
+                <label
+                  >目标地址<input
+                    name="target"
+                    required
+                    value="127.0.0.1"
+                    maxlength="45"
+                    spellcheck="false"
+                /></label>
+                <label
+                  >目标端口<input
+                    name="destination"
+                    required
+                    inputmode="numeric"
+                    pattern="[0-9]{1,5}"
+                    maxlength="5"
+                    placeholder="8080"
+                /></label>
+              </div>
+              <div class="radios" role="radiogroup" aria-label="连接类型">
+                连接类型
+                <label><input type="radio" name="protocol" value="tcp" checked /> TCP</label>
+                <label><input type="radio" name="protocol" value="udp" /> UDP</label>
+                <label><input type="radio" name="protocol" value="both" /> TCP + UDP</label>
+              </div>
+              <label
+                >允许的来源网段<input
+                  name="sources"
+                  maxlength="1500"
+                  placeholder="回环可留空，多项用逗号分隔"
+                  spellcheck="false"
+              /></label>
+            </fieldset>
+            <fieldset id="limits" hidden>
+              <legend>连接选项</legend>
+              <label
+                >TCP 连接超时 (ms)<input
+                  type="number"
+                  name="connect-ms"
+                  value="10000"
+                  min="50"
+                  max="60000"
+                  required
+              /></label>
+              <label
+                >UDP 空闲超时 (ms)<input
+                  type="number"
+                  name="udp-idle-ms"
+                  value="60000"
+                  min="100"
+                  max="86400000"
+                  required
+              /></label>
+              <label
+                >最大并发会话数<input
+                  type="number"
+                  name="max-flows"
+                  value="512"
+                  min="1"
+                  max="65535"
+                  required
+              /></label>
+              <p class="note">选项随会话保存，在下次打开时生效。</p>
+              <button type="button" data-view="session">返回会话</button>
+            </fieldset>
+            <fieldset class="saved">
+              <legend>载入、保存或删除会话</legend>
+              <div class="profiles">
+                <label
+                  >已保存的会话<input
+                    id="session-name"
+                    maxlength="40"
+                    autocomplete="off"
+                    placeholder="会话名称"
+                /></label>
+                <select id="saved" size="5" aria-label="已保存的会话"></select>
+                <div class="stack">
+                  <button type="button" data-command="load">载入</button>
+                  <button type="button" data-command="save">保存</button>
+                  <button type="button" data-command="delete">删除</button>
+                </div>
+              </div>
+            </fieldset>
+          </form>
+          <div id="process-line" hidden></div>
+          <div id="view" hidden></div>
+          <form id="path-form" hidden>
+            <fieldset>
+              <legend id="edit-title">所选线路</legend>
+              <div class="params">
+                <label
+                  >惩罚 (ms)<input name="penalty" required type="number" min="0" max="60000"
+                /></label>
+                <label
+                  >分流权重<input name="weight" required type="number" min="1" max="1000"
+                /></label>
+                <label
+                  >累计发送上限 (B)<input
+                    name="limit"
+                    inputmode="numeric"
+                    pattern="[0-9]{1,20}"
+                    maxlength="20"
+                    placeholder="不限"
+                /></label>
+              </div>
+              <div class="path-options">
+                <label><input name="standby" type="checkbox" /> 仅作备用</label>
+                <span id="edit-info"></span>
+              </div>
+            </fieldset>
+          </form>
+          <fieldset id="lab" hidden>
+            <legend>回环演示</legend>
+            <div class="line">
+              <span id="lab-stats"></span>
+              <button id="toggle" type="button"></button>
+              <button data-command="test" type="button">校验 8 次</button>
+            </div>
+          </fieldset>
+          <p id="notice" role="alert" hidden></p>
+        </article>
+        <footer>
+          <div class="line" id="tools">
+            <button type="button" data-command="refresh" id="refresh" title="刷新 (Alt+R)">
+              刷新
+            </button>
+            <button type="button" data-command="reset" id="reset" hidden>重置</button>
+            <span id="status" role="status"></span>
+          </div>
+          <div class="line" id="commands">
+            <button type="button" data-command="reload" id="reload" hidden>重载配置</button>
+            <button type="button" id="power" hidden></button>
+            <button type="button" data-view="paths" id="configure" hidden>线路设置</button>
+            <button type="submit" form="quick" class="default" id="open" hidden>打开</button>
+            <button type="submit" form="path-form" class="default" id="apply" hidden>应用</button>
+          </div>
+        </footer>
+      </div>
+      <noscript>请启用 JavaScript。</noscript>
+    </main>
+    <dialog id="dialog" aria-labelledby="question">
+      <form method="dialog">
+        <h2 id="question"></h2>
+        <p id="reason"></p>
+        <div class="line">
+          <button value="yes" id="confirm">确定</button>
+          <button value="no" autofocus>取消</button>
+        </div>
+      </form>
+    </dialog>
+  </body>
+</html>

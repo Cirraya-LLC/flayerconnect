@@ -1,0 +1,405 @@
+"""Loopback-only process, HTTP authorization and atomic-edit integration checks."""
+
+import contextlib
+import http.client
+import json
+import os
+import select
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from integration import LOCAL, check, ports
+
+PANEL = Path(__file__).resolve().parents[1] / "panel" / "run.py"
+
+
+class Session:
+    def __init__(self, stack, binary, *args):
+        self.process = subprocess.Popen(
+            [sys.executable, PANEL, "--binary", binary, *args],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        stack.callback(self.close)
+        check(
+            select.select([self.process.stdout], [], [], 15)[0], "no panel startup URL"
+        )
+        url = urlsplit(self.process.stdout.readline().strip())
+        check(
+            url.hostname == LOCAL and url.scheme == "http" and len(url.fragment) > 32,
+            "bad panel URL",
+        )
+        self.port = url.port
+        self.token = url.fragment
+
+    def close(self):
+        self.process.terminate()
+        try:
+            check(self.process.wait(timeout=10) == 0, "failed panel shutdown")
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+            self.process.wait()
+            raise
+
+    def request(self, path="/api/state", expected=200, body=None, **headers):
+        cfg = {
+            "Authorization": "Bearer " + self.token,
+            "Content-Type": "application/json",
+            **headers,
+        }
+        with contextlib.closing(
+            http.client.HTTPConnection(LOCAL, self.port, timeout=8)
+        ) as conn:
+            conn.request(
+                "POST" if body is not None else "GET",
+                path,
+                body=json.dumps(body) if body is not None else None,
+                headers=cfg,
+            )
+            response = conn.getresponse()
+            check(
+                response.status == expected,
+                f"HTTP {response.status}, expected {expected}",
+            )
+            check(
+                response.getheader("Cache-Control") == "no-store",
+                "cacheable control response",
+            )
+            check(
+                "frame-ancestors 'none'"
+                in response.getheader("Content-Security-Policy", ""),
+                "framing allowed",
+            )
+            check(
+                response.getheader("Access-Control-Allow-Origin") is None,
+                "unexpected CORS",
+            )
+            data = response.read().decode()
+            check(self.token not in data, "token was returned")
+            if response.getheader("Content-Type").startswith("application/json"):
+                private = ("tunnel.key", "flayer.local.conf", "/tmp/")
+                if not body or body.get("action") != "load":
+                    private += (LOCAL,)
+                check(
+                    all(v not in data for v in private),
+                    "host or private file in response",
+                )
+                return json.loads(data)
+            return data
+
+    def command(self, action, node="access", expected=200, **extra):
+        return self.request(
+            "/api/action", expected, {"node": node, "action": action, **extra}
+        )
+
+    def wait_paths(self, n):
+        end = time.monotonic() + 10
+        while time.monotonic() < end:
+            self.command("refresh")
+            info = self.request()["current"]
+            if info["live"] == n:
+                return info
+            time.sleep(0.1)
+        raise AssertionError("path count did not converge")
+
+
+def demo(binary):
+    with contextlib.ExitStack() as stack:
+        ui = Session(stack, binary, "--demo")
+        check("FlayerConnect" in ui.request("/", Authorization=""), "no public shell")
+        check("api/" in ui.request("/app.js"), "missing JS")
+        check("@media" in ui.request("/style.css"), "missing CSS")
+        check("<svg" in ui.request("/icon.svg"), "missing icon")
+        for bad in ("", "Bearer other"):
+            ui.request(expected=401, Authorization=bad)
+        ui.request(expected=403, Host="localhost")
+        ui.request(expected=403, Origin="https://invalid.example")
+        ui.request(expected=403, **{"Sec-Fetch-Site": "cross-site"})
+        ui.request("/../AGENTS.md", 404)
+        ui.request("/run.py", 404)
+        ui.request("/api/action", 415, {}, **{"Content-Type": "text/plain"})
+        ui.request("/api/action", 413, {"padded": "x" * 4096})
+        ui.command("start", "../", 409)
+        ui.command("restart-all", expected=409)
+        current = ui.wait_paths(2)
+        check(current["role"] == "entry" and current["edit"], "wrong demo mode")
+        check(len(ui.request()["nodes"]) == 6, "missing gateway")
+        check(
+            ui.command("test")["connections"] == 1,
+            "no sustained application connection",
+        )
+        ui.command("stop", "in-1")
+        ui.wait_paths(1)
+        check(ui.command("test")["connections"] == 1, "demo reconnected during outage")
+        ui.command("start", "in-1")
+        ui.wait_paths(2)
+        ui.command("reload")
+        check(ui.command("test")["connections"] == 1, "demo reconnected on reload")
+        info = ui.request()["current"]
+        check(
+            info["summary"]["opened"] == 1
+            and info["session"][0]["mode"] == "duplicate",
+            "missing session data",
+        )
+        demo_port = ui.request()["demo"]["port"]
+    with socket.socket() as sock:
+        sock.settimeout(1)
+        check(sock.connect_ex((LOCAL, demo_port)) != 0, "orphaned listener")
+
+
+def edit(binary):
+    with (
+        tempfile.TemporaryDirectory(prefix="flayer-panel-edit-") as root,
+        contextlib.ExitStack() as stack,
+    ):
+        path = Path(root) / "entry.conf"
+        key = Path(root) / "data.key"
+        subprocess.run([binary, "keygen", key], check=True)
+        original = key.read_bytes()
+        app, left, right, peer1, peer2 = ports(socket.SOCK_DGRAM, 5)
+        baseline = f"""role entry
+protocol udp
+service {LOCAL}:{app}
+key-file data.key
+probe-ms 500
+path 1 west {LOCAL}:{left} {LOCAL}:{peer1} 25 999999 # preserve
+path 2 east {LOCAL}:{right} {LOCAL}:{peer2} # keep
+standby 1,2
+weight 1 10
+rule {LOCAL}/32 stripe all
+"""
+        path.write_text(baseline)
+        path.chmod(0o600)
+        ui = Session(stack, binary, "--edit", f"one={path}")
+        settings = {
+            "id": 1,
+            "weight": "3",
+            "limit": "0",
+            "standby": False,
+            "penalty": "42",
+        }
+        revision = ui.request()["current"]["revision"]
+
+        def change(config, status):
+            ui.command("path", "one", status, settings=config, revision=revision)
+
+        change({**settings, "weight": "1\nrule"}, 409)
+        change({**settings, "limit": "18446744073709551616"}, 409)
+        check(path.read_text() == baseline, "invalid edit changed file")
+        original_conf = path.with_suffix(".original")
+        path.rename(original_conf)
+        path.symlink_to(original_conf)
+        change(settings, 409)
+        check(original_conf.read_text() == baseline, "wrote through a symlink")
+        path.unlink()
+        original_conf.rename(path)
+        key.write_bytes(os.urandom(32))
+        change(settings, 409)
+        check(path.read_text() == baseline, "failed live reload was not rolled back")
+        key.write_bytes(original)
+        change(settings, 200)
+        current = ui.request()["current"]
+        first, second = current["paths"]
+        check(
+            first["penalty_ms"] == 42 and first["exhausted"] and first["weight"] == 3,
+            "change not live",
+        )
+        check(first["limit"] == "0", "zero byte limit was lost")
+        check(
+            second["standby"] and not first["standby"],
+            "standby mask changed other path",
+        )
+        check(
+            path.stat().st_mode & 0o777 == 0o600 and "# preserve" in path.read_text(),
+            "permissions or comments lost",
+        )
+        change(settings, 409)
+        revision = current["revision"]
+        change({**settings, "limit": None}, 200)
+        check(
+            ui.request()["current"]["paths"][0]["exhausted"] == 0, "limit did not clear"
+        )
+        revision = ui.request()["current"]["revision"]
+        change({**settings, "limit": "18446744073709551615"}, 200)
+        maximum = ui.request()["current"]
+        check(
+            maximum["paths"][0]["limit"] == "18446744073709551615",
+            "byte limit lost precision",
+        )
+        revision = maximum["revision"]
+        external = path.read_text() + "# external\n"
+        path.write_text(external)
+        change(settings, 409)
+        check(path.read_text() == external, "lost concurrent modification")
+        ui.command("reload", "one")
+        ui.command("stop", "one")
+        ui.command("start", "one")
+
+
+def mapping(binary):
+    with (
+        tempfile.TemporaryDirectory(prefix="flayer-panel-port-") as root,
+        contextlib.ExitStack() as stack,
+    ):
+        port, target = ports(socket.SOCK_STREAM, 2)
+        path = Path(root) / "mapping.conf"
+        path.write_text(f"role forward\nmap tcp {LOCAL}:{port} {LOCAL}:{target}\n")
+        ui = Session(stack, binary, f"ports={path}")
+        ui.command("refresh", "ports")
+        current = ui.request()["current"]
+        check(current["map"][0]["target_port"] == target, "forward metadata")
+        check(not current["edit"], "unexpected file editing permission")
+        ui.command("path", "ports", 409, settings={}, revision=current["revision"])
+
+
+def relays(binary):
+    with (
+        tempfile.TemporaryDirectory(prefix="flayer-panel-status-") as root,
+        contextlib.ExitStack() as stack,
+    ):
+        left, right, relay, register = ports(socket.SOCK_DGRAM, 4)
+        endpoints = []
+        for port in (left, right):
+            endpoint = stack.enter_context(socket.socket(type=socket.SOCK_DGRAM))
+            endpoint.bind((LOCAL, port))
+            endpoint.settimeout(2)
+            endpoints.append(endpoint)
+        a, b = endpoints
+        bridge = Path(root) / "relay.conf"
+        bridge.write_text(f"""role relay
+protocol udp
+listen {LOCAL}:{relay}
+left {LOCAL}:{left}
+right {LOCAL}:{right}
+""")
+        rv = Path(root) / "registry.conf"
+        subprocess.run([binary, "keygen", Path(root) / "rv.key"], check=True)
+        rv.write_text(f"""role rendezvous
+protocol udp
+listen {LOCAL}:{register}
+key-file rv.key
+relay-paths 1
+relay-limit 12345
+""")
+        ui = Session(stack, binary, f"bridge={bridge}", f"registry={rv}")
+        packet = os.urandom(256)
+        for source, target in ((a, b), (b, a)):
+            source.sendto(packet, (LOCAL, relay))
+            check(target.recv(512) == packet, "monitored relay was not usable")
+        ui.command("refresh", "bridge")
+        node = ui.request()["current"]
+        check(node["summary"]["relayed"] == 2 and node["tx"] == 512, "relay totals")
+        ui.command("reload", "bridge", 409)
+        ui.command("refresh", "registry")
+        node = ui.request("/api/state?node=registry")["current"]
+        check(node["summary"]["relay_limit"] == 12345, "missing relay limit")
+        check(node["summary"]["active"] == 0, "unexpected active registration")
+
+
+def quick(binary):
+    with tempfile.TemporaryDirectory(prefix="flayer-panel-saved-") as folder:
+        root = Path(folder) / "sessions"
+        file = root / "port-sessions.json"
+        name = "开发服务器 1"
+        with contextlib.ExitStack() as stack:
+            ui = Session(stack, binary, "--sessions", root)
+            state = ui.request()
+            check(state["current"] is None and not root.exists(), "unexpected start")
+            revision = state["sessions"]["revision"]
+            app, dest = ports(socket.SOCK_STREAM, 2)
+            values = {
+                "protocol": "tcp",
+                "listen": LOCAL,
+                "target": LOCAL,
+                "port": str(app),
+                "connect-ms": "5000",
+                "udp-idle-ms": "60000",
+                "max-flows": "100",
+                "destination": str(dest),
+                "sources": "",
+            }
+            for invalid in (
+                {"listen": "192.0.2.1"},
+                {"port": "0"},
+                {"max-flows": "65536"},
+                {"connect-ms": "49"},
+                {"target": "host\nrole relay"},
+                {"protocol": "tcp\nrule"},
+                {"sources": "::1/128"},
+                {"destination": str(app)},
+            ):
+                ui.command(
+                    "open", expected=409, name=name, values={**values, **invalid}
+                )
+            ui.command(
+                "save", expected=409, name="../etc", values=values, revision=revision
+            )
+            ui.command("save", name=name, values=values, revision=revision)
+            check(file.stat().st_mode & 0o777 == 0o600, "profile permissions")
+            ui.command(
+                "save",
+                expected=409,
+                name=name,
+                values=values,
+                revision=revision,
+                replace=True,
+            )
+            revision = ui.request()["sessions"]["revision"]
+            ui.command(
+                "save", expected=409, name=name, values=values, revision=revision
+            )
+            check(
+                ui.command("load", name=name)["values"] == values, "saved data changed"
+            )
+            check(ui.request()["current"] is None, "saving launched a process")
+
+        with contextlib.ExitStack() as stack:
+            ui = Session(stack, binary, "--sessions", root)
+            state = ui.request()
+            check(
+                state["current"] is None and state["sessions"]["names"] == [name],
+                "session did not persist",
+            )
+            listener = stack.enter_context(socket.socket())
+            listener.bind((LOCAL, dest))
+            listener.listen()
+            listener.settimeout(3)
+            ui.command(
+                "open", name=name, values=ui.command("load", name=name)["values"]
+            )
+            ui.command("open", expected=409, name=name, values=values)
+            ui.command(
+                "open",
+                expected=409,
+                name="chain",
+                values={**values, "port": str(dest), "destination": str(app)},
+            )
+            client = stack.enter_context(
+                socket.create_connection((LOCAL, app), timeout=3)
+            )
+            backend = stack.enter_context(listener.accept()[0])
+            backend.settimeout(3)
+            ui.command("delete", name=name, revision=revision)
+            client.sendall(b"ping")
+            check(
+                backend.recv(4) == b"ping", "profile deletion closed an open connection"
+            )
+            backend.sendall(b"pong")
+            check(client.recv(4) == b"pong", "quick mapping reply failed")
+            ui.command("stop", name)
+            state = ui.request()
+            check(
+                not state["nodes"] and not state["sessions"]["names"], "cleanup failed"
+            )
+
+
+if __name__ == "__main__":
+    for test in (quick, demo, edit, mapping, relays):
+        test(Path(sys.argv[1]).resolve())
+        print(test.__name__, "OK")

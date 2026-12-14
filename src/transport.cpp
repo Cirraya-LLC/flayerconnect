@@ -252,7 +252,8 @@ public:
         receive();
     }
     void report() const override {
-        std::cout << "summary relayed=" << relayed_ << " rejected=" << rejected_ << '\n';
+        std::cout << "summary relayed=" << relayed_ << " rejected=" << rejected_
+                  << " bytes=" << bytes_ << '\n';
     }
     void configure(const Leg& leg) override {
         enabled_ = leg.active;
@@ -301,7 +302,9 @@ public:
           pin_source_(c.role == Role::transit) {
         accept();
     }
-    void report() const override { std::cout << "summary bytes=" << bytes_ << '\n'; }
+    void report() const override {
+        std::cout << "summary bytes=" << bytes_ << " active=" << bool(pair_) << '\n';
+    }
     void configure(const Leg& leg) override {
         const auto next = tcp_endpoint(leg.right);
         if (pair_ && (!leg.active || next != target_ || peer_ != leg.left.address))

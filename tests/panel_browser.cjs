@@ -1,0 +1,264 @@
+// Optional end-to-end checks. Playwright is not required to run the panel.
+const { chromium } = require("playwright");
+const { spawn } = require("node:child_process");
+const { once } = require("node:events");
+const readline = require("node:readline");
+const path = require("node:path");
+const assert = require("node:assert/strict");
+
+const os = require("node:os");
+const fs = require("node:fs/promises");
+const net = require("node:net");
+async function verify(demo, root) {
+  const executable = process.argv[2] || "build/flayer";
+  const app = spawn(
+    process.env.PYTHON || "python3",
+    [
+      path.join(__dirname, "../panel/run.py"),
+      ...(demo ? ["--demo"] : ["--sessions", root]),
+      "--binary",
+      executable,
+    ],
+    { stdio: ["ignore", "pipe", "inherit"] },
+  );
+  let browser;
+  try {
+    const output = readline.createInterface({ input: app.stdout });
+    const first = await output[Symbol.asyncIterator]().next();
+    assert(!first.done, "demo failed to start");
+    const url = first.value;
+    const host = new URL(url).origin;
+    browser = await chromium.launch({ headless: true, args: ["--no-proxy-server"] });
+    const page = await browser.newPage({ viewport: { width: 1440, height: 960 } });
+    const errors = [];
+    const external = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    page.on("console", (message) => {
+      if (message.type() === "error") errors.push(message.text().slice(0, 120));
+    });
+    await page.route("**/*", (route) => {
+      if (new URL(route.request().url()).origin === host) return route.continue();
+      external.push(route.request().resourceType());
+      return route.abort();
+    });
+    page.setDefaultTimeout(9500);
+    await page.goto(url);
+    await page.waitForSelector(demo ? "tr[data-id='1']" : "#quick");
+    assert.equal(new URL(page.url()).hash, "");
+    if (demo) assert.equal(await page.locator("#nodes option").count(), 6);
+    if (demo) assert.equal(await page.locator("#view tbody tr").count(), 2);
+    const click = async (name) => page.getByRole("button", { name, exact: true }).click();
+    const visible = async (text) =>
+      page
+        .locator("#layout")
+        .getByText(text, { exact: false })
+        .filter({ visible: true })
+        .first()
+        .waitFor();
+    const capture = async (name) => {
+      if (process.env.SNAPSHOTS)
+        await page.locator("#window").screenshot({
+          path: path.join(process.env.SNAPSHOTS, name + ".png"),
+        });
+    };
+    async function checkWidth(width) {
+      await page.setViewportSize({ width, height: width < 640 ? 860 : 950 });
+      await page.waitForFunction(
+        () => document.documentElement.scrollWidth <= window.innerWidth + 1,
+      );
+      const rectangles = await page.evaluate(() =>
+        [...document.querySelectorAll("button")]
+          .filter(
+            (b) =>
+              b.offsetWidth &&
+              b.offsetHeight &&
+              (!document.querySelector("dialog[open]") || b.closest("dialog")),
+          )
+          .filter(
+            (b) =>
+              b.getBoundingClientRect().right > window.innerWidth + 2 ||
+              b.getBoundingClientRect().left < 0,
+          )
+          .map((b) => b.textContent.trim()),
+      );
+      assert.deepEqual(rectangles, [], "off-screen controls at " + width);
+    }
+
+    const widths = [2560, 1280, 1120, 1024, 840, 781, 768, 680, 430, 390, 360, 320];
+    const view = async (key) => {
+      const tree = page.locator('#tree [data-view="' + key + '"]>span');
+      if (await tree.isVisible()) await tree.click();
+      else await page.selectOption("#category", key);
+      await page.waitForFunction((k) => document.querySelector("#category").value === k, key);
+    };
+    const ready = async () => page.waitForFunction(() => !document.body.hasAttribute("aria-busy"));
+    if (demo) {
+      const live = async (count) =>
+        page.waitForFunction(
+          (n) =>
+            document.querySelector(".figure-caption")?.innerText.includes("可用 " + n + " / 2"),
+          count,
+        );
+      await live(2);
+      await capture("classic");
+      await click("校验 8 次");
+      await visible("8 次校验通过");
+      await click("停用入口 A");
+      await click("确认停止");
+      await visible("恢复入口 A");
+      await live(1);
+      await page.waitForSelector(".diagram .offline");
+      await click("校验 8 次");
+      await visible("校验通过，后端连接 1 条");
+      await capture("outage");
+      await click("恢复入口 A");
+      await live(2);
+      await click("完整拓扑");
+      await visible("接入端的路径拓扑");
+      await capture("topology");
+      await page.locator('[data-route="2"] text.state').click();
+      await page.waitForSelector('[data-id="2"][aria-selected="true"]');
+      await page.keyboard.press("ArrowUp");
+      await page.waitForSelector('[data-id="1"][aria-selected="true"]');
+      const cost = page.locator('input[name="penalty"]');
+      await cost.fill("42");
+      const stamp = await page.locator("#process-line").textContent();
+      await page.waitForFunction(
+        (prev) => document.querySelector("#process-line")?.textContent !== prev,
+        stamp,
+      );
+      assert.equal(await cost.inputValue(), "42");
+      assert.equal(await cost.evaluate((el) => document.activeElement === el), true);
+      await page.locator('input[name="weight"]').fill("3");
+      await page.locator('input[name="standby"]').check();
+      await page.keyboard.press("Control+Enter");
+      await visible("线路设置已生效");
+      await ready();
+      await page.waitForFunction(() =>
+        document.querySelector('[data-id="1"]')?.innerText.includes("备用"),
+      );
+      await click("重载配置");
+      await visible("已重载配置");
+      await ready();
+      await page.reload();
+      await page.waitForSelector("tr[data-id]");
+      assert.equal(await cost.inputValue(), "42");
+      await page.locator('input[name="standby"]').uncheck();
+      await click("应用");
+      await visible("线路设置已生效");
+      await ready();
+      await page.keyboard.press("Alt+c");
+      await page.keyboard.press("ArrowDown");
+      await visible("活跃会话");
+      await visible("双发");
+      await capture("services");
+      await view("traffic");
+      await page.waitForSelector("svg.graph");
+      await capture("rates");
+      await view("events");
+      await visible("进程已就绪");
+      await view("paths");
+      for (const width of widths) {
+        await checkWidth(width);
+        if (width === 390 || width === 768) await capture("classic-" + width);
+      }
+      await page.selectOption("#nodes", "origin");
+      await visible("业务端的线路设置");
+      await view("services");
+      await visible("活跃会话");
+      await checkWidth(320);
+      await view("hardware");
+      await visible("选路指令集");
+    } else {
+      await capture("saved");
+      const server = net.createServer((s) => s.pipe(s));
+      const openPort = net.createServer();
+      const listen = async (s) => {
+        s.listen(0, "127.0.0.1");
+        await once(s, "listening");
+        return s.address().port;
+      };
+      const port = await listen(openPort),
+        dest = await listen(server);
+      openPort.close();
+      try {
+        await page.fill("[name=port]", String(port));
+        await page.fill("[name=destination]", String(dest));
+        await page.fill("#session-name", "文件测试");
+        await view("limits");
+        await page.locator('[name="max-flows"]').fill("250");
+        await click("保存");
+        await visible("已保存 文件测试");
+        await ready();
+        await capture("saved-full");
+        await page.reload();
+        await page.waitForSelector("#quick");
+        await page.selectOption("#saved", "文件测试");
+        await click("载入");
+        await visible("已载入 文件测试");
+        await ready();
+        assert.equal(await page.inputValue("[name=port]"), String(port));
+        assert.equal(await page.inputValue('[name="max-flows"]'), "250");
+        for (const width of widths) await checkWidth(width);
+        await capture("quick-mobile");
+        await page.locator("[name=destination]").press("Enter");
+        await visible("端口映射");
+        await page.waitForSelector(".mapping svg");
+        const sock = net.createConnection(port, "127.0.0.1");
+        try {
+          sock.setTimeout(2500, () => sock.destroy(new Error("mapping timed out")));
+          await once(sock, "connect");
+          sock.write("FlayerConnect");
+          const [reply] = await once(sock, "data");
+          assert.equal(reply.toString(), "FlayerConnect");
+        } finally {
+          sock.destroy();
+        }
+        await checkWidth(320);
+        await checkWidth(1300);
+        await capture("live");
+        await click("关闭会话");
+        await click("确认停止");
+        await page.waitForSelector("#quick");
+        await page.selectOption("#saved", "文件测试");
+        await click("删除");
+        await page.locator("#confirm").click();
+        await visible("已删除 文件测试");
+      } finally {
+        server.close();
+      }
+    }
+    assert.deepEqual(external, []);
+    assert.deepEqual(errors, []);
+    console.log(
+      "OK",
+      demo
+        ? "two gateways, live path editing, topology, samples and keyboard"
+        : "save, reload, enter, real TCP echo and close",
+      "12 widths, no external requests",
+    );
+  } finally {
+    if (browser) await browser.close();
+    if (app.exitCode === null) {
+      const exit = once(app, "exit");
+      app.kill("SIGTERM");
+      await exit;
+    }
+  }
+}
+async function main() {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "flayer-browser-"));
+  try {
+    for (const mode of [true, false]) await verify(mode, root);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+}
+main().catch((error) => {
+  console.error(
+    String(error.stack)
+      .replace(/#[\w-]{40,}/g, "#…")
+      .slice(0, 1300),
+  );
+  process.exitCode = 1;
+});

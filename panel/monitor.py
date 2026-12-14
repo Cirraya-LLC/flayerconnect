@@ -1,0 +1,469 @@
+"""Own the selected local processes and expose structured, address-free snapshots."""
+
+import contextlib
+import hashlib
+import math
+import os
+import re
+import secrets
+import signal
+import stat
+import subprocess
+import tempfile
+import threading
+import time
+from collections import deque
+from pathlib import Path
+
+
+class Problem(RuntimeError):
+    """A message that can be shown in the local UI."""
+
+
+NAME = re.compile(r"[a-zA-Z0-9_-]{1,40}")
+TEXT_FIELDS = {"mode", "protocol", "chain", "carrier", "node", "limit", "flow"}
+MULTIPLE = {"health", "traffic", "session", "map", "service", "transit"}
+SINGLE = {"mesh", "buffers", "summary"}
+EVENTS = {
+    "path-up",
+    "path-down",
+    "path-replaced",
+    "budget-exhausted",
+    "peer-restarted",
+    "permit-expired",
+    "node-up",
+    "node-down",
+    "mesh-updated",
+    "punch-peer",
+    "via-peer",
+    "relay-budget-exhausted",
+    "reload-rejected",
+    "reloaded",
+    "ready",
+    "path-bind-failed",
+}
+
+
+def number(text, low, high):
+    if not re.fullmatch(r"[0-9]{1,20}", text) or not low <= int(text) <= high:
+        raise Problem("数值超出允许范围")
+    return int(text)
+
+
+def fields(words):
+    row = {}
+    for word in words:
+        name, sep, value = word.partition("=")
+        if not sep:
+            continue
+        if name in {"listen", "target"}:
+            value = value.rsplit(":", 1)[-1]
+            name += "_port"
+        if name in TEXT_FIELDS:
+            row[name] = value[:256]
+        elif value.isascii() and value.isdecimal() and len(value) <= 20:
+            row[name] = int(value)
+        elif name in {"score", "loss", "rtt_ms", "client_rtt_ms"}:
+            with contextlib.suppress(ValueError):
+                n = float(value)
+                if math.isfinite(n):
+                    row[name] = n
+    return row
+
+
+def rows(text):
+    for line in text.splitlines():
+        words = line.partition("#")[0].split()
+        if words:
+            yield words[0], words[1:]
+
+
+def describe(text):
+    meta = {"role": "unknown", "protocol": "", "paths": {}, "ports": {}, "mesh": False}
+    for key, args in rows(text):
+        if key in ("role", "protocol", "transport") and len(args) == 1:
+            meta[key] = args[0]
+        elif key == "mesh-file":
+            meta["mesh"] = True
+        elif key == "service" and args:
+            service = int(args[0]) if len(args) == 2 else 0
+            meta["ports"][service] = int(args[-1].rsplit(":", 1)[-1])
+        elif key == "path" and len(args) >= 4:
+            path = meta["paths"].setdefault(int(args[0]), {})
+            path["domain"] = args[1][:64]
+            if len(args) == 6:
+                path["limit"] = args[5]
+        elif key in ("limit", "punch", "via") and len(args) >= 2:
+            path = meta["paths"].setdefault(int(args[0]), {})
+            if key == "limit":
+                path["limit"] = args[1]
+            else:
+                path["type"] = key
+        elif key == "permit":
+            meta["permit"] = True
+    return meta
+
+
+def update_path(text, settings):
+    required = {"id", "penalty", "standby", "weight", "limit"}
+    if (
+        not isinstance(settings, dict)
+        or set(settings) != required
+        or type(settings["standby"]) is not bool
+    ):
+        raise Problem("线路参数不完整")
+    path = number(str(settings["id"]), 1, 32)
+    penalty = number(str(settings["penalty"]), 0, 60000)
+    weight = number(str(settings["weight"]), 1, 1000)
+    limit = settings["limit"]
+    if limit is not None:
+        limit = number(str(limit), 0, 2**64 - 1)
+
+    result = []
+    found = False
+    standby = set()
+    for original in text.splitlines(keepends=True):
+        line, _, comment = original.rstrip("\r\n").partition("#")
+        words = line.split()
+        if not words or words[0] not in ("standby", "limit", "weight", "path"):
+            result.append(original)
+            continue
+        tail = " #" + comment if "#" in original else ""
+        if words[0] == "standby":
+            standby.update(int(i) for i in words[1].split(","))
+        elif int(words[1]) != path:
+            result.append(original)
+            continue
+        elif words[0] == "path":
+            found = True
+            result.append(" ".join([*words[:5], str(penalty)]) + tail + "\n")
+            continue
+        if tail:
+            result.append(tail.strip() + "\n")
+    if not found:
+        raise Problem("这条线路不支持直接编辑")
+    if settings["standby"]:
+        standby.add(path)
+    else:
+        standby.discard(path)
+    suffix = []
+    if standby:
+        suffix.append("standby " + ",".join(map(str, sorted(standby))))
+    if weight != 1:
+        suffix.append(f"weight {path} {weight}")
+    if limit is not None:
+        suffix.append(f"limit {path} {limit}")
+    return "".join(result).rstrip("\r\n") + "\n" + "".join(row + "\n" for row in suffix)
+
+
+def digest(content):
+    return hashlib.sha256(content).digest()
+
+
+def atomic_write(path, old, updated, binary=None):
+    # Only rewrite an explicitly supplied, private, regular file belonging
+    # to the operator. Preserve comments on other paths, never follow a link.
+    info = path.lstat()
+    if (
+        not stat.S_ISREG(info.st_mode)
+        or info.st_nlink != 1
+        or info.st_uid != os.geteuid()
+        or info.st_mode & 0o022
+    ):
+        raise Problem("请检查配置文件的所有者、写权限和链接")
+    with tempfile.NamedTemporaryFile(
+        dir=path.parent, prefix=".flayer-", delete=False
+    ) as f:
+        draft = Path(f.name)
+        try:
+            f.write(updated)
+            f.flush()
+            os.fsync(f.fileno())
+            os.fchmod(f.fileno(), info.st_mode & 0o777)
+            if binary:
+                result = subprocess.run(
+                    [binary, "check", draft],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=5,
+                    check=False,
+                )
+                if result.returncode:
+                    raise Problem("配置检查失败，原文件已保留")
+            latest = path.lstat()
+            if (latest.st_ino, latest.st_dev, latest.st_mtime_ns) != (
+                info.st_ino,
+                info.st_dev,
+                info.st_mtime_ns,
+            ) or path.read_bytes() != old:
+                raise Problem("配置已在外部变更，请先重载")
+            os.replace(draft, path)
+        finally:
+            draft.unlink(missing_ok=True)
+
+
+def counters(snapshot):
+    if "traffic" in snapshot:
+        return tuple(
+            sum(r.get(key, 0) for r in snapshot["traffic"])
+            for key in ("tx_bytes", "rx_bytes")
+        )
+    if "map" in snapshot:
+        return tuple(
+            sum(r.get(key, 0) for r in snapshot["map"])
+            for key in ("up_bytes", "down_bytes")
+        )
+    s = snapshot.get("summary", {})
+    return s.get("bytes", s.get("relay_bytes", 0)), 0
+
+
+class Node:
+    def __init__(self, binary, name, path, edit=False):
+        self.binary = binary
+        self.name = name
+        self.path = path
+        self.edit = edit
+        self.cv = threading.Condition()
+        self.process = None
+        self.reader = None
+        self.events = deque(maxlen=100)
+        self.serial = 0
+        self.status = "stopped"
+        self.meta = describe("")
+        self.content_hash = None
+        self.revision = ""
+        self.ack = None
+        self.clear()
+
+    def clear(self):
+        self.snapshot = {}
+        self.history = deque(maxlen=60)
+        self.prior = None
+        self.stamp = 0
+        self.started = 0
+        self.samples = 0
+
+    def event(self, kind, path=0):
+        self.serial += 1
+        self.events.appendleft(
+            {
+                "serial": self.serial,
+                "time": int(time.time() * 1000),
+                "kind": kind,
+                "id": path,
+            }
+        )
+
+    def accept_config(self, content):
+        self.meta = describe(content.decode("utf-8", errors="replace"))
+        self.content_hash = digest(content)
+        self.revision = secrets.token_hex(8)
+
+    def start(self):
+        with self.cv:
+            if self.process and self.process.poll() is None:
+                raise Problem("进程已在运行")
+        if self.reader:
+            self.reader.join(timeout=2)
+            if self.reader.is_alive():
+                raise Problem("上次进程仍在退出")
+        content = self.path.read_bytes()
+        with self.cv:
+            self.clear()
+            self.status = "starting"
+            self.process = subprocess.Popen(
+                [self.binary, "run", self.path],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                encoding="utf-8",
+                errors="replace",
+            )
+            self.reader = threading.Thread(
+                target=self.consume, args=(self.process,), daemon=True
+            )
+            self.reader.start()
+            self.cv.wait_for(lambda: self.status != "starting", timeout=5)
+            if self.status == "running":
+                self.accept_config(content)
+                self.request()
+                return
+        self.stop()
+        raise Problem("启动失败，请检查配置、密钥和端口占用")
+
+    def consume(self, process):
+        sample = {}
+        with process.stdout as pipe:
+            for line in pipe:
+                words = line.split()
+                if not words:
+                    continue
+                kind = words[0]
+                if kind in MULTIPLE:
+                    sample.setdefault(kind, []).append(fields(words[1:]))
+                    continue
+                if kind in SINGLE:
+                    sample[kind] = fields(words[1:])
+                    if kind != "summary":
+                        continue
+                    with self.cv:
+                        self.record(sample)
+                    sample = {}
+                elif kind in EVENTS:
+                    with self.cv:
+                        self.event(kind, fields(words[1:]).get("id", 0))
+                        if kind == "ready":
+                            self.status = "running"
+                            self.started = time.monotonic()
+                        if kind in {"reloaded", "reload-rejected"}:
+                            self.ack = kind
+                        self.cv.notify_all()
+        result = process.wait()
+        with self.cv:
+            self.status = (
+                "stopped" if self.status == "stopping" or result == 0 else "failed"
+            )
+            self.event(self.status)
+            self.cv.notify_all()
+
+    def record(self, sample):
+        now = time.monotonic()
+        tx, rx = counters(sample)
+        if self.prior:
+            before, up, down = self.prior
+            seconds = now - before
+            if seconds >= 0.4:
+                self.history.append(
+                    {
+                        "time": int(time.time() * 1000),
+                        "tx": round(max(0, tx - up) / seconds),
+                        "rx": round(max(0, rx - down) / seconds),
+                    }
+                )
+                self.prior = None
+        if not self.prior:
+            self.prior = (now, tx, rx)
+        self.snapshot = sample
+        self.stamp = int(time.time() * 1000)
+        self.samples += 1
+        self.cv.notify_all()
+
+    def request(self):
+        with self.cv:
+            if self.status == "running" and self.process.poll() is None:
+                self.process.send_signal(signal.SIGUSR1)
+
+    def refresh(self):
+        with self.cv:
+            if self.status != "running":
+                return
+            before = self.samples
+            self.request()
+            self.cv.wait_for(
+                lambda: self.samples > before or self.status != "running", timeout=1
+            )
+
+    def stop(self):
+        with self.cv:
+            if not self.process:
+                return
+            p = self.process
+            if p.poll() is None:
+                self.status = "stopping"
+                p.terminate()
+        try:
+            p.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            p.wait(timeout=2)
+        self.reader.join(timeout=2)
+
+    def reload(self, content=None):
+        if content is None:
+            content = self.path.read_bytes()
+        with self.cv:
+            if self.status != "running":
+                raise Problem("请先启动节点")
+            if self.meta["role"] not in {"forward", "entry", "exit", "transit"}:
+                raise Problem("该角色的配置变更需要重启")
+            self.ack = None
+            self.process.send_signal(signal.SIGUSR2)
+            self.cv.wait_for(
+                lambda: self.ack is not None or self.status != "running", timeout=4
+            )
+            if self.ack != "reloaded":
+                raise Problem("重载没有成功，请核对端口和配置")
+            self.accept_config(content)
+        self.refresh()
+
+    def change(self, revision, settings):
+        if (
+            not self.edit
+            or self.meta["role"] not in {"entry", "exit"}
+            or self.meta["mesh"]
+        ):
+            raise Problem("未开启手工线路编辑")
+        if revision != self.revision or self.status != "running":
+            raise Problem("节点或配置已更新，请刷新后再试")
+        previous = self.path.read_bytes()
+        if digest(previous) != self.content_hash:
+            raise Problem("配置已在外部变更，请先重载")
+        try:
+            updated = update_path(previous.decode("utf-8"), settings).encode()
+        except (UnicodeError, ValueError, IndexError) as error:
+            raise Problem("配置需要使用有效的 UTF-8 格式") from error
+        atomic_write(self.path, previous, updated, self.binary)
+        try:
+            self.reload(updated)
+        except (OSError, Problem):
+            atomic_write(self.path, updated, previous)
+            if self.status == "running" and self.ack is None:
+                self.reload(previous)
+            raise
+        with self.cv:
+            self.event("settings", int(settings["id"]))
+
+    def describe(self, detail=False):
+        with self.cv:
+            paths = {
+                p["id"]: {**self.meta["paths"].get(p["id"], {}), **p}
+                for p in self.snapshot.get("health", [])
+            }
+            for row in self.snapshot.get("traffic", []):
+                if row["id"] in paths:
+                    paths[row["id"]].update(row)
+            up = self.status == "running"
+            live = sum(bool(p.get("live")) for p in paths.values()) if up else 0
+            info = {
+                "name": self.name,
+                "role": self.meta["role"],
+                "protocol": self.meta["protocol"],
+                "status": self.status,
+                "live": live,
+                "total": len(paths),
+                "active": len(self.snapshot.get("session", [])) if up else 0,
+            }
+            if detail:
+                info.update(self.snapshot)
+                tx, rx = counters(self.snapshot)
+                info.update(
+                    {
+                        "paths": list(paths.values()),
+                        "ports": self.meta["ports"],
+                        "transport": self.meta.get("transport", info["protocol"]),
+                        "events": list(self.events),
+                        "uptime": int(time.monotonic() - self.started) if up else 0,
+                        "stamp": self.stamp,
+                        "history": list(self.history),
+                        "tx": tx,
+                        "rx": rx,
+                        "edit": self.edit and not self.meta["mesh"],
+                        "revision": self.revision,
+                    }
+                )
+                info.pop("traffic", None)
+                info.pop("health", None)
+            if up and self.meta["role"] == "forward":
+                s = self.snapshot.get("summary", {})
+                info["active"] = s.get("tcp", 0) + s.get("udp", 0)
+            return info
