@@ -1,0 +1,294 @@
+"""Local process-level tests. All sockets, including the two relays, use loopback."""
+
+import contextlib
+import hashlib
+import os
+import select
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+BIN = str(Path(sys.argv[1]).resolve())
+LOCAL = "127.0.0.1"
+
+
+def check(condition, message):
+    if not condition:
+        raise AssertionError(message)
+
+
+def ports(kind, count):
+    with contextlib.ExitStack() as stack:
+        result = []
+        for _ in range(count):
+            sock = stack.enter_context(socket.socket(socket.AF_INET, kind))
+            sock.bind((LOCAL, 0))
+            result.append(sock.getsockname()[1])
+        return result
+
+
+class Child:
+    def __init__(self, root, name, config):
+        self.name = name
+        path = root / (name + ".conf")
+        path.write_text(config)
+        self.log = root / (name + ".log")
+        with self.log.open("w") as output:
+            self.process = subprocess.Popen(
+                [BIN, "run", str(path)], stdout=output, stderr=subprocess.STDOUT
+            )
+
+    def wait(self, pattern, count=1, timeout=6):
+        deadline = time.monotonic() + timeout
+        while self.process.poll() is None and time.monotonic() < deadline:
+            if self.log.read_text().count(pattern) >= count:
+                return
+            time.sleep(0.015)
+        raise AssertionError(f"{self.name}: missing {pattern} x{count}")
+
+    def stop(self, crash=False):
+        if crash:
+            self.process.kill()
+        else:
+            self.process.terminate()
+        try:
+            status = self.process.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+            self.process.wait()
+            raise
+        check(
+            status == (-signal.SIGKILL if crash else 0),
+            f"{self.name}: unexpected exit {status}",
+        )
+
+    def stats(self):
+        line = self.log.read_text().splitlines()[-1]
+        check(line.startswith("summary "), f"{self.name}: missing metrics")
+        return {k: int(v) for k, v in (part.split("=") for part in line.split()[1:])}
+
+
+class Lab:
+    def __init__(self, root, protocol):
+        self.root = Path(root)
+        self.protocol = protocol
+        self.kind = socket.SOCK_DGRAM if protocol == "udp" else socket.SOCK_STREAM
+        self.app, self.origin, *self.links = ports(self.kind, 8)
+        self.children = []
+        subprocess.run([BIN, "keygen", str(self.root / "test.key")], check=True)
+
+    def child(self, name, config):
+        child = Child(self.root, name, f"protocol {self.protocol}\n{config}\n")
+        self.children.append(child)
+        child.wait("ready")
+        return child
+
+    def relay(self, index, name):
+        client, relay, server = self.links[3 * index : 3 * index + 3]
+        if self.protocol == "tcp":
+            client = 0
+        return self.child(
+            name,
+            f"""role relay
+listen {LOCAL}:{relay}
+left {LOCAL}:{client}
+right {LOCAL}:{server}""",
+        )
+
+    def start(self, rules):
+        self.a = self.relay(0, "a")
+        self.b = self.relay(1, "b")
+        base = "key-file test.key\nprobe-ms 75\n"
+        entry = f"role entry\nservice {LOCAL}:{self.app}\n{base}{rules}\n"
+        exit_cfg = f"role exit\nservice {LOCAL}:{self.origin}\n{base}"
+        for i in range(2):
+            client, relay, server = self.links[3 * i : 3 * i + 3]
+            prefix = f"path {i + 1} dc-{i} {LOCAL}:"
+            port = 0 if self.protocol == "tcp" else client
+            source = 0 if self.protocol == "tcp" else relay
+            entry += f"{prefix}{port} {LOCAL}:{relay} {i * 100}\n"
+            exit_cfg += f"{prefix}{server} {LOCAL}:{source} {i * 100}\n"
+        self.exit = self.child("exit", exit_cfg)
+        self.entry = self.child("entry", entry)
+        self.wait_paths()
+
+    def wait_paths(self):
+        for child in (self.entry, self.exit):
+            for path in (1, 2):
+                child.wait(f"path-up id={path} ")
+
+    def finish(self):
+        for child in self.children[::-1]:
+            if child.process.poll() is None:
+                child.stop()
+        for child in (self.entry, self.exit):
+            stats = child.stats()
+            print(child.name, stats)
+            check(stats["invalid"] == 0, "invalid frames during test")
+        return self.entry.stats(), self.exit.stats()
+
+    def cleanup(self, failed):
+        for child in self.children[::-1]:
+            if child.process.poll() is None:
+                child.process.kill()
+                child.process.wait()
+            if failed:
+                print(child.name, child.log.read_text(), file=sys.stderr)
+
+
+def expect_quiet(sock):
+    readable, _, _ = select.select([sock], [], [], 0.15)
+    check(not readable, "unexpected additional application delivery")
+
+
+def udp_roundtrip(client, target, payload):
+    client.send(payload)
+    received, peer = target.recvfrom(2048)
+    check(received == payload, "wrong datagram at target")
+    target.sendto(received, peer)
+    check(client.recv(2048) == payload, "wrong reply at client")
+    return peer
+
+
+def udp_test(lab, target):
+    lab.start("rule 127.0.0.1/32 duplicate 1,2")
+    with socket.socket(socket.AF_INET, lab.kind) as client:
+        client.settimeout(3)
+        client.connect((LOCAL, lab.app))
+        first = udp_roundtrip(client, target, b"")
+        for i in range(120):
+            if i == 30:
+                lab.a.stop(crash=True)
+            if i == 60:
+                lab.entry.wait("path-down id=1")
+                lab.exit.wait("path-down id=1")
+                lab.relay(0, "a-restarted")
+                lab.entry.wait("path-up id=1 ", 2)
+                lab.exit.wait("path-up id=1 ", 2)
+            if i == 90:
+                lab.b.stop(crash=True)
+            data = i.to_bytes(4, "big") + os.urandom(1096 if i % 3 == 0 else 43)
+            check(
+                udp_roundtrip(client, target, data) == first,
+                "UDP origin socket changed",
+            )
+        client.send(b"x" * 1101)
+        expect_quiet(target)
+        expect_quiet(client)
+    entry, exit_stats = lab.finish()
+    for stats in (entry, exit_stats):
+        check(stats["delivered"] == 121 and stats["opened"] == 1, "UDP count mismatch")
+        check(
+            stats["duplicates"] > 0 and stats["duplicated"] > 0,
+            "no proof of duplication",
+        )
+    check(entry["rejected"] == 1, "oversized UDP was not rejected")
+
+
+def read_exact(sock, n):
+    result = bytearray()
+    while len(result) < n:
+        part = sock.recv(n - len(result))
+        check(part, "early EOF")
+        result.extend(part)
+    return result
+
+
+def tcp_test(lab, target, best=False):
+    mode = "best" if best else "duplicate"
+    lab.start(f"rule 127.0.0.1/32 {mode} 1,2")
+    sent = hashlib.sha256()
+    received = hashlib.sha256()
+    with socket.create_connection((LOCAL, lab.app), timeout=6) as client:
+        origin, _ = target.accept()
+        with origin:
+            origin.settimeout(6)
+            for i in range(32):
+                if i == 8:
+                    if best:
+                        # A live TCP socket stops moving traffic without sending FIN/RST.
+                        lab.a.process.send_signal(signal.SIGSTOP)
+                    else:
+                        lab.a.stop(crash=True)
+                if i == 16:
+                    lab.entry.wait("path-down id=1")
+                    lab.exit.wait("path-down id=1")
+                    if best:
+                        lab.a.stop(crash=True)
+                    lab.relay(0, "a-restarted")
+                    lab.entry.wait("path-up id=1 ", 2)
+                    lab.exit.wait("path-up id=1 ", 2)
+                if i == 24:
+                    lab.b.stop(crash=True)
+                block = os.urandom(65536)
+                sent.update(block)
+                client.sendall(block)
+                received.update(read_exact(origin, len(block)))
+                reply = i.to_bytes(4, "big") + os.urandom(4000)
+                origin.sendall(reply)
+                check(read_exact(client, len(reply)) == reply, "corrupt reply")
+            client.shutdown(socket.SHUT_WR)
+            check(origin.recv(1) == b"", "client half-close was lost")
+            origin.sendall(b"after EOF")
+            origin.shutdown(socket.SHUT_WR)
+            check(
+                read_exact(client, 9) == b"after EOF" and not client.recv(1),
+                "reverse half-close",
+            )
+    check(received.digest() == sent.digest(), "stream bytes differ")
+    expect_quiet(target)
+    entry, exit_stats = lab.finish()
+    check(entry["opened"] == exit_stats["opened"] == 1, "extra TCP connection")
+    if best:
+        check(entry["retries"] > 0, "blackholed frames did not get replayed")
+    else:
+        check(exit_stats["duplicates"] > 0, "no duplicate traffic observed")
+    print("TCP 2097152 bytes matched SHA-256", received.hexdigest())
+
+
+def policy_test(lab, target):
+    lab.start("rule 127.0.0.1/32 best 2")
+    with socket.socket(socket.AF_INET, lab.kind) as client:
+        client.settimeout(2)
+        client.connect((LOCAL, lab.app))
+        udp_roundtrip(client, target, b"only b")
+        lab.entry.wait("primary=2 secondary=0")
+        lab.b.stop(crash=True)
+        lab.entry.wait("path-down id=2")
+        client.send(b"must not use a")
+        expect_quiet(target)
+    entry, _ = lab.finish()
+    check(
+        entry["unsent"] > 0 and entry["duplicated"] == 0, "policy allowed another route"
+    )
+
+
+def main(scenario):
+    protocol = "tcp" if scenario in ("tcp", "blackhole") else "udp"
+    with tempfile.TemporaryDirectory(prefix="flayer-") as root:
+        lab = Lab(root, protocol)
+        failed = True
+        try:
+            with socket.socket(socket.AF_INET, lab.kind) as target:
+                target.bind((LOCAL, lab.origin))
+                target.settimeout(6)
+                if protocol == "tcp":
+                    target.listen()
+                    tcp_test(lab, target, scenario == "blackhole")
+                elif scenario == "udp":
+                    udp_test(lab, target)
+                elif scenario == "policy":
+                    policy_test(lab, target)
+                else:
+                    raise ValueError(scenario)
+            failed = False
+        finally:
+            lab.cleanup(failed)
+
+
+if __name__ == "__main__":
+    main(sys.argv[2])

@@ -39,9 +39,10 @@ std::array<Byte, 7> context(Protocol protocol, Role sender, PathId id) {
             static_cast<Byte>(sender == Role::entry ? 1 : 2),
             id};
 }
-template <class T> void put(Bytes& out, T x) {
-    for (auto i = sizeof(x); i; --i)
-        out.push_back(static_cast<Byte>(x >> ((i - 1) * 8)));
+template <class T> void put(std::span<Byte>& out, T x) {
+    for (std::size_t i = 0; i < sizeof(x); ++i)
+        out[i] = static_cast<Byte>(x >> ((sizeof(x) - i - 1) * 8));
+    out = out.subspan(sizeof(T));
 }
 template <class T> T get(std::span<const Byte>& in) {
     T value = 0;
@@ -122,16 +123,18 @@ Codec::~Codec() {
 Bytes Codec::seal(PathId id, const Frame& frame) const {
     if (!valid(frame, protocol_, id))
         throw Error("invalid outgoing frame");
-    Bytes plain;
-    plain.reserve(overhead - nonce_size - tag_size + frame.body.size());
-    plain.push_back(static_cast<Byte>(frame.kind));
-    plain.insert(plain.end(), frame.source.begin(), frame.source.end());
-    plain.insert(plain.end(), frame.destination.begin(), frame.destination.end());
-    put(plain, frame.flow);
-    put(plain, frame.serial);
-    plain.push_back(static_cast<Byte>(frame.policy.mode));
-    put(plain, frame.policy.allowed);
-    plain.insert(plain.end(), frame.body.begin(), frame.body.end());
+    Bytes plain(overhead - nonce_size - tag_size + frame.body.size());
+    std::span<Byte> cursor(plain);
+    put(cursor, static_cast<Byte>(frame.kind));
+    for (const auto* epoch : {&frame.source, &frame.destination}) {
+        std::copy(epoch->begin(), epoch->end(), cursor.begin());
+        cursor = cursor.subspan(epoch->size());
+    }
+    put(cursor, frame.flow);
+    put(cursor, frame.serial);
+    put(cursor, static_cast<Byte>(frame.policy.mode));
+    put(cursor, frame.policy.allowed);
+    std::copy(frame.body.begin(), frame.body.end(), cursor.begin());
     const auto ad = context(protocol_, role_, id);
     Bytes out(nonce_size + plain.size() + tag_size);
     randombytes_buf(out.data(), nonce_size);

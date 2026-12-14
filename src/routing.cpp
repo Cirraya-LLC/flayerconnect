@@ -1,7 +1,6 @@
 #include "routing.hpp"
 
 #include <algorithm>
-#include <cmath>
 
 namespace flayer {
 bool ReplayWindow::admit(std::uint64_t serial) {

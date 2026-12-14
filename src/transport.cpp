@@ -1,0 +1,276 @@
+#include "transport.hpp"
+
+#include <asio/read.hpp>
+#include <asio/write.hpp>
+#include <deque>
+#include <iostream>
+
+namespace flayer {
+namespace {
+using namespace std::chrono_literals;
+
+class UdpLink final : public Transport {
+public:
+    UdpLink(Loop& io, const Link& link, Receiver receiver)
+        : socket_(io, udp_endpoint(link.bind)), receiver_(std::move(receiver)) {
+        socket_.connect(udp_endpoint(link.peer));
+        socket_.non_blocking(true);
+        receive();
+    }
+    bool send(Bytes packet) override {
+        Error ec;
+        return socket_.send(asio::buffer(packet), 0, ec) == packet.size() && !ec;
+    }
+
+private:
+    void receive() {
+        socket_.async_receive(asio::buffer(buffer_), [this](Error ec, std::size_t size) {
+            if (!ec)
+                receiver_.incoming(std::span(buffer_).first(size));
+            if (ec != asio::error::operation_aborted)
+                receive();
+        });
+    }
+    Udp::socket socket_;
+    Receiver receiver_;
+    std::array<Byte, max_wire(Protocol::udp) + 1> buffer_{};
+};
+
+// One independent framed TCP connection per path. Losing it must never close
+// either application's socket. Outstanding logical frames live in the flow.
+class TcpLink final : public Transport {
+    struct Pipe {
+        explicit Pipe(Tcp::socket sock) : socket(std::move(sock)) {}
+        Tcp::socket socket;
+        bool connected = false;
+        Time last_received = Clock::now();
+        std::array<Byte, 2> prefix{};
+        Bytes input;
+        std::deque<Bytes> output;
+        std::size_t queued = 0;
+    };
+    using Ptr = std::shared_ptr<Pipe>;
+
+public:
+    TcpLink(Loop& io, const Config& config, const Link& link, Receiver receiver)
+        : io_(io), link_(link), receiver_(std::move(receiver)),
+          timeout_(std::max(Millis{3000}, config.interval * 8)) {
+        if (config.role == Role::exit) {
+            acceptor_.emplace(io_, tcp_endpoint(link.bind));
+            accept();
+        }
+    }
+    void maintain(Time now) override {
+        if (pipe_ && now - pipe_->last_received > timeout_)
+            close(pipe_);
+        if (acceptor_ || pipe_ || now < retry_)
+            return;
+        Tcp::socket s(io_);
+        const auto local = tcp_endpoint(link_.bind);
+        s.open(local.protocol());
+        s.bind(local);
+        pipe_ = std::make_shared<Pipe>(std::move(s));
+        pipe_->socket.async_connect(tcp_endpoint(link_.peer), [this, p = pipe_](Error ec) {
+            if (pipe_ != p)
+                return;
+            if (ec)
+                close(p);
+            else
+                start(p);
+        });
+    }
+    bool send(Bytes packet) override {
+        if (!pipe_ || !pipe_->connected || pipe_->queued + packet.size() + 2 > 1024 * 1024)
+            return false;
+        const auto size = packet.size();
+        packet.insert(packet.begin(), {static_cast<Byte>(size >> 8), static_cast<Byte>(size)});
+        pipe_->queued += packet.size();
+        pipe_->output.push_back(std::move(packet));
+        if (pipe_->output.size() == 1)
+            write(pipe_);
+        return true;
+    }
+
+private:
+    void close(Ptr p) {
+        if (pipe_ != p)
+            return;
+        Error ignored;
+        p->socket.close(ignored);
+        pipe_.reset();
+        retry_ = Clock::now() + 200ms;
+        receiver_.down();
+    }
+    void accept() {
+        acceptor_->async_accept([this](Error ec, Tcp::socket s) {
+            if (!ec && !pipe_ && s.remote_endpoint(ec).address() == link_.peer.address && !ec) {
+                pipe_ = std::make_shared<Pipe>(std::move(s));
+                start(pipe_);
+            }
+            if (ec != asio::error::operation_aborted)
+                accept();
+        });
+    }
+    void start(Ptr p) {
+        Error ec;
+        p->socket.set_option(Tcp::no_delay(true), ec);
+        if (ec)
+            return close(p);
+        p->connected = true;
+        read(p);
+    }
+    void read(const Ptr& p) {
+        asio::async_read(p->socket, asio::buffer(p->prefix), [this, p](Error ec, std::size_t) {
+            if (pipe_ != p)
+                return;
+            if (ec)
+                return close(p);
+            const auto size = (std::size_t{p->prefix[0]} << 8) | p->prefix[1];
+            if (size < overhead || size > max_wire(Protocol::tcp))
+                return close(p);
+            p->input.resize(size);
+            asio::async_read(p->socket, asio::buffer(p->input),
+                             [this, p](Error error, std::size_t) {
+                                 if (pipe_ != p)
+                                     return;
+                                 if (error || !receiver_.incoming(p->input))
+                                     return close(p);
+                                 p->last_received = Clock::now();
+                                 read(p);
+                             });
+        });
+    }
+    void write(const Ptr& p) {
+        asio::async_write(p->socket, asio::buffer(p->output.front()),
+                          [this, p](Error ec, std::size_t size) {
+                              if (pipe_ != p)
+                                  return;
+                              if (ec)
+                                  return close(p);
+                              p->queued -= size;
+                              p->output.pop_front();
+                              if (!p->output.empty())
+                                  write(p);
+                          });
+    }
+    Loop& io_;
+    Link link_;
+    Receiver receiver_;
+    Millis timeout_;
+    Time retry_{};
+    std::optional<Tcp::acceptor> acceptor_;
+    Ptr pipe_;
+};
+
+class UdpRelay final : public Service {
+public:
+    UdpRelay(Loop& io, const Config& c)
+        : socket_(io, udp_endpoint(c.listen)), left_(udp_endpoint(c.left)),
+          right_(udp_endpoint(c.right)) {
+        socket_.non_blocking(true);
+        receive();
+    }
+    void report() const override {
+        std::cout << "summary relayed=" << relayed_ << " rejected=" << rejected_ << '\n';
+    }
+
+private:
+    void receive() {
+        socket_.async_receive_from(asio::buffer(buf_), from_, [this](Error ec, std::size_t n) {
+            if (!ec && (from_ == left_ || from_ == right_) && n >= overhead && n < buf_.size()) {
+                socket_.send_to(asio::buffer(buf_.data(), n), from_ == left_ ? right_ : left_, 0,
+                                ec);
+                if (!ec)
+                    ++relayed_;
+            } else
+                ++rejected_;
+            if (ec != asio::error::operation_aborted)
+                receive();
+        });
+    }
+    Udp::socket socket_;
+    Udp::endpoint left_, right_, from_;
+    std::array<Byte, max_wire(Protocol::udp) + 1> buf_{};
+    std::uint64_t relayed_ = 0, rejected_ = 0;
+};
+
+class TcpRelay final : public Service {
+    struct Pair {
+        Pair(Tcp::socket client, Loop& io) : left(std::move(client)), right(io) {}
+        Tcp::socket left, right;
+        std::array<Byte, 32768> up{}, down{};
+    };
+    using Ptr = std::shared_ptr<Pair>;
+
+public:
+    TcpRelay(Loop& io, const Config& c)
+        : io_(io), acceptor_(io, tcp_endpoint(c.listen)), peer_(c.left.address),
+          target_(tcp_endpoint(c.right)) {
+        accept();
+    }
+    void report() const override { std::cout << "summary bytes=" << bytes_ << '\n'; }
+
+private:
+    void accept() {
+        acceptor_.async_accept([this](Error ec, Tcp::socket sock) {
+            if (!ec && !pair_ && sock.remote_endpoint(ec).address() == peer_ && !ec) {
+                pair_ = std::make_shared<Pair>(std::move(sock), io_);
+                pair_->right.async_connect(target_, [this, p = pair_](Error error) {
+                    if (error)
+                        return close(p);
+                    p->left.set_option(Tcp::no_delay(true), error);
+                    if (!error)
+                        p->right.set_option(Tcp::no_delay(true), error);
+                    if (error)
+                        return close(p);
+                    pump(p, true);
+                    pump(p, false);
+                });
+            }
+            if (ec != asio::error::operation_aborted)
+                accept();
+        });
+    }
+    void close(const Ptr& p) {
+        Error ignored;
+        p->left.close(ignored);
+        p->right.close(ignored);
+        if (p == pair_)
+            pair_.reset();
+    }
+    void pump(const Ptr& p, bool up) {
+        auto& source = up ? p->left : p->right;
+        source.async_read_some(
+            asio::buffer(up ? p->up : p->down), [this, p, up](Error ec, std::size_t n) {
+                if (ec)
+                    return close(p);
+                auto& dest = up ? p->right : p->left;
+                asio::async_write(dest, asio::buffer((up ? p->up : p->down).data(), n),
+                                  [this, p, up](Error error, std::size_t sent) {
+                                      if (error)
+                                          return close(p);
+                                      bytes_ += sent;
+                                      pump(p, up);
+                                  });
+            });
+    }
+    Loop& io_;
+    Tcp::acceptor acceptor_;
+    Address peer_;
+    Tcp::endpoint target_;
+    Ptr pair_;
+    std::uint64_t bytes_ = 0;
+};
+} // namespace
+
+std::unique_ptr<Transport> connect_link(Loop& io, const Config& c, Link link, Receiver receiver) {
+    if (c.protocol == Protocol::udp)
+        return std::make_unique<UdpLink>(io, link, std::move(receiver));
+    return std::make_unique<TcpLink>(io, c, link, std::move(receiver));
+}
+std::unique_ptr<Service> make_relay(Loop& io, const Config& c) {
+    if (c.protocol == Protocol::udp)
+        return std::make_unique<UdpRelay>(io, c);
+    return std::make_unique<TcpRelay>(io, c);
+}
+} // namespace flayer

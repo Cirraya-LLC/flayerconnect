@@ -1,0 +1,286 @@
+#include "forward.hpp"
+
+#include <asio/write.hpp>
+
+#include <deque>
+#include <map>
+
+namespace flayer {
+namespace {
+using namespace std::chrono_literals;
+constexpr std::size_t window = 16;
+constexpr std::size_t capacity = 128;
+constexpr auto stall_limit = 30s;
+
+struct Segment {
+    Kind kind;
+    std::uint64_t serial;
+    Bytes data;
+};
+
+struct Stream {
+    Stream(Tcp::socket s, Route r) : socket(std::move(s)), route(r) {}
+    Tcp::socket socket;
+    Route route;
+    bool connected = false, closed = false, reading = false, writing = false;
+    bool sent_fin = false, received_fin = false;
+    std::array<Byte, tcp_chunk> input{};
+    std::uint64_t tx = 0, rx = 0;
+    std::deque<Segment> pending;
+    std::map<std::uint64_t, Segment> waiting;
+    Time progress = Clock::now(), last_path = progress, retry{};
+    Millis backoff{500};
+};
+
+// An application socket survives changes to any of the underlying TCP paths.
+// Each direction has its own sequence space. ACKs are cumulative and advance
+// only after the target socket accepted the entire segment.
+class TcpForwarder final : public Forwarder {
+    using Ptr = std::shared_ptr<Stream>;
+    struct Closed {
+        Route route;
+        std::uint64_t rx;
+        Time until;
+    };
+
+public:
+    TcpForwarder(Loop& io, const Config& c) : Forwarder(io, c) {
+        if (entry()) {
+            listener_.emplace(io, tcp_endpoint(c.service));
+            accept();
+        }
+    }
+
+private:
+    void accept() {
+        listener_->async_accept([this](Error ec, Tcp::socket socket) {
+            if (!ec) {
+                const auto remote = socket.remote_endpoint(ec);
+                const auto policy = cfg_.policy_for(remote.address());
+                if (!ec && policy && flows_.size() < capacity) {
+                    auto f = std::make_shared<Stream>(std::move(socket), Route{++opened_, *policy});
+                    flows_.emplace(f->route.id, f);
+                    enqueue(f, Kind::open, {});
+                } else
+                    ++rejected_;
+            }
+            if (ec != asio::error::operation_aborted)
+                accept();
+        });
+    }
+
+    void start_target(const Frame& message) {
+        if (!opened_ids_.admit(message.flow)) {
+            ++duplicates_;
+            return;
+        }
+        Route route{message.flow, message.policy};
+        if (flows_.size() >= capacity) {
+            ++rejected_;
+            select(route, Clock::now());
+            send(route, Kind::reset, 0);
+            return;
+        }
+        auto f = std::make_shared<Stream>(Tcp::socket(io_), route);
+        ++opened_;
+        flows_.emplace(message.flow, f);
+        f->socket.async_connect(tcp_endpoint(cfg_.service), [this, f](Error ec) {
+            if (f->closed)
+                return;
+            if (ec)
+                return abort(f);
+            f->connected = true;
+            f->rx = 1; // OPEN
+            acknowledge(f);
+            read(f);
+            drain(f);
+        });
+    }
+
+    void read(const Ptr& f) {
+        if (f->closed || !f->connected || f->sent_fin || f->reading || f->pending.size() >= window)
+            return;
+        f->reading = true;
+        f->socket.async_read_some(asio::buffer(f->input), [this, f](Error ec, std::size_t n) {
+            f->reading = false;
+            if (f->closed)
+                return;
+            if (ec == asio::error::eof) {
+                f->sent_fin = true;
+                enqueue(f, Kind::fin, {});
+                return;
+            }
+            if (ec)
+                return abort(f);
+            enqueue(f, Kind::data, Bytes(f->input.data(), f->input.data() + n));
+            read(f);
+        });
+    }
+    void enqueue(const Ptr& f, Kind kind, Bytes bytes) {
+        const auto now = Clock::now();
+        if (f->pending.empty()) {
+            f->progress = now;
+            f->backoff = Millis{500};
+            f->retry = now + f->backoff;
+        }
+        auto& segment = f->pending.emplace_back(kind, ++f->tx, std::move(bytes));
+        select(f->route, now);
+        send(f->route, segment.kind, segment.serial, segment.data);
+    }
+
+    void confirm(const Ptr& f, std::uint64_t serial) {
+        if (serial > f->tx)
+            return abort(f);
+        if (f->pending.empty() || serial < f->pending.front().serial)
+            return;
+        while (!f->pending.empty() && f->pending.front().serial <= serial)
+            f->pending.pop_front();
+        f->progress = Clock::now();
+        f->backoff = Millis{500};
+        f->retry = f->progress + f->backoff;
+        if (entry())
+            f->connected = true;
+        read(f);
+        drain(f);
+        finish(f);
+    }
+    void acknowledge(const Ptr& f) {
+        if (!f->rx)
+            return;
+        select(f->route, Clock::now());
+        send(f->route, Kind::ack, f->rx);
+    }
+
+    void drain(const Ptr& f) {
+        if (!f->connected || f->writing || f->closed || f->received_fin)
+            return;
+        auto next = f->waiting.find(f->rx + 1);
+        if (next == f->waiting.end())
+            return;
+        if (next->second.kind == Kind::fin) {
+            Error ec;
+            f->socket.shutdown(Tcp::socket::shutdown_send, ec);
+            if (ec && ec != asio::error::not_connected)
+                return abort(f);
+            f->received_fin = true;
+            f->waiting.erase(next);
+            ++f->rx;
+            acknowledge(f);
+            finish(f);
+            return;
+        }
+        f->writing = true;
+        asio::async_write(f->socket, asio::buffer(next->second.data),
+                          [this, f](Error ec, std::size_t) {
+                              if (f->closed)
+                                  return;
+                              if (ec)
+                                  return abort(f);
+                              f->writing = false;
+                              f->waiting.erase(++f->rx);
+                              ++delivered_;
+                              acknowledge(f);
+                              drain(f);
+                          });
+    }
+
+    void receive(Frame message) override {
+        auto it = flows_.find(message.flow);
+        if (it == flows_.end()) {
+            // Lost final ACKs must not turn a retransmission into a second
+            // application connection. Keep a bounded tail of completed flows.
+            auto old = closed_.find(message.flow);
+            if (old != closed_.end() && old->second.route.policy == message.policy) {
+                if (message.kind != Kind::ack && message.kind != Kind::reset) {
+                    ++duplicates_;
+                    auto& last = old->second;
+                    select(last.route, Clock::now());
+                    send(last.route, last.rx ? Kind::ack : Kind::reset, last.rx);
+                }
+            } else if (!entry() && message.kind == Kind::open)
+                start_target(message);
+            return;
+        }
+        auto f = it->second;
+        if (message.policy != f->route.policy) {
+            ++rejected_;
+            return;
+        }
+        switch (message.kind) {
+        case Kind::reset:
+            return close(f, false);
+        case Kind::ack:
+            return confirm(f, message.serial);
+        case Kind::open:
+            if (entry())
+                return abort(f);
+            ++duplicates_;
+            return acknowledge(f);
+        default:
+            break;
+        }
+        if (message.serial <= f->rx || f->waiting.contains(message.serial)) {
+            ++duplicates_;
+            if (message.serial <= f->rx)
+                acknowledge(f);
+            return;
+        }
+        if (f->received_fin || message.serial - f->rx > window)
+            return abort(f);
+        auto id = message.serial;
+        f->waiting.emplace(id, Segment{message.kind, id, std::move(message.body)});
+        drain(f);
+    }
+    void abort(const Ptr& f) {
+        select(f->route, Clock::now());
+        send(f->route, Kind::reset, 0);
+        close(f, false);
+    }
+    void finish(const Ptr& f) {
+        if (f->received_fin && f->sent_fin && f->pending.empty() && !f->closed)
+            close(f, true);
+    }
+    void close(const Ptr& f, bool complete) {
+        f->closed = true;
+        Error ignored;
+        f->socket.close(ignored);
+        if (closed_.size() >= 2048)
+            closed_.erase(closed_.begin());
+        closed_.emplace(f->route.id,
+                        Closed{f->route, complete ? f->rx : 0, Clock::now() + stall_limit});
+        flows_.erase(f->route.id);
+    }
+
+    void tick(Time now) override {
+        std::erase_if(closed_, [now](const auto& item) { return item.second.until <= now; });
+        for (auto it = flows_.begin(); it != flows_.end();) {
+            auto f = (it++)->second;
+            const bool changed = select(f->route, now);
+            if (f->route.choice.primary)
+                f->last_path = now;
+            if (now - f->last_path > stall_limit ||
+                ((!f->connected || !f->pending.empty()) && now - f->progress > stall_limit)) {
+                abort(f);
+                continue;
+            }
+            if (f->pending.empty() || !f->route.choice.primary || (!changed && now < f->retry))
+                continue;
+            for (const auto& segment : f->pending) {
+                send(f->route, segment.kind, segment.serial, segment.data);
+                ++retries_;
+            }
+            f->retry = now + f->backoff;
+            f->backoff = std::min(f->backoff * 2, Millis{4000});
+        }
+    }
+
+    std::optional<Tcp::acceptor> listener_;
+    ReplayWindow opened_ids_;
+    std::map<std::uint64_t, Ptr> flows_;
+    std::map<std::uint64_t, Closed> closed_;
+};
+} // namespace
+std::unique_ptr<Service> make_tcp_forwarder(Loop& io, const Config& c) {
+    return std::make_unique<TcpForwarder>(io, c);
+}
+} // namespace flayer

@@ -25,9 +25,25 @@ target_compile_definitions(flayer_core PUBLIC ASIO_STANDALONE ASIO_NO_DEPRECATED
 target_link_libraries(flayer_core PUBLIC Threads::Threads PkgConfig::SODIUM)
 target_compile_options(flayer_core PRIVATE -Wall -Wextra -Wpedantic -Wconversion -Wshadow)
 
+add_executable(flayer src/main.cpp src/transport.cpp src/forward.cpp src/udp.cpp src/tcp.cpp)
+target_link_libraries(flayer PRIVATE flayer_core)
+target_compile_options(flayer PRIVATE -Wall -Wextra -Wpedantic -Wconversion -Wshadow)
+
 include(CTest)
 if(BUILD_TESTING)
     add_executable(flayer_tests tests/core.cpp)
     target_link_libraries(flayer_tests PRIVATE flayer_core)
     add_test(NAME core COMMAND flayer_tests)
+    find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
+    function(flayer_test name)
+        add_test(NAME ${name}
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration.py"
+                    "$<TARGET_FILE:flayer>" "${name}")
+        set_tests_properties(${name} PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
+    endfunction()
+    flayer_test(udp)
+    flayer_test(tcp)
+    flayer_test(blackhole)
+    flayer_test(policy)
 endif()
+install(TARGETS flayer RUNTIME DESTINATION bin)

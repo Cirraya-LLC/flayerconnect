@@ -1,0 +1,46 @@
+#pragma once
+
+#include "wire.hpp"
+
+#include <asio/io_context.hpp>
+#include <asio/ip/tcp.hpp>
+#include <asio/ip/udp.hpp>
+
+#include <functional>
+#include <memory>
+#include <system_error>
+
+namespace flayer {
+using Tcp = asio::ip::tcp;
+using Udp = asio::ip::udp;
+using Error = std::error_code;
+using Loop = asio::io_context;
+inline Tcp::endpoint tcp_endpoint(Endpoint ep) {
+    return {ep.address, ep.port};
+}
+inline Udp::endpoint udp_endpoint(Endpoint ep) {
+    return {ep.address, ep.port};
+}
+
+struct Receiver {
+    std::function<bool(std::span<const Byte>)> incoming;
+    std::function<void()> down;
+};
+
+class Transport {
+public:
+    virtual ~Transport() = default;
+    virtual bool send(Bytes packet) = 0;
+    virtual void maintain(Time) {}
+};
+std::unique_ptr<Transport> connect_link(Loop&, const Config&, Link, Receiver);
+
+class Service {
+public:
+    virtual ~Service() = default;
+    virtual void report() const = 0;
+};
+
+std::unique_ptr<Service> make_relay(Loop&, const Config&);
+std::unique_ptr<Service> make_forwarder(Loop&, const Config&);
+} // namespace flayer
