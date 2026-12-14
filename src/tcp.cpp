@@ -228,7 +228,20 @@ private:
             segment.path = f->route.choice.primary;
             if (f->route.choice.reserve ||
                 (cfg_.outer() == Protocol::udp && f->route.policy.allowed == bit(segment.path))) {
-                segment.deadline = now + recovery_wait(segment.path);
+                const auto wait = recovery_wait(segment.path);
+                segment.deadline = now + wait;
+                if (f->pending.size() > 1) {
+                    // The next segment can reveal a hole. Give its gap
+                    // request one RTT to arrive before bypassing a healthy
+                    // fast path. A successor extends its predecessor once,
+                    // never the whole queue or a lone tail.
+                    auto& prior = f->pending[f->pending.size() - 2];
+                    if (prior.path == segment.path && prior.deadline > now && !prior.requested) {
+                        const auto grace = std::min(50ms, wait / 2);
+                        prior.deadline =
+                            std::max(prior.deadline, std::min(prior.deadline + grace, now + wait));
+                    }
+                }
                 arm(f);
             }
         }
@@ -385,8 +398,12 @@ private:
             found->requested = true;
             select(f->route, Clock::now());
             repair(f->route, found->kind, found->serial, found->data);
-            if (found->deadline != Time{})
-                found->deadline = Clock::now() + recovery_wait(f->route.choice.primary);
+            // TCP acknowledgements are cumulative. Segments queued behind
+            // this gap cannot be acknowledged before the repair arrives.
+            const auto ready = Clock::now() + recovery_wait(f->route.choice.primary);
+            for (auto it = found; it != f->pending.end(); ++it)
+                if (it->deadline != Time{} && it->path == found->path)
+                    it->deadline = std::max(it->deadline, ready);
             return;
         }
         case Kind::open:

@@ -33,6 +33,7 @@ class Delay:
         self.sock = stack.enter_context(socket.socket(type=socket.SOCK_DGRAM))
         self.sock.bind((LOCAL, port))
         self.delay = ms / 2000
+        self.return_lag = 0.0
         self.dark = self.skip = self.data_only_outage = False
         self.events = []
         self.errors = []
@@ -67,7 +68,8 @@ class Delay:
                 if self.skip and peer[1] == self.left and len(data) > SIZE:
                     self.skip = False
                     continue
-                heapq.heappush(queue, (now + self.delay, data, self.peers[peer]))
+                lag = self.return_lag if peer[1] != self.left else 0.0
+                heapq.heappush(queue, (now + self.delay + lag, data, self.peers[peer]))
         except OSError as err:
             self.errors.append(err)
 

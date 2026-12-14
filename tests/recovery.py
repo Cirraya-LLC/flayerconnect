@@ -175,6 +175,39 @@ def metered():
         check(udp_roundtrip(c, target, b"renewed") == peer, "lost after renewal")
 
 
+def delayed_feedback():
+    # Make a healthy reverse path's gap response arrive just after the
+    # original lone-tail deadline. No data belongs on the slow path.
+    with tempfile.TemporaryDirectory() as root, contextlib.ExitStack() as stack:
+        lab = Lab(root, "tcp", sys.argv[1])
+        failed = True
+        try:
+            target, fast, _ = tunnel(stack, lab, "economy", 60)
+            source, dest = pair(stack, target, lab.app)
+            source.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            source.sendall(b"warm")
+            check(read_exact(dest, 4) == b"warm", "no opening data")
+            time.sleep(0.08)
+            for _ in range(4):
+                a, b = os.urandom(980), os.urandom(980)
+                fast.skip = True
+                source.sendall(a)
+                time.sleep(0.028)
+                fast.return_lag = 0.014
+                source.sendall(b)
+                check(read_exact(dest, len(a + b)) == a + b, "wrong gap repair order")
+                fast.return_lag = 0.0
+                time.sleep(0.08)
+            check(not lab.entry.traffic(2)["tx_flow_bytes"], "premature slow-path copy")
+            check(
+                lab.entry.traffic(1)["repairs"] == 4, "expected four selective repairs"
+            )
+            check(not lab.finish()[0]["early_switches"], "premature slow-path change")
+            failed = False
+        finally:
+            lab.cleanup(failed)
+
+
 def single_tcp():
     with tempfile.TemporaryDirectory() as root, contextlib.ExitStack() as stack:
         lab = Lab(root, "tcp", sys.argv[1])
@@ -223,6 +256,7 @@ if __name__ == "__main__":
         metered,
         bounded,
         single_tcp,
+        delayed_feedback,
     ):
         scenario()
         print(scenario.__name__, "OK", flush=True)
