@@ -80,6 +80,65 @@ def path_ip(value):
         ) from error
 
 
+def address_list(text):
+    if not isinstance(text, str):
+        raise Problem("请填写 IP 地址")
+    parts = text.replace("，", ",").split(",")
+    if len(parts) > 32:
+        raise Problem("一次最多选择 32 个地址")
+    return [path_ip(value) for value in parts]
+
+
+def address_pairs(left, right):
+    entries, exits = address_list(left), address_list(right)
+    count = max(len(entries), len(exits))
+    if len(entries) not in (1, count) or len(exits) not in (1, count):
+        raise Problem("多地址按顺序配对。请填相同数量，或将其中一侧设为单个 IP")
+    if len(entries) == 1:
+        entries *= count
+    if len(exits) == 1:
+        exits *= count
+    pairs = list(zip(entries, exits))
+    if len(set(pairs)) != len(pairs):
+        raise Problem("同一批线路里有重复的地址组合")
+    for i, (a, b) in enumerate(pairs, 1):
+        if a.version != b.version:
+            raise Problem(f"第 {i} 对 IP 应同为 IPv4 或同为 IPv6")
+    return pairs
+
+
+def expand_paths(row, protocol):
+    if (
+        not isinstance(row, dict)
+        or protocol not in ("tcp", "udp")
+        or not {"entry", "exit", "port"} <= row.keys() <= FIELDS
+        or not all(isinstance(v, str) for v in row.values())
+    ):
+        raise Problem("请填写入口、出口和端口")
+    pairs = address_pairs(row["entry"], row["exit"])
+    loopback = all(a.is_loopback and b.is_loopback for a, b in pairs)
+    maximum = 65535 - 2 * (len(pairs) - 1)
+
+    def first(key):
+        if not row.get(key):
+            if loopback:
+                return None
+            raise Problem("跨机线路需要出口端口，UDP 还要填写入口端口")
+        return number(row[key], 1, maximum)
+
+    start = first("port")
+    local = first("entry_port") if protocol == "udp" else None
+    return [
+        {
+            "entry": str(left),
+            "exit": str(right),
+            "port": str(start + 2 * i) if start else "",
+            "entry_port": str(local + 2 * i) if local else "",
+        }
+        for i, (left, right) in enumerate(pairs)
+    ]
+
+
 def loopback_port(host, protocol, taken):
     family = socket.AF_INET6 if host.version == 6 else socket.AF_INET
     kind = socket.SOCK_DGRAM if protocol == "udp" else socket.SOCK_STREAM

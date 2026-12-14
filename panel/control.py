@@ -14,7 +14,7 @@ from pathlib import Path
 from demo import Demo
 from monitor import NAME, Node, Problem
 from sessions import Sessions
-from tunnels import SIDES, Tunnels, interfaces, local_mapping
+from tunnels import SIDES, Tunnels, expand_paths, interfaces, local_mapping
 
 HERE = Path(__file__).resolve().parent
 
@@ -210,6 +210,10 @@ class Console:
             if action == "ips":
                 return {"addresses": interfaces(self.binary)}
             if self.sessions:
+                if action == "ip-pairs":
+                    return {
+                        "paths": expand_paths(body.get("row"), body.get("protocol"))
+                    }
                 if action == "tunnel-create":
                     name = self.tunnels.create(body, self.hardware)
                     return self.tunnels.inspect(name)[0]

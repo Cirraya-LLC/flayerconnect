@@ -152,26 +152,49 @@ function tunnelEditor() {
   };
   for (const target of ["entry", "exit"]) {
     byId("use-" + target).onclick = () => {
-      ip(target).value = ip("found").value;
+      const chosen = [...ip("found").selectedOptions].map((item) => item.value);
+      if (!chosen.length) return fail("请先选择一个或多个本机地址。");
+      ip(target).value = [...new Set(chosen)].join(",");
+      hidden("ip-error", true);
       ip(target).focus();
     };
   }
   editor.addEventListener("close", () => ip("found").replaceChildren());
-  byId("address-form").onsubmit = (event) => {
+  byId("address-form").onsubmit = async (event) => {
     event.preventDefault();
+    const button = byId("address-form").querySelector("button.default");
+    if (button.disabled) return;
     const row = Object.fromEntries(fields.map((k) => [k, ip(k).value.trim()]));
-    if (!row.entry || !row.exit) return fail("请填写两个具体的 IP 地址。");
-    if (row.entry.includes(":") !== row.exit.includes(":"))
-      return fail("每条线路的两端需要同为 IPv4 或同为 IPv6。");
-    const lan = !local(row.entry) || !local(row.exit);
-    if (lan && (!row.port || (!ip("entry_port").disabled && !row.entry_port)))
-      return fail("跨机线路需要指定隧道端口，范围 1 到 65535。");
-    if ([row.port, row.entry_port].some((v) => v && !(Number(v) > 0 && Number(v) <= 65535)))
-      return fail("端口范围为 1 到 65535。");
-    paths[index] = row;
-    if (lan && t("side").value === "both") t("side").value = "save";
-    draw(index);
-    editor.close();
+    const count = Math.max(row.entry.split(/[,，]/).length, row.exit.split(/[,，]/).length);
+    const highest = 65535 - 2 * (count - 1);
+    if ([row.port, row.entry_port].some((v) => v && (+v < 1 || +v > highest)))
+      return fail(`添加 ${count} 条线路时，起始端口应在 1 到 ${highest} 之间。`);
+    const draft = index;
+    button.disabled = true;
+    try {
+      const result = await api("action", {
+        action: "ip-pairs",
+        protocol: t("protocol").value,
+        row,
+      });
+      if (!editor.open || draft !== index || fields.some((k) => ip(k).value.trim() !== row[k]))
+        return;
+      const replacing = index < paths.length;
+      const slots = 32 - paths.length + Number(replacing);
+      if (result.paths.length > slots) return fail(`最多还可填写 ${slots} 对地址。`);
+      const expanded = result.paths.map((p) => ({ ...row, ...p }));
+      if (expanded.some((p) => !local(p.entry) || !local(p.exit)) && t("side").value === "both")
+        t("side").value = "save";
+      // Preserve other IDs and any pin when a row expands into multiple addresses.
+      paths[index] = expanded[0];
+      paths.push(...expanded.slice(1));
+      draw(index);
+      editor.close();
+    } catch (e) {
+      fail(e.message);
+    } finally {
+      button.disabled = false;
+    }
   };
   t("more").onclick = () => {
     for (const key in options) t(key).value = options[key];

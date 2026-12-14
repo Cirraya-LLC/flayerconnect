@@ -326,7 +326,7 @@
       <form id="address-form">
         <h2 id="address-title">编辑线路</h2>
         <div class="pair">
-          <label>入口 IP<input id="ip-entry" required maxlength="45" spellcheck="false" /></label>
+          <label>入口 IP<input id="ip-entry" required maxlength="1500" spellcheck="false" /></label>
           <label
             >入口端口<input
               id="ip-entry_port"
@@ -337,7 +337,7 @@
           /></label>
         </div>
         <div class="pair">
-          <label>出口 IP<input id="ip-exit" required maxlength="45" spellcheck="false" /></label>
+          <label>出口 IP<input id="ip-exit" required maxlength="1500" spellcheck="false" /></label>
           <label
             >出口端口<input
               id="ip-port"
@@ -351,9 +351,12 @@
           <button type="button" id="detect-ips">查看本机 IP</button
           ><span class="note" id="ip-port-note"></span>
         </div>
+        <p class="note">
+          多个 IP 用逗号分隔，按顺序配对。单个 IP 可对应多个 IP。批量添加时，每条线路端口递增 2。
+        </p>
         <fieldset id="ip-picker" hidden>
-          <legend>本机已启用的地址</legend>
-          <select id="ip-found" size="4" aria-label="本机 IP"></select>
+          <legend>本机已启用的地址（可多选）</legend>
+          <select id="ip-found" multiple size="4" aria-label="本机 IP"></select>
           <div class="line">
             <button type="button" id="use-entry">填入入口</button
             ><button type="button" id="use-exit">填入出口</button>

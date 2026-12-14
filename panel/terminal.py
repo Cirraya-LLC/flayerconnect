@@ -16,7 +16,16 @@ from pathlib import Path
 from control import options, workspace
 from monitor import Problem, number
 from sessions import LIMITS, endpoint, mapping, session_name
-from tunnels import CIPHERS, DEFAULT_CIPHER, SIDES, interfaces, path_ip
+from tunnels import (
+    CIPHERS,
+    DEFAULT_CIPHER,
+    SIDES,
+    address_list,
+    address_pairs,
+    expand_paths,
+    interfaces,
+    path_ip,
+)
 
 ROLE = {
     "entry": "入口",
@@ -665,19 +674,25 @@ def show_interfaces(binary):
     return result
 
 
-def pool_address(binary, label, default):
+def pool_address(binary, label, default, remaining):
     while True:
         value = prompt(label + "，? 查看本机地址", default)
-        if value == "?":
-            items = show_interfaces(binary)
-            if not items:
-                continue
-            key = integer("选择编号，0 返回手填", 0, len(items))
-            if key == "0":
-                continue
-            return items[int(key) - 1]["ip"]
         try:
-            return str(path_ip(value))
+            if value == "?":
+                items = show_interfaces(binary)
+                if not items:
+                    continue
+                key = prompt("选择编号，可用逗号分隔，0 返回手填")
+                if key == "0":
+                    continue
+                chosen = key.replace("，", ",").split(",")
+                value = ",".join(
+                    items[number(i.strip(), 1, len(items)) - 1]["ip"] for i in chosen
+                )
+            addresses = address_list(value)
+            if len(addresses) > remaining:
+                raise Problem(f"当前还可添加 {remaining} 条线路")
+            return ",".join(map(str, addresses))
         except Problem as error:
             print(error)
 
@@ -698,22 +713,27 @@ def show_addresses(console, n):
 
 def pool_wizard(console, protocol, remote):
     paths = []
-    print("每条线路各填一个入口和出口 IP，同一台机器可重复使用同一个 IP。")
+    print("多个 IP 用逗号分隔，按顺序配对。只填一个 IP 的一侧会重复使用。")
     while len(paths) < 32:
         i = len(paths) + 1
         print(f"线路 {i}")
         default = paths[-1]["entry"] if paths else ("?" if remote else LOCAL)
-        left = pool_address(console.binary, "入口 IP", default)
+        left = pool_address(console.binary, "入口 IP", default, 32 - len(paths))
         default = paths[-1]["exit"] if paths else (None if remote else left)
         while True:
-            right = pool_address(console.binary, "出口 IP", default)
-            if (":" in left) == (":" in right):
+            right = pool_address(console.binary, "出口 IP", default, 32 - len(paths))
+            try:
+                count = len(address_pairs(left, right))
                 break
-            print("请选择同一地址族的 IP。")
-            default = None
-        port = integer("出口隧道端口", 1, 65535, 24001 + 2 * (i - 1))
+            except Problem as error:
+                print(error)
+                default = None
+        if count > 1:
+            print(f"将添加 {count} 条线路，从填写的端口开始，每条递增 2。")
+        highest = 65535 - 2 * (count - 1)
+        port = integer("出口隧道端口", 1, highest, 24001 + 2 * (i - 1))
         local = (
-            integer("入口隧道端口", 1, 65535, 24002 + 2 * (i - 1))
+            integer("入口隧道端口", 1, highest, 24002 + 2 * (i - 1))
             if protocol == "udp"
             else ""
         )
@@ -721,18 +741,14 @@ def pool_wizard(console, protocol, remote):
         use = {"1": "auto", "2": "standby", "3": "off"}[
             choice("1 自动    2 只作备用    3 排除并停止探测", list("123"), "1")
         ]
-        domain = prompt("故障域，同一物理线路可填相同英文名", f"ip-{i}")
-        paths.append(
-            {
-                "entry": left,
-                "exit": right,
-                "port": port,
-                "entry_port": local,
-                "weight": weight,
-                "use": use,
-                "domain": domain,
-            }
-        )
+        domain = prompt("故障域，同一物理线路可填相同英文名，留空按编号区分")
+        row = {"entry": left, "exit": right, "port": port, "entry_port": local}
+        for item in expand_paths(row, protocol):
+            if count > 1:
+                print(
+                    f"  {len(paths) + 1}  {endpoint(item['entry'], item['entry_port'] or 0)} → {endpoint(item['exit'], item['port'])}"
+                )
+            paths.append({**item, "weight": weight, "use": use, "domain": domain})
         if len(paths) == 32 or not yes("继续添加 IP 线路？"):
             break
     enabled = [str(i) for i, p in enumerate(paths, 1) if p["use"] != "off"]

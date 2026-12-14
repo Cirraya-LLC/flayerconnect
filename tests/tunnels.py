@@ -53,6 +53,41 @@ def verify(binary, root, protocol):
             "missing loopback",
         )
 
+        def expand(expected=200, **change):
+            return ui.command(
+                "ip-pairs",
+                expected=expected,
+                protocol=protocol,
+                row={
+                    "entry": "192.0.2.1,192.0.2.2",
+                    "exit": "198.51.100.1",
+                    "entry_port": "24002",
+                    "port": "24001",
+                    **change,
+                },
+            )
+
+        rows = expand()["paths"]
+        check(
+            len(rows) == 2
+            and rows[1]
+            == {
+                "entry": "192.0.2.2",
+                "exit": "198.51.100.1",
+                "port": "24003",
+                "entry_port": "24004" if protocol == "udp" else "",
+            },
+            "batch port assignment",
+        )
+        expand(409, port="65534")
+        expand(409, entry="::1")
+        expand(409, exit="192.0.2.4,192.0.2.5,192.0.2.6")
+        expand(409, entry="127.0.0.1，127.0.0.1")
+        expand(409, entry=",".join(f"192.0.2.{i}" for i in range(1, 34)))
+        expand(409, entry=None)
+        if protocol == "udp":
+            expand(409, entry_port="")
+
         def create(expected=409, label=name, **replacements):
             return ui.command(
                 "tunnel-create",

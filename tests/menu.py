@@ -270,6 +270,38 @@ def tunnels(binary, root):
             app,
             target,
             "",
+            2,
+            2,
+            "n",
+            "192.0.2.1，192.0.2.2",
+            "198.51.100.1",
+            24001,
+            24002,
+            5,
+            1,
+            "shared",
+            "n",
+            0,
+            "批量配置",
+            4,
+            0,
+        )
+        ui.wait("将添加 2 条线路")
+        ui.wait("已创建私有目录")
+        ui.finish()
+        folder = root / "tunnels" / "批量配置"
+        for side, part in (
+            ("entry", "192.0.2.2:24004 198.51.100.1:24003"),
+            ("exit", "198.51.100.1:24003 192.0.2.2:24004"),
+        ):
+            text = (folder / side / "flayer.local.conf").read_text()
+            check(part in text and "weight 2 5" in text, "wrong batch deployment")
+        ui = Menu(stack, binary, "--sessions", root)
+        ui.send(
+            8,
+            app,
+            target,
+            "",
             1,
             1,
             "y",

@@ -525,7 +525,7 @@ function pathForm(n, p) {
     editKey !== key
       ? "配置已在别处更新，请重置后重试"
       : n.edit
-        ? `已发送 ${format(p.tx_bytes)} B　更改仅应用于本机进程`
+        ? `已发送 ${format(p.tx_bytes)} B　${n.partner && form.elements.partner.checked ? "同时更新本机两端" : "只更新当前进程"}`
         : n.mesh
           ? "由组网文件管理"
           : "启动时加 --edit 可编辑手工线路",

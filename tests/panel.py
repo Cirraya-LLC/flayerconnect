@@ -92,6 +92,7 @@ class Session:
                 if not body or body.get("action") not in (
                     "load",
                     "ips",
+                    "ip-pairs",
                     "path-addresses",
                 ):
                     private += (LOCAL,)
