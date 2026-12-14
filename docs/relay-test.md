@@ -12,8 +12,10 @@ From the project root after building, run
 ctest --test-dir build -V
 ```
 
-The tests use ephemeral loopback ports, temporary service keys and ordinary
-unprivileged processes. They do not change host routes or firewall rules.
+By default these tests use ephemeral loopback ports and temporary service
+keys. They do not change host routes or firewall rules. The optional Linux
+network and kernel tests require an isolated environment. Follow the
+[kernel test instructions](kernel.zh-CN.md#隔离验证) before enabling them.
 
 - `udp` sends 121 requests, including an empty datagram and maximum-sized
   records. It kills relay A, restarts it, then kills relay B. It checks the
@@ -63,8 +65,14 @@ unprivileged processes. They do not change host routes or firewall rules.
 - `users` uses three Linux loopback addresses on one entry. It checks independent
   route sets, default denial, and the surviving client's original target socket.
 - `metered_loopback` runs the small field-test fixture below on the local machine.
-  The custom relays in this fixture, `restart_udp` and `latency` are Python.
-  The other relays run the native executable.
+  The field fixture, `restart_udp` and `latency` use Python relays.
+- `path_cost` uses two local Python delay queues between real encrypted
+  endpoints. Run `python3 tests/path_cost.py build/flayer --mode all` for the
+  [four-policy comparison](economy.zh-CN.md#从源码复测). `flayer lab tcp` and
+  `flayer lab udp` run the same workload on an installed system.
+- `subscriptions` checks the client and publisher consoles. Removing one
+  ingress from a 2 × 2 × 2 pool leaves four usable paths, two through each
+  remaining middle and egress member.
 
 ## Sustained duplex transfer
 
@@ -73,15 +81,20 @@ opt-in test sends 32 MiB in **each direction** over a single TCP connection
 per policy. Two senders run concurrently. A control thread kills and restarts
 the two relays alternately, six times, during the transfer. The test requires
 matching SHA-256 digests, EOF in both directions and a single connection at
-the target. Use `--mode best`, `--mode duplicate` or `--mode adaptive` to try
-just one policy. All sockets use loopback and the senders deliberately pace
-the transfer to exercise continuity during failures.
+the target. Use `--mode` with `best`, `duplicate`, `adaptive`, `stripe` or
+`economy` to try one policy. All sockets use loopback and the senders
+deliberately pace the transfer to exercise continuity during failures.
 
 Run `python3 tests/duplex.py build/flayer --replace` to rotate the relay
 processes and their listening ports six times during the same transfer.
 Each change starts a fresh relay, reloads the entry, waits for both endpoints
 to verify the new path and then retires the previous relay. On loopback all
 relays share a source IP, so the exit's peer rule stays unchanged.
+
+Run `python3 tests/duplex.py build/flayer --quota` to exhaust and refill
+the preferred path's allowance six times while the same connection stays
+open. The standby path carries the stream during each pause. Use this flag
+separately from `--replace`.
 
 ## Small field test on 2026-12-14
 
