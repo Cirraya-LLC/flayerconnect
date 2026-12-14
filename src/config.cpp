@@ -25,6 +25,14 @@ UInt number(std::string_view text, std::type_identity_t<UInt> low,
 }
 
 } // namespace
+Address parse_ip(std::string_view text) {
+    const auto ip = asio::ip::make_address(text);
+    if (ip.is_unspecified() || ip.is_multicast() || (ip.is_v6() && ip.to_v6().is_v4_mapped()) ||
+        (ip.is_v4() && ip.to_v4() == asio::ip::address_v4::broadcast()))
+        throw Error("expected a specific unicast IP address");
+    return ip;
+}
+
 Endpoint parse_endpoint(std::string_view text) {
     auto colon = text.rfind(':');
     if (colon == std::string_view::npos)
@@ -303,6 +311,8 @@ Config read_config(std::istream& input, const std::filesystem::path& root) {
                 c.transport = Protocol::udp;
             else if (key == "transport" && args[0] == "tcp")
                 c.transport = Protocol::tcp;
+            else if (key == "target-source")
+                c.target_source = parse_ip(args[0]);
             else if (key == "key-file")
                 c.key = args[0];
             else if (key == "listen")
@@ -332,6 +342,8 @@ Config read_config(std::istream& input, const std::filesystem::path& root) {
     if (input.bad())
         throw Error("reading config failed");
     c.standby_mask = standby;
+    if (c.target_source && c.role != Role::exit)
+        throw Error("target-source only applies to an exit");
     if ((c.relay_paths || c.relay_limit) &&
         (c.role != Role::rendezvous || !c.relay_paths || !c.relay_limit))
         throw Error("relay-paths and relay-limit must be used together on rendezvous");
@@ -442,6 +454,8 @@ Config read_config(std::istream& input, const std::filesystem::path& root) {
     const bool entry = c.role == Role::entry;
     std::set<Endpoint> listeners;
     for (const auto& [id, address] : c.services) {
+        if (c.target_source && c.target_source->is_v4() != address.address.is_v4())
+            throw Error("target-source must match every target address family");
         if (entry && !listeners.insert(address).second)
             throw Error("services cannot share an entry listener");
         for (const auto& l : c.links)

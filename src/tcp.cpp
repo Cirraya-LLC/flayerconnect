@@ -150,6 +150,15 @@ private:
         auto f = std::make_shared<Stream>(Tcp::socket(io_), route);
         opened(message.policy.service);
         flows_.emplace(message.flow, f);
+        if (cfg_.target_source) {
+            const Tcp::endpoint local(*cfg_.target_source, 0);
+            Error ec;
+            f->socket.open(local.protocol(), ec);
+            if (!ec)
+                f->socket.bind(local, ec);
+            if (ec)
+                return abort(f);
+        }
         f->socket.async_connect(tcp_endpoint(target->second), [this, f](Error ec) {
             if (f->closed)
                 return;

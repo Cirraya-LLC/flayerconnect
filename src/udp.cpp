@@ -113,6 +113,8 @@ private:
         auto address = udp_endpoint(dest->second);
         Error ec;
         f->upstream.open(address.protocol(), ec);
+        if (!ec && cfg_.target_source)
+            f->upstream.bind(Udp::endpoint(*cfg_.target_source, 0), ec);
         if (!ec)
             f->upstream.connect(address, ec);
         if (!ec)

@@ -90,9 +90,10 @@ void Forwarder::relocate(const std::vector<Link>& links) {
 
 void Forwarder::reconfigure(Config&& next) {
     if (cfg_.role != next.role || cfg_.protocol != next.protocol || cfg_.outer() != next.outer() ||
-        cfg_.punches != next.punches || cfg_.mesh_file != next.mesh_file ||
-        cfg_.numbered() != next.numbered() || cfg_.interval != next.interval ||
-        cfg_.key != next.key || cfg_.permit != next.permit || cfg_.mask() != next.mask())
+        cfg_.target_source != next.target_source || cfg_.punches != next.punches ||
+        cfg_.mesh_file != next.mesh_file || cfg_.numbered() != next.numbered() ||
+        cfg_.interval != next.interval || cfg_.key != next.key || cfg_.permit != next.permit ||
+        cfg_.mask() != next.mask())
         throw std::runtime_error("tunnel identity, probe-ms and path IDs require a restart");
     if (Codec(next.key, next.protocol, next.role, next.numbered()).service_id() !=
         codec_.service_id())

@@ -68,6 +68,14 @@ remove its temporary key and configurations. Use `udp` with a UDP service.
 The [TCP test](tests/integration.py) also checks a single 2 MiB stream across
 relay changes without requiring a separate application.
 
+## Keep application sockets across gateway failures
+
+`flayer protect MANIFEST NEW_DIRECTORY` creates private per-process configurations
+and keys. An access process and an origin process retain the application sockets
+while two or more independent ingress/egress pairs carry the encrypted session.
+See the [deployment guide](docs/protect.zh-CN.md) for a loopback example,
+replacement steps and the failure boundaries of the two persistent processes.
+
 ## Choosing paths
 
 | Mode | Behavior |

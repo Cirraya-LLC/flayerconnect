@@ -158,6 +158,12 @@ void configs() {
     const std::string rules =
         "rule 127.0.0.2/32 best 32\nrule 127.0.0.0/24 duplicate 1,32 # fallback\n";
     auto c = parse(base + rules);
+    const std::string fixed = "role exit\nprotocol udp\nkey-file x\nservice 127.0.0.1:9999\npath 1 "
+                              "a 127.0.0.1:5001 127.0.0.1:5002\ntarget-source ";
+    CHECK(parse(fixed + "127.0.0.1").target_source == asio::ip::make_address("127.0.0.1"));
+    for (const auto* ip : {"::1", "0.0.0.0", "224.0.0.1", "bad"})
+        rejects([&] { parse(fixed + ip); });
+    rejects([&] { parse(base + rules + "target-source 127.0.0.1"); });
     const std::string punch = "punch 1 registry.key 127.0.0.1/32 500\n";
     CHECK(parse(base + rules + punch).punches.at(1).refresh == Millis{500});
     CHECK(parse(base + rules + "punch 32 registry.key ::1/128").punches.at(32).refresh ==

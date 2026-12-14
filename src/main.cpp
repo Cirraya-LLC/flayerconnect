@@ -1,5 +1,6 @@
 #include "mesh.hpp"
 #include "permit.hpp"
+#include "protect.hpp"
 #include "rendezvous.hpp"
 #include "transport.hpp"
 
@@ -16,6 +17,7 @@ constexpr auto usage = "Usage: flayer keygen KEY | id KEY | check CONFIG | run C
                        "       flayer forward tcp|udp|both LISTEN TARGET [SOURCE_CIDRS]\n"
                        "       flayer explain CONFIG SOURCE_IP [SERVICE_ID]\n"
                        "       flayer plan MESH_FILE\n"
+                       "       flayer protect MANIFEST NEW_DIRECTORY\n"
                        "       flayer hardware\n"
                        "       flayer --cpu N COMMAND ... (Linux)\n"
                        "       flayer signer PRIVATE_KEY\n"
@@ -56,6 +58,11 @@ int main(int argc, char** argv) {
                       << " buffers_per_class=" << tuning.buffers << " sse2=" << cpu.has_sse2
                       << " avx2=" << cpu.has_avx2 << " avx512f=" << cpu.has_avx512
                       << " neon=" << cpu.has_neon << '\n';
+            return 0;
+        }
+        if (action == "protect" && argc == 4) {
+            protect(argv[2], argv[3]);
+            std::cout << "Created private access, origin and gateway directories\n";
             return 0;
         }
         if (action == "plan" && argc == 3) {

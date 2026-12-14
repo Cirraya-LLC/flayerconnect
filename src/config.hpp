@@ -75,6 +75,7 @@ struct Config {
     Role role{};
     Protocol protocol{};
     std::optional<Protocol> transport;
+    std::optional<Address> target_source;
     std::map<PathId, PunchConfig> punches;
     Mask relay_paths = 0;
     std::optional<std::uint64_t> relay_limit;
@@ -105,6 +106,7 @@ struct Config {
     Mask mask() const;
 };
 
+Address parse_ip(std::string_view text);
 Endpoint parse_endpoint(std::string_view text);
 Source parse_source(const std::string& network);
 Config read_config(std::istream& input, const std::filesystem::path& root = {});
