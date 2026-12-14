@@ -327,10 +327,17 @@ def server_limit(protocol):
 def interface_limit():
     with environment("udp") as (lab, target):
         f = lab.root / "nic.quota"
-        quota("create", f, "300KB", "--interface", DEVICE, "--direction", "tx")
+        # The host loopback device is shared with every local program. Bring
+        # both paths up before establishing the small measurement window.
+        quota("create", f, "1TB", "--interface", DEVICE, "--direction", "tx")
         lab.start("rule 127.0.0.1/32 best 1,2\nquota 1 nic.quota", standby=2)
         with stream(lab, target) as transfer:
             transfer(b"first")
+            window = quota("update", f, "--used", "0", "--limit", "300KB")
+            check(
+                window["limit"] == "300000" and window["interface"] == DEVICE,
+                "wrong interface or measurement window",
+            )
             # Traffic from another program, unrelated to the tunnel.
             with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as other:
                 other.settimeout(2)
@@ -346,7 +353,7 @@ def interface_limit():
                 int(report["used"]) >= 360000 and report["blocked"] == "1",
                 "missed external traffic",
             )
-            quota("update", f, "--limit", "5GB")
+            quota("update", f, "--limit", "1TB")
             lab.exit.wait("peer-quota paths=0")
             lab.entry.wait("path-up id=1 ", 2)
             transfer(b"restored")
