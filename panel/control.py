@@ -391,7 +391,7 @@ class Console:
             elif action == "reload" and not self.sessions:
                 node.reload()
             elif action == "refresh":
-                node.refresh()
+                node.refresh(require_sample=True)
             elif action in ("path", "replace-ip"):
                 self.change_path(node, body)
             elif action in ("quota-save", "quota-attach", "quota-info", "quota-remove"):

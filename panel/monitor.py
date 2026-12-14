@@ -528,15 +528,29 @@ class Node:
                 raise Problem("请先启动进程")
             self.process.send_signal(signal.SIGHUP)
 
-    def refresh(self):
+    def refresh(self, *, require_sample=False):
         with self.cv:
             if self.status != "running":
+                if require_sample and self.status == "failed":
+                    raise Problem("进程已退出，请检查事件记录后重新启动")
                 return
             before = self.samples
-            self.request()
-            self.cv.wait_for(
-                lambda: self.samples > before or self.status != "running", timeout=1
-            )
+            # Startup, polling and manual requests can coalesce into a single
+            # SIGUSR1. Retry once within the original one-second wait budget.
+            for _ in range(2):
+                self.request()
+                if self.cv.wait_for(
+                    lambda: self.samples > before or self.status != "running",
+                    timeout=0.5,
+                ):
+                    break
+            # A post-reload sample is best effort. A late snapshot must not
+            # turn a successful configuration change into a rollback.
+            if require_sample:
+                if self.status != "running":
+                    raise Problem("进程已退出，请检查事件记录后重新启动")
+                if self.samples == before:
+                    raise Problem("未收到新的进程状态，请检查进程或稍后刷新")
 
     def stop(self):
         with self.cv:

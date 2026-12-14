@@ -5,6 +5,7 @@ import http.client
 import json
 import os
 import select
+import signal
 import socket
 import subprocess
 import sys
@@ -263,9 +264,59 @@ def mapping(binary):
         ui = Session(stack, binary, f"ports={path}")
         ui.command("refresh", "ports")
         current = ui.request()["current"]
+        check(
+            current["status"] == "running" and current.get("map"),
+            f"missing port snapshot, status={current['status']} stamp={current['stamp']}",
+        )
         check(current["map"][0]["target_port"] == target, "forward metadata")
         check(not current["edit"], "unexpected file editing permission")
         ui.command("path", "ports", 409, settings={}, revision=current["revision"])
+
+
+def delayed_snapshot(binary):
+    sys.path.insert(0, str(PANEL.parent))
+    try:
+        from control import Console
+        from monitor import Problem
+    finally:
+        sys.path.pop(0)
+    with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
+        port, target = ports(socket.SOCK_STREAM, 2)
+        path = Path(tmp) / "ports"
+        path.write_text(f"role forward\nmap tcp {LOCAL}:{port} {LOCAL}:{target}\n")
+        console = Console(binary, {"ports": path}, None, False)
+        stack.callback(console.close)
+        node = console.nodes["ports"]
+        send = node.request
+        calls = 0
+
+        def delayed():
+            nonlocal calls
+            calls += 1
+            if calls > 2:  # Skip the startup request and the first manual request.
+                send()
+
+        action = {"node": "ports", "action": "refresh"}
+        node.request = delayed
+        node.start()
+        console.action(action)
+        node.request = send
+        check(calls == 3 and node.samples == 1, "missed initial snapshot")
+        check(node.describe(True)["map"][0]["target_port"] == target, "wrong port")
+        node.process.send_signal(signal.SIGSTOP)
+        try:
+            os.waitpid(node.process.pid, os.WUNTRACED)
+            try:
+                console.action(action)
+            except Problem as exc:
+                check("未收到新的进程状态" in str(exc), "wrong refresh diagnostic")
+            else:
+                raise AssertionError("stale snapshot reported as fresh")
+            check(node.samples == 1 and node.describe(True)["map"], "lost prior sample")
+        finally:
+            node.process.send_signal(signal.SIGCONT)
+        console.action(action)
+        check(node.samples > 1, "no sample after resume")
 
 
 def relays(binary):
@@ -479,6 +530,6 @@ def quick(binary):
 
 
 if __name__ == "__main__":
-    for test in (quick, demo, edit, mapping, relays, server_quotas):
+    for test in (quick, demo, edit, mapping, delayed_snapshot, relays, server_quotas):
         test(Path(sys.argv[1]).resolve())
         print(test.__name__, "OK")
