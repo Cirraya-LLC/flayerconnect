@@ -34,7 +34,7 @@ if(BUILD_TESTING)
     add_executable(flayer_tests tests/core.cpp)
     target_link_libraries(flayer_tests PRIVATE flayer_core)
     add_test(NAME core COMMAND flayer_tests)
-    find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
+    find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
     function(flayer_test name)
         add_test(NAME ${name}
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration.py"
@@ -45,5 +45,9 @@ if(BUILD_TESTING)
     flayer_test(tcp)
     flayer_test(blackhole)
     flayer_test(policy)
+    add_test(NAME metered_loopback
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/path_smoke.py"
+                "$<TARGET_FILE:flayer>")
+    set_tests_properties(metered_loopback PROPERTIES TIMEOUT 20 RUN_SERIAL TRUE)
 endif()
 install(TARGETS flayer RUNTIME DESTINATION bin)
