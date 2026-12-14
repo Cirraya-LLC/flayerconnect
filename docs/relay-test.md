@@ -9,7 +9,7 @@ application server.
 From the project root after building, run
 
 ```sh
-ctest --test-dir build -R '^(udp|tcp|blackhole|policy|metered_loopback)$' -V
+ctest --test-dir build -V
 ```
 
 The tests use ephemeral loopback ports, temporary service keys and ordinary
@@ -28,20 +28,37 @@ unprivileged processes. They do not change host routes or firewall rules.
   It expects no delivery.
 - `quota` checks the exact transmit counter when a path runs out of credit and
   verifies that the record that crossed the boundary arrives on the other path.
+- `standby` keeps the otherwise best-scoring relay out of the ordinary
+  pool. It samples both endpoints' live byte counters before the outage,
+  during failover and after recovery. Only the outage adds flow bytes on the
+  standby path.
+- `idle_tcp` and `idle_udp` wake from a 10-second idle probe schedule with
+  one relay already stalled or gone. They check fast detection on wake and
+  continuity through the remaining relay. In both cases the mode is adaptive.
+- `latency` delays one loopback path by 85 ms each way in a Python fixture.
+  Both relays remain available. The endpoints must change primary from 1 to
+  2 and back to 1, and return to a single path after each overlap.
+- `permit` changes the allowed paths of a live TCP stream and then revokes
+  the remaining one. It checks tampering, service binding, old and conflicting
+  revisions across restarts, and a damaged state file. `expiry` tests expiry
+  and renewal with UDP.
 - `concurrent` exercises 12 simultaneous TCP streams, including independent
   half-closes, while one relay disappears.
 - `users` uses three Linux loopback addresses on one entry. It checks independent
   route sets, default denial, and the surviving client's original target socket.
 - `metered_loopback` runs the small field-test fixture below on the local machine.
-  The other tests use the C++ relay.
+  All scenarios except this fixture and the delayed leg of `latency` use the
+  native relay where a relay is needed.
 
 ## Small field test on 2026-12-14
 
-The runtime came from commit `27abdfd`. A single Linux host ran the C++ entry
-and exit in separate processes. Two remote hosts ran temporary Python datagram
-relays with fixed peer tuples and no service key. Each packet travelled from the
-endpoint host to a remote relay and back. The two legs shared the endpoint host
-and its network. No assumption of physical path independence was tested.
+The runtime came from commit `27abdfd`, before the optional standby policy,
+idle probe schedule, endpoint budgets and signed permits were added. A single
+Linux host ran the C++ entry and exit in separate processes. Two remote hosts
+ran temporary Python datagram relays with fixed peer tuples and no service key.
+Each packet travelled from the endpoint host to a remote relay and back. The
+two legs shared the endpoint host and its network. No assumption of physical
+path independence was tested.
 
 Both relays initially passed copies. Relay A then silently dropped traffic after
 forwarding six data frames. Three numbered requests went through before the cut,

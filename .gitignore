@@ -4,6 +4,7 @@ CMakeUserPresets.json
 compile_commands.json
 *.key
 *.permit
+*.permit.new
 *.permit-state
 *.permit-state.*
 *.local.conf

@@ -2,17 +2,65 @@
 
 # FlayerConnect
 
-FlayerConnect is an experimental C++23 networking project for forwarding traffic over
-independently managed paths. Endpoints choose their own routes from an explicit set
-of peers. The first milestone tests whether a session can survive a relay failure.
+[中文配置与运行指南](docs/guide.zh-CN.md) · [Relay outage experiment](docs/relay-test.md)
 
-## Build and test
+FlayerConnect forwards a local TCP or UDP port over a pool of encrypted paths.
+An entry and an exit keep the application sockets open while relays fail, recover
+or trade places. Each endpoint measures and selects paths locally. A relay has
+two fixed peers and no service key. No online controller is required.
 
-Use CMake 3.22+, a C++23 compiler, standalone Asio, pkg-config and libsodium 1.0.18+.
-Build on macOS or Linux.
+This is a **research prototype** for trusted endpoints. Application sockets are
+loopback-only. Peer addresses are configured in advance. A live route can protect
+against a relay failure. Losing the entry, exit, target application or all paths
+can still interrupt service.
+
+## Try it locally
+
+Use CMake 3.22+, Ninja, a C++23 compiler, standalone Asio, pkg-config and
+libsodium 1.0.18+. The tests and demo use Python 3.10+ from the standard library.
+
+- On Debian 13, install `g++ cmake ninja-build pkg-config libasio-dev libsodium-dev python3`.
+- On macOS, use the Xcode command line tools and `brew install cmake ninja pkgconf asio libsodium python`.
 
 ```sh
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 ctest --test-dir build --output-on-failure
 ```
+
+All CTest scenarios use loopback. For an instrumented debug build, use a new
+build directory with `-DCMAKE_BUILD_TYPE=Debug -DFLAYER_SANITIZE=ON`.
+
+With a service already running on `127.0.0.1:8080`, forward another local port
+through two independent relay processes.
+
+```sh
+python3 examples/loopback.py tcp 18080 8080
+```
+
+Connect a client to `127.0.0.1:18080`. While it stays connected, enter `1` to
+stop the first relay, `1` again to bring it back, then `2` to stop the other.
+Enter `s` for per-path health and traffic counters, or `q` to stop the demo and
+remove its temporary key and configurations. Use `udp` with a UDP service.
+The [TCP test](tests/integration.py) also checks a single 2 MiB stream across
+relay changes without requiring a separate application.
+
+## Choosing paths
+
+| Mode | Behavior |
+| --- | --- |
+| `best` | Pick one healthy path using smoothed probe RTT, probe loss and a configured penalty. |
+| `duplicate` | Send two copies when two eligible failure domains are available. Deduplicate at the receiver. |
+| `adaptive` | Add a copy for the first second after selection or a primary change, and while probe loss is elevated. |
+
+Try `--mode adaptive` or `--standby 2` with the demo. A standby path carries
+only probes while any permitted ordinary path is healthy. This saves traffic
+at the cost of a detection window. UDP packets sent during that window can
+be lost. Each endpoint can also limit encrypted bytes sent per path and
+probe less often when no flows are open.
+
+Entry rules select a pool and mode by source CIDR. Optional signed permits
+let a locally trusted issuer narrow or revoke access to paths without an
+online lookup. Both the peer list and the initial trust configuration are
+local. The [guide](docs/guide.zh-CN.md) covers configuration, counter semantics,
+offline authorization and the protocol's limits.
