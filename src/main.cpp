@@ -3,6 +3,7 @@
 #include "mesh.hpp"
 #include "permit.hpp"
 #include "protect.hpp"
+#include "quota.hpp"
 #include "rendezvous.hpp"
 #include "transport.hpp"
 #include "udp_batch.h"
@@ -24,6 +25,7 @@ constexpr auto usage =
     "       flayer keygen KEY | id KEY | check CONFIG | run CONFIG\n"
     "       flayer forward tcp|udp|both LISTEN TARGET [SOURCE_CIDRS]\n"
     "       flayer explain CONFIG SOURCE_IP [SERVICE_ID]\n"
+    "       flayer quota create FILE LIMIT | update FILE [OPTIONS] | show FILE\n"
     "       flayer plan MESH_FILE\n"
     "       flayer pair MANIFEST NEW_DIRECTORY\n"
     "       flayer protect MANIFEST NEW_DIRECTORY\n"
@@ -61,6 +63,8 @@ int main(int argc, char** argv) {
         if (sodium_init() < 0)
             throw std::runtime_error("libsodium initialization failed");
         const std::string_view action(argv[1]);
+        if (action == "quota")
+            return quota_command(argc, argv);
         if (action == "menu" || action == "gui")
             launch_console(action == "gui", argc, argv);
         if (action == "ips" && argc == 2) {

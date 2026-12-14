@@ -334,6 +334,8 @@ private:
                                      return;
                                  if (error || !receiver_.incoming(p->input))
                                      return close(p);
+                                 if (pipe_ != p)
+                                     return;
                                  p->last_received = Clock::now();
                                  read(p);
                              });
@@ -369,13 +371,14 @@ private:
 
 class UdpRelay final : public Relay {
 public:
-    UdpRelay(Loop& io, const Config& c)
-        : socket_(io, udp_endpoint(c.listen)), left_(udp_endpoint(c.left)),
-          right_(udp_endpoint(c.right)) {
+    UdpRelay(Loop& io, const Config& c, std::shared_ptr<Quotas> shared)
+        : Relay(c, std::move(shared)), socket_(io, udp_endpoint(c.listen)),
+          left_(udp_endpoint(c.left)), right_(udp_endpoint(c.right)) {
         socket_.non_blocking(true);
         receive();
     }
     void report() const override {
+        quotas_->report(std::cout);
         std::cout << "summary relayed=" << stats_.packets << " rejected=" << stats_.rejected
                   << " bytes=" << stats_.bytes << " errors=" << stats_.failed
                   << " batches=" << stats_.batches << " batch_peak=" << stats_.peak << '\n';
@@ -390,6 +393,9 @@ public:
 private:
 #if defined(FLAYER_BATCH_UDP)
     void pump() {
+        // The quota may have been attached after async_wait started.
+        if (!quotas_->empty())
+            return receive();
         switch (fc_udp_pump(batch_.get(), socket_.native_handle(), enabled_, left_.data(),
                             right_.data(), &stats_)) {
         case FC_UDP_MORE:
@@ -408,7 +414,7 @@ private:
 #endif
     void receive() {
 #if defined(FLAYER_BATCH_UDP)
-        if (batch_) {
+        if (batch_ && quotas_->empty()) {
             socket_.async_wait(Udp::socket::wait_read, [this](Error ec) {
                 if (!ec)
                     pump();
@@ -420,14 +426,17 @@ private:
 #endif
         socket_.async_receive_from(asio::buffer(buf_), from_, [this](Error ec, std::size_t n) {
             if (enabled_ && !ec && (from_ == left_ || from_ == right_) && n >= overhead &&
-                n < buf_.size()) {
+                n < buf_.size() && (!quotas_->server() || quotas_->server()->spend(n, n))) {
                 socket_.send_to(asio::buffer(buf_.data(), n), from_ == left_ ? right_ : left_, 0,
                                 ec);
                 if (!ec) {
                     ++stats_.packets;
                     stats_.bytes += n;
-                } else
+                } else {
+                    if (auto* q = quotas_->server())
+                        q->refund(n);
                     ++stats_.failed;
+                }
             } else
                 ++stats_.rejected;
             if (ec != asio::error::operation_aborted)
@@ -450,13 +459,14 @@ class TcpRelay final : public Relay {
     using Ptr = std::shared_ptr<Pair>;
 
 public:
-    TcpRelay(Loop& io, const Config& c)
-        : io_(io), acceptor_(io, tcp_endpoint(c.listen)), peer_(c.left.address),
-          target_(tcp_endpoint(c.right)), source_(c.listen.address),
+    TcpRelay(Loop& io, const Config& c, std::shared_ptr<Quotas> shared)
+        : Relay(c, std::move(shared)), io_(io), acceptor_(io, tcp_endpoint(c.listen)),
+          peer_(c.left.address), target_(tcp_endpoint(c.right)), source_(c.listen.address),
           pin_source_(c.role == Role::transit) {
         accept();
     }
     void report() const override {
+        quotas_->report(std::cout);
         std::cout << "summary bytes=" << bytes_ << " active=" << bool(pair_) << '\n';
     }
     void configure(const Leg& leg) override {
@@ -472,7 +482,8 @@ public:
 private:
     void accept() {
         acceptor_.async_accept([this](Error ec, Tcp::socket sock) {
-            if (enabled_ && !ec && !pair_ && sock.remote_endpoint(ec).address() == peer_ && !ec) {
+            if (enabled_ && !ec && !pair_ && sock.remote_endpoint(ec).address() == peer_ && !ec &&
+                (!quotas_->server() || quotas_->server()->available())) {
                 pair_ = std::make_shared<Pair>(std::move(sock), io_);
                 if (pin_source_) {
                     pair_->right.open(target_.protocol(), ec);
@@ -512,7 +523,7 @@ private:
         auto& source = up ? p->left : p->right;
         source.async_read_some(
             asio::buffer(up ? p->up : p->down), [this, p, up](Error ec, std::size_t n) {
-                if (ec)
+                if (ec || (quotas_->server() && !quotas_->server()->spend(n, n)))
                     return close(p);
                 auto& dest = up ? p->right : p->left;
                 asio::async_write(dest, asio::buffer((up ? p->up : p->down).data(), n),
@@ -541,9 +552,9 @@ std::unique_ptr<Transport> connect_link(Loop& io, const Config& c, const Link& l
         return std::make_unique<UdpLink>(io, c, link, std::move(receiver));
     return std::make_unique<TcpLink>(io, c, link, std::move(receiver));
 }
-std::unique_ptr<Relay> make_relay(Loop& io, const Config& c) {
+std::unique_ptr<Relay> make_relay(Loop& io, const Config& c, std::shared_ptr<Quotas> shared) {
     if (c.protocol == Protocol::udp)
-        return std::make_unique<UdpRelay>(io, c);
-    return std::make_unique<TcpRelay>(io, c);
+        return std::make_unique<UdpRelay>(io, c, std::move(shared));
+    return std::make_unique<TcpRelay>(io, c, std::move(shared));
 }
 } // namespace flayer

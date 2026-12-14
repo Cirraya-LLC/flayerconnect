@@ -236,8 +236,8 @@ Config read_config(std::istream& input, const std::filesystem::path& root) {
         try {
             const auto count = args.size();
             if (key != "path" && key != "via" && key != "punch" && key != "limit" &&
-                key != "weight" && key != "carrier" && key != "carrier-file" && key != "rule" &&
-                key != "service" && key != "map" && !fields.insert(key).second)
+                key != "quota" && key != "weight" && key != "carrier" && key != "carrier-file" &&
+                key != "rule" && key != "service" && key != "map" && !fields.insert(key).second)
                 throw Error("repeated option");
             if (key == "map" && (count == 3 || count == 4)) {
                 add_map(c.direct, args[0], args[1], args[2], count == 4 ? args[3] : "");
@@ -248,6 +248,9 @@ Config read_config(std::istream& input, const std::filesystem::path& root) {
                     !c.carriers.emplace(args[0], Policy{mode_for(args[1]), parse_paths(args[2])})
                          .second)
                     throw Error("invalid or duplicate carrier");
+            } else if (key == "quota" && count == 2) {
+                const auto paths = args[0] == "all" ? Mask{} : parse_paths(args[0]);
+                c.quotas.push_back({paths, (root / args[1]).lexically_normal()});
             } else if (key == "limit" && count == 2) {
                 if (!limits
                          .emplace(number<PathId>(args[0], 1, max_paths),
@@ -429,10 +432,28 @@ Config read_config(std::istream& input, const std::filesystem::path& root) {
         } else if (!c.self.empty() || !c.identity.empty())
             throw Error("only a transit node may declare self and identity-file");
         configure_mesh(c, root);
-        if (c.role == Role::transit)
-            return c;
     } else if (!c.self.empty() || !c.identity.empty() || c.role == Role::transit)
         throw Error("transit identity requires mesh-file");
+    if (!c.quotas.empty()) {
+        if (c.role == Role::forward)
+            throw Error("quota requires a tunnel or relay");
+        const bool endpoint = c.role == Role::entry || c.role == Role::exit;
+        Mask seen = 0;
+        std::set<std::filesystem::path> files;
+        for (auto& binding : c.quotas) {
+            if (!endpoint && binding.paths)
+                throw Error("server quota requires all");
+            if (!binding.paths)
+                binding.paths = endpoint ? c.mask() : ~Mask{};
+            if (!binding.paths || (endpoint && (binding.paths & ~c.mask())))
+                throw Error("quota refers to an unknown path");
+            if ((binding.paths & seen) || !files.insert(binding.file).second)
+                throw Error("overlapping quota or duplicate quota file, group paths with commas");
+            seen |= binding.paths;
+        }
+    }
+    if (c.role == Role::transit)
+        return c;
     for (auto& rule : c.rules)
         if (rule.all)
             rule.policy.allowed = c.mask();
@@ -559,6 +580,10 @@ Config load_config(const std::filesystem::path& path) {
     if (!input)
         throw Error("cannot open config");
     auto c = read_config(input, path.parent_path());
+    if (!c.quotas.empty()) {
+        // Validate without sampling or changing the accounting period.
+        const Quotas check(c.quotas);
+    }
     if (!c.carrier_files.empty()) {
         for (auto& file : c.carrier_files)
             if (file.is_relative())

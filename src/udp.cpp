@@ -98,6 +98,12 @@ private:
         select(f.route, f.last);
         sent(f.route.policy.service, bytes.size());
         if (entry() && !paired()) {
+            // A budget stop must not turn into a delayed datagram when an
+            // operator tops up a previously exhausted tunnel.
+            if (!has_budget(f.route.policy)) {
+                ++rejected_;
+                return;
+            }
             if (waiting_.size() < startup_limit)
                 waiting_.push_back(
                     {f.last + startup_wait, f.route.id, Bytes(bytes.begin(), bytes.end())});
@@ -113,7 +119,8 @@ private:
     void drain_waiting(Time now) {
         std::erase_if(waiting_, [&](const Waiting& item) {
             const auto it = flows_.find(item.flow);
-            if (now >= item.deadline || it == flows_.end() || !allowed(it->second->route.policy)) {
+            if (now >= item.deadline || it == flows_.end() || !allowed(it->second->route.policy) ||
+                !has_budget(it->second->route.policy)) {
                 ++rejected_;
                 return true;
             }

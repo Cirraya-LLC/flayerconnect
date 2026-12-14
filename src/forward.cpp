@@ -7,8 +7,8 @@
 
 namespace flayer {
 Forwarder::Forwarder(Loop& io, const Config& cfg)
-    : io_(io), cfg_(cfg), codec_(cfg.key, cfg.protocol, cfg.role, cfg.numbered(), cfg.cipher),
-      timer_(io) {
+    : io_(io), cfg_(cfg), quotas_(cfg.quotas),
+      codec_(cfg.key, cfg.protocol, cfg.role, cfg.numbered(), cfg.cipher), timer_(io) {
     enabled_ = cfg_.eligible();
     const auto assigned = cfg_.ip_pool ? assigned_paths(cfg_.links) : cfg_.mask();
     for (auto& l : cfg_.links) {
@@ -28,19 +28,27 @@ Forwarder::Forwarder(Loop& io, const Config& cfg)
              },
              [this, i](std::size_t n) {
                  check_expiry();
-                 return room(i, n);
+                 return room(i, n) && claim(i, n, 0);
              },
              [this, i](std::size_t tx, std::size_t rx) {
+                 if (rx && !claim(i, 0, rx))
+                     return false;
                  auto& usage = usage_[i];
                  usage.tx += tx;
                  usage.controls += tx;
                  usage.rx += rx;
                  usage.control_rx += rx;
+                 return true;
+             },
+             [this, i](std::size_t n) {
+                 if (auto* q = quotas_[paths_[i].id])
+                     q->refund(n);
              }}));
         if (!l.available || !(enabled_ & bit(l.path.id)))
             links_.back()->enable(false);
     }
     table_.configure(paths_);
+    refresh_quotas();
     next_interfaces_ = Clock::now() + Millis{1000};
     for (const auto& [id, address] : cfg_.services)
         ports_.try_emplace(id);
@@ -81,7 +89,7 @@ void Forwarder::change_link(std::size_t i, const Link& link, Mask active) {
     clear_early();
     down(i);
     links_[i]->set_peer(link.peer);
-    links_[i]->enable(link.available && (active & bit(link.path.id)));
+    links_[i]->enable(link.available && (active & ~paused_ & bit(link.path.id)));
     original.bind = link.bind;
     original.peer = link.peer;
     original.available = link.available;
@@ -120,7 +128,7 @@ void Forwarder::refresh_addresses(Time now) {
         l.available = present;
         clear_early();
         down(i);
-        links_[i]->enable(present && (enabled_ & b));
+        links_[i]->enable(present && (enabled_ & ~paused_ & b));
         paths_[i].loss = paths_[i].rtt_ms = 0;
         std::cout << (present ? "ip-found" : "ip-missing") << " id=" << +l.path.id << '\n';
         if (enabled_ & b) {
@@ -168,7 +176,9 @@ void Forwarder::reconfigure(Config&& next) {
             throw std::runtime_error("cannot replace a permitted path during reload");
         std::iter_swap(next.links.begin() + static_cast<std::ptrdiff_t>(i), match);
     }
+    Quotas quotas(next.quotas);
     remap(next);
+    quotas_ = std::move(quotas);
     clear_early();
     for (std::size_t i = 0; i < paths_.size(); ++i) {
         const auto& link = next.links[i];
@@ -191,6 +201,7 @@ void Forwarder::reconfigure(Config&& next) {
     table_.configure(paths_);
     rank_dirty_ = true;
     cfg_ = std::move(next);
+    refresh_quotas();
     if (cfg_.ip_pool) {
         const auto grant =
             permit_ ? (unix_seconds() < permit_->expires ? permit_->allowed : Mask{}) : cfg_.mask();
@@ -218,7 +229,7 @@ void Forwarder::apply(Mask enabled) {
             continue;
         if (!(enabled & path))
             down(i);
-        links_[i]->enable(cfg_.links[i].available && (enabled & path) != 0);
+        links_[i]->enable(cfg_.links[i].available && (enabled & ~paused_ & path) != 0);
     }
 }
 
@@ -276,11 +287,101 @@ std::size_t Forwarder::wire_bytes(std::size_t size) const {
     return size + (cfg_.outer() == Protocol::tcp ? 2u : 0u);
 }
 
-// The cap is local to this process and covers encrypted records, including
-// probes and the stream length prefix. It is not an estimate of provider billing.
+bool Forwarder::claim(std::size_t i, std::size_t tx, std::size_t rx) {
+    auto* q = quotas_[paths_[i].id];
+    if (!q || q->spend(tx, rx))
+        return true;
+    pause_group(q);
+    return false;
+}
+
+void Forwarder::pause_group(Quota* q) {
+    for (std::size_t i = 0; i < paths_.size(); ++i) {
+        const auto id = paths_[i].id;
+        if (quotas_[id] != q || (paused_ & bit(id)))
+            continue;
+        paused_ |= bit(id);
+        down(i);
+        links_[i]->enable(false);
+        notices_ = 3;
+        next_notice_ = {};
+        std::cout << "quota-paused id=" << +id << '\n';
+    }
+}
+
+void Forwarder::refresh_quotas() {
+    for (std::size_t i = 0; i < paths_.size(); ++i) {
+        const auto id = paths_[i].id;
+        auto* q = quotas_[id];
+        if (q && !q->available()) {
+            if (!(paused_ & bit(id)))
+                pause_group(q);
+        } else if (paused_ & bit(id)) {
+            paused_ &= ~bit(id);
+            links_[i]->enable(cfg_.links[i].available && (enabled_ & bit(id)));
+            next_probe_ = {};
+            warmup_probes_ = 4;
+            notices_ = 3;
+            next_notice_ = {};
+            std::cout << "quota-restored id=" << +id << '\n';
+        }
+    }
+}
+
+// This is a short, authenticated withdrawal, not an authorization grant.
+// A lost resume, a restarted peer or two simultaneous withdrawals must
+// never permanently silence a usable route.
+void Forwarder::peer_pause(Mask paused, Time now) {
+    peer_resume_ = now + std::chrono::seconds{30};
+    if (peer_paused_ == paused)
+        return;
+    const auto changed = peer_paused_ ^ paused;
+    peer_paused_ = paused;
+    for (std::size_t i = 0; i < paths_.size(); ++i)
+        if (bit(paths_[i].id) & changed)
+            down(i);
+    next_probe_ = {};
+    warmup_probes_ = 4;
+    std::cout << "peer-quota paths=" << paused << '\n';
+}
+void Forwarder::notify_peer(Time now) {
+    if ((!paused_ && !notices_) || !remote_ || now < next_notice_)
+        return;
+    const auto withdrawn = paused_;
+    // One live leg is enough. Prefer regular paths to standby.
+    for (bool backup : {false, true}) {
+        for (std::size_t i = 0; i < paths_.size(); ++i) {
+            const auto& path = paths_[i];
+            if (!path.live || path.standby != backup || ((paused_ | peer_paused_) & bit(path.id)))
+                continue;
+            if (!transmit(i, Frame{Kind::pause,
+                                   local_,
+                                   *remote_,
+                                   0,
+                                   ++notice_sent_,
+                                   {Mode::best, withdrawn},
+                                   {}})) {
+                if (paused_ != withdrawn)
+                    return;
+                continue;
+            }
+            if (notices_)
+                --notices_;
+            next_notice_ = now + std::chrono::seconds{notices_ ? 1 : 10};
+            return;
+        }
+    }
+}
+
+// The original per-process limit and the persistent shared quota are
+// independent. Both must allow this record before we enqueue it.
 bool Forwarder::room(std::size_t i, std::size_t size) {
-    if (!cfg_.links[i].available || !(enabled_ & bit(paths_[i].id)))
+    if (!cfg_.links[i].available || !(enabled_ & ~paused_ & bit(paths_[i].id)))
         return false;
+    if (auto* q = quotas_[paths_[i].id]; q && !q->fits(size)) {
+        pause_group(q);
+        return false;
+    }
     auto& usage = usage_[i];
     if (usage.exhausted)
         return false;
@@ -296,12 +397,15 @@ bool Forwarder::room(std::size_t i, std::size_t size) {
 
 bool Forwarder::transmit(std::size_t i, const Frame& frame, std::span<const Byte> data) {
     const auto size = wire_bytes(overhead + data.size()) + links_[i]->extra();
-    if (!room(i, size))
+    if (!room(i, size) || !claim(i, size, 0))
         return false;
     auto packet = buffers_.acquire(size - links_[i]->extra());
     codec_.seal_into(paths_[i].id, frame, data, packet, cfg_.outer() == Protocol::tcp);
-    if (!links_[i]->send(std::move(packet)))
+    if (!links_[i]->send(std::move(packet))) {
+        if (auto* q = quotas_[paths_[i].id])
+            q->refund(size);
         return false;
+    }
     usage_[i].tx += size;
     usage_[i].payload += data.size();
     if (frame.kind == Kind::ping || frame.kind == Kind::pong)
@@ -313,6 +417,11 @@ void Forwarder::heartbeat() {
     check_expiry();
     const auto now = Clock::now();
     refresh_addresses(now);
+    if (!quotas_.empty() || paused_)
+        refresh_quotas();
+    if (peer_paused_ && now >= peer_resume_)
+        peer_pause(0, now);
+    notify_peer(now);
     if (!early_.empty())
         drain_early(now);
     const bool idle = cfg_.idle_interval > cfg_.interval && !warmup_probes_ && !has_flows();
@@ -342,7 +451,8 @@ void Forwarder::probe(Time now) {
     if (any_live())
         pinned_through_ = ping_;
     for (std::size_t i = 0; i < paths_.size(); ++i) {
-        if (!room(i, wire_bytes(overhead) + links_[i]->extra()))
+        if ((peer_paused_ & bit(paths_[i].id)) ||
+            !room(i, wire_bytes(overhead) + links_[i]->extra()))
             continue;
         links_[i]->maintain(now);
         auto& path = paths_[i];
@@ -382,8 +492,9 @@ void Forwarder::drain_early(Time now) {
 bool Forwarder::incoming(std::size_t i, std::span<const Byte> packet) {
     check_expiry();
     auto& path = paths_[i];
-    usage_[i].rx += wire_bytes(packet.size()) + links_[i]->extra();
-    if (!cfg_.links[i].available || !(enabled_ & bit(path.id))) {
+    const auto size = wire_bytes(packet.size()) + links_[i]->extra();
+    usage_[i].rx += size;
+    if (!cfg_.links[i].available || !(enabled_ & ~paused_ & bit(path.id)) || !claim(i, 0, size)) {
         ++rejected_;
         return false;
     }
@@ -406,8 +517,15 @@ bool Forwarder::incoming(std::size_t i, std::span<const Byte> packet) {
         ++rejected_;
         return true;
     }
+    if (f->kind == Kind::pause) {
+        if (!remote_ || changed || f->serial <= notice_seen_ || (f->policy.allowed & ~cfg_.mask()))
+            return true;
+        notice_seen_ = f->serial;
+        peer_pause(f->policy.allowed, Clock::now());
+        return true;
+    }
     if (f->kind == Kind::pong) {
-        if (usage_[i].exhausted)
+        if (usage_[i].exhausted || (peer_paused_ & bit(path.id)))
             return true;
         // Only a response to a probe issued after all paths went down can
         // replace the paired epoch. The local epoch and probe sequence stay
@@ -420,12 +538,16 @@ bool Forwarder::incoming(std::size_t i, std::span<const Byte> packet) {
             if (changed) {
                 clear_early();
                 forget_peer();
+                notice_seen_ = 0;
+                peer_pause(0, Clock::now());
                 for (std::size_t other = 0; other < paths_.size(); ++other)
                     if (other != i)
                         down(other);
                 warmup_probes_ = 4;
                 std::cout << "peer-restarted\n";
             }
+            if ((!remote_ || changed) && paused_)
+                next_notice_ = {};
             remote_ = f->source;
             pinned_through_ = ping_;
             if (!live)
@@ -465,7 +587,7 @@ bool Forwarder::incoming(std::size_t i, std::span<const Byte> packet) {
 bool Forwarder::select(Route& flow, Time now) {
     check_expiry();
     Policy effective = flow.policy;
-    effective.allowed &= enabled_;
+    effective.allowed &= enabled_ & ~paused_ & ~peer_paused_;
     if (rank_dirty_) {
         table_.rank(paths_);
         rank_dirty_ = false;
@@ -500,6 +622,8 @@ void Forwarder::send(Route& route, Kind kind, std::uint64_t serial, std::span<co
                 break;
             attempted |= bit(id);
             const auto i = table_.index(id);
+            if (notices_)
+                notify_peer(Clock::now());
             if (paths_[i].live &&
                 transmit(i, Frame{kind, local_, *remote_, route.id, serial, route.policy, {}},
                          data)) {
@@ -531,12 +655,31 @@ void Forwarder::send(Route& route, Kind kind, std::uint64_t serial, std::span<co
         ++failed_;
         return;
     }
+    if (notices_)
+        notify_peer(Clock::now());
     Frame f{kind, local_, *remote_, route.id, serial, route.policy, {}};
     unsigned sent = 0;
     for (Mask b = mask; b; b &= b - 1) {
         const auto i = table_.index(static_cast<PathId>(std::countr_zero(b) + 1));
         if (paths_[i].live && transmit(i, f, data))
             ++sent;
+    }
+    // Another local worker may claim the last bytes after preflight.
+    // Retry only when a quota actually removed a candidate. The set
+    // shrinks on each retry, even for a collection of exhausted pools.
+    Mask attempted = mask;
+    while (!sent && (mask & paused_)) {
+        select(route, Clock::now());
+        mask = route.choice.mask() & ~attempted;
+        if (!mask)
+            break;
+        attempted |= mask;
+        notify_peer(Clock::now());
+        for (Mask b = mask; b; b &= b - 1) {
+            const auto i = table_.index(static_cast<PathId>(std::countr_zero(b) + 1));
+            if (paths_[i].live && transmit(i, f, data))
+                ++sent;
+        }
     }
     if (!sent)
         ++failed_;
@@ -555,6 +698,7 @@ void Forwarder::report_route(const Route& r, const Address& client) const {
 
 void Forwarder::report() const {
     report_flows();
+    quotas_.report(std::cout);
     for (const auto& [id, stats] : ports_)
         std::cout << "service id=" << id << " active=" << stats.active << " opened=" << stats.opened
                   << " input_bytes=" << stats.sent << " delivered_bytes=" << stats.delivered
@@ -578,6 +722,8 @@ void Forwarder::report() const {
         std::cout << '\n';
         std::cout << "traffic id=" << +path.id << " tx_bytes=" << usage.tx
                   << " rx_bytes=" << usage.rx << " exhausted=" << usage.exhausted
+                  << " quota_blocked=" << bool(paused_ & bit(path.id))
+                  << " peer_blocked=" << bool(peer_paused_ & bit(path.id))
                   << " tx_probe_bytes=" << usage.probes
                   << " tx_flow_bytes=" << usage.tx - usage.probes - usage.controls
                   << " tx_punch_bytes=" << usage.controls << " rx_punch_bytes=" << usage.control_rx

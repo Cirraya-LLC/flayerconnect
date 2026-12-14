@@ -60,10 +60,11 @@ public:
         if (cfg_.role == Role::transit) {
             Config leg;
             leg.role = Role::transit;
+            quotas_ = std::make_shared<Quotas>(cfg_.quotas);
             leg.protocol = cfg_.protocol;
             for (unsigned i = 1; i <= cfg_.mesh->slots; ++i) {
                 leg.listen = slot(base(cfg_), static_cast<PathId>(i));
-                relays_.push_back(make_relay(io, leg));
+                relays_.push_back(make_relay(io, leg, quotas_));
             }
             configure_relays();
         } else
@@ -74,6 +75,8 @@ public:
     }
 
     void report() const override {
+        if (quotas_)
+            quotas_->report(std::cout);
         std::cout << "mesh node=" << cfg_.self << " routes=" << cfg_.mesh->routes.size()
                   << " slots=" << cfg_.mesh->slots << " learned=" << locations_.size()
                   << " control_tx_bytes=" << tx_ << " control_rx_bytes=" << rx_
@@ -103,7 +106,8 @@ public:
         if (tunnel_) {
             locate_links(next, changed ? Locations{} : locations_);
             tunnel_->reconfigure(Config(next));
-        }
+        } else
+            *quotas_ = Quotas(next.quotas);
         if (changed) {
             pending_.clear();
             expires_.clear();
@@ -183,9 +187,14 @@ private:
         else
             n.signature = {};
         Error ec;
+        auto* q = quotas_ ? quotas_->server() : nullptr;
+        if (q && !q->spend(sizeof(n), 0))
+            return;
         const auto sent = control_.send_to(asio::buffer(&n, sizeof(n)), udp_endpoint(to), 0, ec);
         if (!ec)
             tx_ += sent;
+        else if (q)
+            q->refund(sizeof(n));
     }
 
     void announce() {
@@ -300,7 +309,8 @@ private:
 
     void receive() {
         control_.async_receive_from(asio::buffer(buffer_), from_, [this](Error ec, std::size_t n) {
-            if (!ec) {
+            auto* q = quotas_ ? quotas_->server() : nullptr;
+            if (!ec && (!q || q->spend(0, n))) {
                 rx_ += n;
                 Notice notice;
                 if (n == sizeof(notice))
@@ -314,6 +324,7 @@ private:
     }
 
     Config cfg_;
+    std::shared_ptr<Quotas> quotas_;
     std::unique_ptr<Identity> identity_;
     std::unique_ptr<Tunnel> tunnel_;
     std::vector<std::unique_ptr<Relay>> relays_;

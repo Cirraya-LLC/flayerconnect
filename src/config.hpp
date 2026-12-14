@@ -1,6 +1,7 @@
 #pragma once
 
 #include "carrier.hpp"
+#include "quota.hpp"
 #include "routing.hpp"
 
 #include <asio/ip/address.hpp>
@@ -100,6 +101,7 @@ struct Config {
     Millis interval{250};
     Millis idle_interval{};
     std::vector<Link> links;
+    std::vector<QuotaBinding> quotas;
     std::vector<Rule> rules;
     std::vector<std::filesystem::path> carrier_files;
     std::map<std::string, Policy> carriers;

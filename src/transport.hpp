@@ -49,7 +49,8 @@ struct Receiver {
     std::function<void()> down;
     std::function<void()> start_probes;
     std::function<bool(std::size_t)> control_room;
-    std::function<void(std::size_t, std::size_t)> control_bytes;
+    std::function<bool(std::size_t, std::size_t)> control_bytes;
+    std::function<void(std::size_t)> control_refund;
 };
 
 class Transport {
@@ -80,8 +81,25 @@ public:
 struct Leg;
 class Relay : public Service {
 public:
+    Relay(const Config& config, std::shared_ptr<Quotas> shared)
+        : quotas_(shared ? std::move(shared) : std::make_shared<Quotas>(config.quotas)),
+          protocol_(config.protocol), listen_(config.listen), left_(config.left),
+          right_(config.right) {}
+    void reconfigure(Config&& next) override {
+        if (next.role != Role::relay || protocol_ != next.protocol || listen_ != next.listen ||
+            left_ != next.left || right_ != next.right)
+            throw std::runtime_error("relay addresses and protocol require a restart");
+        *quotas_ = Quotas(next.quotas);
+    }
     virtual void configure(const Leg& leg) = 0;
     virtual std::uint64_t forwarded_bytes() const = 0;
+
+protected:
+    std::shared_ptr<Quotas> quotas_;
+
+private:
+    Protocol protocol_;
+    Endpoint listen_, left_, right_;
 };
 
 class Tunnel : public Service {
@@ -90,7 +108,7 @@ public:
 };
 
 std::unique_ptr<Service> make_direct(Loop&, DirectConfig);
-std::unique_ptr<Relay> make_relay(Loop&, const Config&);
+std::unique_ptr<Relay> make_relay(Loop&, const Config&, std::shared_ptr<Quotas> shared = {});
 std::unique_ptr<Tunnel> make_forwarder(Loop&, const Config&);
 std::unique_ptr<Service> make_mesh(Loop&, Config);
 } // namespace flayer

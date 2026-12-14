@@ -162,12 +162,24 @@ class Rendezvous final : public Service {
 public:
     Rendezvous(Loop& io, const Config& c)
         : socket_(io, udp_endpoint(c.listen)), paths_(c.relay_paths),
-          limit_(c.relay_limit.value_or(0)) {
+          limit_(c.relay_limit.value_or(0)), quotas_(c.quotas) {
         read_key(c.key, key_.bytes);
         socket_.non_blocking(true);
         receive();
     }
+    void reconfigure(Config&& next) override {
+        Secret<32> key;
+        if (next.role != Role::rendezvous ||
+            udp_endpoint(next.listen) != socket_.local_endpoint() || next.relay_paths != paths_ ||
+            next.relay_limit.value_or(0) != limit_)
+            throw std::runtime_error("rendezvous settings require a restart");
+        read_key(next.key, key.bytes);
+        if (sodium_memcmp(key.bytes.data(), key_.bytes.data(), key.bytes.size()) != 0)
+            throw std::runtime_error("rendezvous key changed");
+        quotas_ = Quotas(next.quotas);
+    }
     void report() const override {
+        quotas_.report(std::cout);
         const auto now = Clock::now();
         unsigned active = 0;
         for (const auto& pair : slots_)
@@ -183,7 +195,8 @@ public:
 private:
     void receive() {
         socket_.async_receive_from(asio::buffer(buffer_), from_, [this](Error ec, std::size_t n) {
-            if (!ec && !process(std::span(buffer_).first(n)))
+            if (!ec && ((quotas_.server() && !quotas_.server()->spend(0, n)) ||
+                        !process(std::span(buffer_).first(n))))
                 ++rejected_;
             if (ec != asio::error::operation_aborted)
                 receive();
@@ -206,20 +219,25 @@ private:
             std::cout << "relay-budget-exhausted bytes=" << bytes_ << '\n';
             return false;
         }
-        Error ec;
-        auto n =
-            socket_.send_to(asio::buffer(packet.data(), packet.size()), recipient.confirmed, 0, ec);
-        if (ec)
+        if (!send_packet(packet, recipient.confirmed))
             return false;
+        const auto n = packet.size();
         ++relayed_;
         bytes_ += n;
         return true;
     }
-    bool respond(const Message& message, const Udp::endpoint& to) {
-        const auto response = encode(message, key_);
+    bool send_packet(std::span<const Byte> packet, const Udp::endpoint& to) {
+        auto* q = quotas_.server();
+        if (q && !q->spend(packet.size(), 0))
+            return false;
         Error ec;
-        socket_.send_to(asio::buffer(response), to, 0, ec);
+        socket_.send_to(asio::buffer(packet.data(), packet.size()), to, 0, ec);
+        if (ec && q)
+            q->refund(packet.size());
         return !ec;
+    }
+    bool respond(const Message& message, const Udp::endpoint& to) {
+        return send_packet(encode(message, key_), to);
     }
     bool process(std::span<const Byte> packet) {
         if (packet.size() != Record{}.size())
@@ -286,6 +304,7 @@ private:
     std::array<Byte, max_relay + 1> buffer_{};
     Mask paths_;
     std::uint64_t limit_, bytes_ = 0, relayed_ = 0;
+    Quotas quotas_;
     bool exhausted_ = false;
     std::array<std::array<Slot, 2>, max_paths> slots_{};
     std::uint64_t registrations_ = 0, answers_ = 0, rejected_ = 0;
@@ -320,6 +339,8 @@ void PunchClient::send(bool proof) {
     const auto n = socket_.send_to(asio::buffer(packet), server_, 0, ec);
     if (!ec)
         receiver_.control_bytes(n, 0);
+    else
+        receiver_.control_refund(packet.size());
 }
 
 bool PunchClient::send_data(std::span<const Byte> data) {
@@ -367,7 +388,8 @@ void PunchClient::receive(std::span<const Byte> packet) {
             authenticated();
         return;
     }
-    receiver_.control_bytes(0, packet.size());
+    if (!receiver_.control_bytes(0, packet.size()))
+        return;
     const auto now = Clock::now();
     if (now >= expires_ || stage_ == Stage::idle)
         return;

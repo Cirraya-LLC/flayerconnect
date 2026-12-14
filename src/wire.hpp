@@ -11,7 +11,7 @@ namespace flayer {
 using Byte = unsigned char;
 using Bytes = std::vector<Byte>;
 using Epoch = std::array<Byte, 16>;
-enum class Kind : Byte { ping = 1, pong, datagram, open, data, fin, ack, reset };
+enum class Kind : Byte { ping = 1, pong, datagram, open, data, fin, ack, reset, pause };
 
 struct Frame {
     Kind kind{};

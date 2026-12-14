@@ -4,6 +4,7 @@
 #include "wire.hpp"
 
 #include <sodium.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -449,6 +450,11 @@ void codec(const fs::path& temp) {
     ++numbered.flow;
     rejects([&] { numbered_entry.seal(1, numbered); });
     const Frame ping{Kind::ping, random_epoch(), {}, 0, 12, {}, {}};
+    Frame hold{Kind::pause, random_epoch(), random_epoch(), 0, 1, {Mode::best, bit(2)}, {}};
+    CHECK(numbered_exit.open(1, numbered_entry.seal(1, hold)) == hold);
+    rejects([&] { numbered_entry.seal(2, hold); });
+    hold.destination = {};
+    rejects([&] { numbered_entry.seal(1, hold); });
     const auto probe = numbered_entry.seal(1, ping);
     CHECK(numbered_exit.open(1, probe) == ping);
     CHECK(!exit.open(1, probe));
@@ -477,6 +483,83 @@ void codec(const fs::path& temp) {
     fs::permissions(key, fs::perms::others_read, fs::perm_options::add);
     rejects([&] { Codec invalid(key, Protocol::udp, Role::entry); });
 }
+
+void quota_checks(const fs::path& dir) {
+    using namespace std::chrono;
+    auto at = [](int year_value, unsigned m, unsigned d, int h = 0) {
+        return duration_cast<seconds>(
+                   (sys_days{year{year_value} / m / d} + hours{h}).time_since_epoch())
+            .count();
+    };
+    CHECK(quota_next_reset(at(2024, 2, 1), 31, 0) == at(2024, 2, 29));
+    CHECK(quota_next_reset(at(2024, 2, 29), 31, 0) == at(2024, 3, 31));
+    CHECK(quota_next_reset(at(2025, 1, 31), 30, 0) == at(2025, 2, 28));
+    CHECK(quota_next_reset(at(2025, 12, 31, 15), 1, 480) == at(2025, 12, 31, 16));
+    CHECK(quota_next_reset(at(2025, 12, 31, 16), 1, 480) == at(2026, 1, 31, 16));
+    CHECK(quota_next_reset(at(2025, 1, 1), 1, -180) == at(2025, 1, 1, 3));
+    CHECK(quota_next_reset(at(2025, 1, 1), 0, 480) == 0);
+
+    auto invoke = [&](std::vector<std::string> args) {
+        std::vector<char*> ptrs;
+        for (auto& s : args)
+            ptrs.push_back(s.data());
+        CHECK(quota_command(static_cast<int>(ptrs.size()), ptrs.data()) == 0);
+    };
+    auto file = (dir / "pool.quota").string();
+    invoke({"flayer", "quota", "create", file, "1000", "--reserve", "100", "--used", "840",
+            "--direction", "tx"});
+    Quota first(file), other(file);
+    CHECK(first.spend(60, 9999) && !other.available());
+    first.refund(60);
+    CHECK(other.available() && other.spend(40, 0));
+    CHECK(!first.fits(21) && !other.fits(1));
+    const auto reset = quota_next_reset(std::time(nullptr), 1, 0);
+    other.refresh(reset - 1);
+    CHECK(!first.available());
+    other.refresh(reset);
+    CHECK(first.spend(900, 0) && !other.fits(1));
+    other.refresh(reset);
+    CHECK(!other.available());
+    invoke({"flayer", "quota", "update", file, "--day", "0", "--used", "0", "--direction", "rx"});
+    CHECK(first.spend(5000, 899) && other.available());
+    CHECK(first.spend(0, 2) && !first.available());
+    other.refresh(reset + 86400 * 90);
+    CHECK(!first.available());
+
+    // Eight independent mappings race for the last 200 complete records.
+    invoke({"flayer", "quota", "update", file, "--limit", "7505", "--used", "0", "--direction",
+            "both"});
+    std::array<pid_t, 8> workers{};
+    int gate[2]{};
+    CHECK(pipe(gate) == 0);
+    for (auto& pid : workers) {
+        pid = fork();
+        CHECK(pid >= 0);
+        if (!pid) {
+            close(gate[1]);
+            Quota q(file);
+            char b{};
+            if (read(gate[0], &b, 1) != 0)
+                _exit(254);
+            int count = 0;
+            while (count < 201 && q.spend(37, 0))
+                ++count;
+            _exit(count);
+        }
+    }
+    close(gate[0]);
+    close(gate[1]);
+    int accepted = 0;
+    for (auto pid : workers) {
+        int result = 0;
+        CHECK(waitpid(pid, &result, 0) == pid && WIFEXITED(result));
+        accepted += WEXITSTATUS(result);
+    }
+    CHECK(accepted == 200 && !first.available());
+    std::ostringstream report;
+    Quota(file).report(report);
+    CHECK(report.str().find(" used=7400 ") != std::string::npos);
+}
 } // namespace
 
 int main() {
@@ -486,6 +569,7 @@ int main() {
     if (!mkdtemp(dir))
         return 1;
     try {
+        quota_checks(dir);
         replay();
         routing();
         health();

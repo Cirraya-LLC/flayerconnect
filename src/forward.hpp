@@ -41,6 +41,9 @@ protected:
     void send(Route& flow, Kind kind, std::uint64_t serial, std::span<const Byte> data = {});
     bool entry() const { return cfg_.role == Role::entry; }
     bool paired() const { return remote_.has_value(); }
+    bool has_budget(const Policy& policy) const {
+        return (policy.allowed & enabled_ & ~paused_ & ~peer_paused_) != 0;
+    }
     // A brief race between the two directions of the initial handshake must
     // not create an unbounded queue or deliver very late real-time traffic.
     static constexpr std::size_t startup_limit = 64;
@@ -55,6 +58,11 @@ private:
     void apply(Mask);
     void refresh_addresses(Time now);
     void check_expiry();
+    void refresh_quotas();
+    void pause_group(Quota*);
+    void notify_peer(Time now);
+    void peer_pause(Mask paused, Time now);
+    bool claim(std::size_t i, std::size_t tx, std::size_t rx);
     void heartbeat();
     void probe(Time now);
     void drain_early(Time now);
@@ -74,6 +82,11 @@ private:
         std::uint64_t opened = 0, active = 0, sent = 0, delivered = 0;
     };
 
+    Quotas quotas_;
+    Mask paused_ = 0, peer_paused_ = 0;
+    Time peer_resume_{}, next_notice_{};
+    std::uint64_t notice_sent_ = 0, notice_seen_ = 0;
+    unsigned notices_ = 0;
     Codec codec_;
     std::optional<Permit> permit_;
     Mask enabled_ = 0;

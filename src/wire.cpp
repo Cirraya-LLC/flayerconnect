@@ -58,6 +58,9 @@ bool valid(const Frame& f, Protocol p, PathId path, bool numbered, std::size_t s
     if (f.kind == Kind::ping || f.kind == Kind::pong)
         return !f.flow && f.serial && f.policy == Policy{} && size == 0 &&
                (f.kind == Kind::ping) == (f.destination == Epoch{});
+    if (f.kind == Kind::pause)
+        return !f.flow && f.serial && f.destination != Epoch{} && size == 0 && !f.policy.service &&
+               f.policy.mode == Mode::best && !(f.policy.allowed & bit(path));
     if (numbered != (f.policy.service != 0) || (numbered && f.flow > flow_mask))
         return false;
     if (!f.flow || f.destination == Epoch{} || !(f.policy.allowed & bit(path)) ||
