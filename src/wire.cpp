@@ -36,11 +36,11 @@ template <class T> T get(std::span<const Byte>& in) {
     return value;
 }
 
-bool valid(const Frame& f, Protocol p, PathId path, bool numbered) {
+bool valid(const Frame& f, Protocol p, PathId path, bool numbered, std::size_t size) {
     if (!bit(path) || f.source == Epoch{})
         return false;
     if (f.kind == Kind::ping || f.kind == Kind::pong)
-        return !f.flow && f.serial && f.policy == Policy{} && f.body.empty() &&
+        return !f.flow && f.serial && f.policy == Policy{} && size == 0 &&
                (f.kind == Kind::ping) == (f.destination == Epoch{});
     if (numbered != (f.policy.service != 0) || (numbered && f.flow > flow_mask))
         return false;
@@ -48,10 +48,10 @@ bool valid(const Frame& f, Protocol p, PathId path, bool numbered) {
         f.policy.mode < Mode::best || f.policy.mode > Mode::stripe)
         return false;
     if (p == Protocol::udp)
-        return f.kind == Kind::datagram && f.serial && f.body.size() <= udp_payload;
+        return f.kind == Kind::datagram && f.serial && size <= udp_payload;
     if (f.kind == Kind::data)
-        return f.serial && !f.body.empty() && f.body.size() <= tcp_chunk;
-    if (!f.body.empty())
+        return f.serial && size != 0 && size <= tcp_chunk;
+    if (size != 0)
         return false;
     switch (f.kind) {
     case Kind::open:
@@ -98,10 +98,24 @@ std::string Codec::service_id() const {
 }
 
 Bytes Codec::seal(PathId id, const Frame& frame) const {
-    if (!valid(frame, protocol_, id, numbered_))
+    Bytes out;
+    seal_into(id, frame, frame.body, out, false);
+    return out;
+}
+
+void Codec::seal_into(PathId id, const Frame& frame, std::span<const Byte> payload, Bytes& out,
+                      bool stream) const {
+    if (!valid(frame, protocol_, id, numbered_, payload.size()))
         throw Error("invalid outgoing frame");
-    Bytes plain(overhead - nonce_size - tag_size + frame.body.size());
-    std::span<Byte> cursor(plain);
+    const auto size = overhead + payload.size();
+    out.resize(size + (stream ? 2u : 0u));
+    if (stream) {
+        out[0] = static_cast<Byte>(size >> 8);
+        out[1] = static_cast<Byte>(size);
+    }
+    auto* nonce = out.data() + (stream ? 2 : 0);
+    const std::span<Byte> plain(nonce + nonce_size, size - nonce_size - tag_size);
+    auto cursor = plain;
     put(cursor, static_cast<Byte>(frame.kind));
     for (const auto* epoch : {&frame.source, &frame.destination}) {
         std::copy(epoch->begin(), epoch->end(), cursor.begin());
@@ -111,15 +125,13 @@ Bytes Codec::seal(PathId id, const Frame& frame) const {
     put(cursor, frame.serial);
     put(cursor, static_cast<Byte>(frame.policy.mode));
     put(cursor, frame.policy.allowed);
-    std::copy(frame.body.begin(), frame.body.end(), cursor.begin());
+    std::copy(payload.begin(), payload.end(), cursor.begin());
     const auto ad = context(protocol_, role_, id, numbered_);
-    Bytes out(nonce_size + plain.size() + tag_size);
-    randombytes_buf(out.data(), nonce_size);
-    if (crypto_aead_xchacha20poly1305_ietf_encrypt(out.data() + nonce_size, nullptr, plain.data(),
+    randombytes_buf(nonce, nonce_size);
+    if (crypto_aead_xchacha20poly1305_ietf_encrypt(plain.data(), nullptr, plain.data(),
                                                    plain.size(), ad.data(), ad.size(), nullptr,
-                                                   out.data(), key_.bytes.data()) != 0)
+                                                   nonce, key_.bytes.data()) != 0)
         throw Error("encryption failed");
-    return out;
 }
 
 std::optional<Frame> Codec::open(PathId id, std::span<const Byte> packet) const {
@@ -127,12 +139,12 @@ std::optional<Frame> Codec::open(PathId id, std::span<const Byte> packet) const 
         return {};
     const auto sender = role_ == Role::entry ? Role::exit : Role::entry;
     const auto ad = context(protocol_, sender, id, numbered_);
-    Bytes plain(packet.size() - nonce_size - tag_size);
+    alignas(64) std::array<Byte, max_wire(Protocol::tcp) - nonce_size - tag_size> plain;
     if (crypto_aead_xchacha20poly1305_ietf_decrypt(
             plain.data(), nullptr, nullptr, packet.data() + nonce_size, packet.size() - nonce_size,
             ad.data(), ad.size(), packet.data(), key_.bytes.data()) != 0)
         return {};
-    std::span<const Byte> bytes(plain);
+    std::span<const Byte> bytes(plain.data(), packet.size() - nonce_size - tag_size);
     Frame f;
     f.kind = static_cast<Kind>(get<Byte>(bytes));
     for (auto* epoch : {&f.source, &f.destination}) {
@@ -147,9 +159,9 @@ std::optional<Frame> Codec::open(PathId id, std::span<const Byte> packet) const 
     f.serial = get<std::uint64_t>(bytes);
     f.policy.mode = static_cast<Mode>(get<Byte>(bytes));
     f.policy.allowed = get<Mask>(bytes);
-    f.body.assign(bytes.begin(), bytes.end());
-    if (!valid(f, protocol_, id, numbered_))
+    if (!valid(f, protocol_, id, numbered_, bytes.size()))
         return {};
+    f.body.assign(bytes.begin(), bytes.end());
     return f;
 }
 } // namespace flayer

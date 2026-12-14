@@ -41,6 +41,9 @@ public:
     Codec& operator=(const Codec&) = delete;
 
     Bytes seal(PathId path, const Frame& frame) const;
+    // Payload must not alias out. A stream prefix is outside the encrypted record.
+    void seal_into(PathId path, const Frame& header, std::span<const Byte> payload, Bytes& out,
+                   bool stream) const;
     std::optional<Frame> open(PathId path, std::span<const Byte> packet) const;
 
 private:

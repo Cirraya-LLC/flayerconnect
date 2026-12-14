@@ -38,7 +38,7 @@ protected:
         check_expiry();
         return (policy.allowed & enabled_) != 0;
     }
-    void send(Route& flow, Kind kind, std::uint64_t serial, const Bytes& data = {});
+    void send(Route& flow, Kind kind, std::uint64_t serial, std::span<const Byte> data = {});
     bool entry() const { return cfg_.role == Role::entry; }
 
     Loop& io_;
@@ -55,7 +55,7 @@ private:
     void wake_probes();
     bool incoming(std::size_t index, std::span<const Byte> packet);
     void down(std::size_t index);
-    bool transmit(std::size_t index, const Frame& frame);
+    bool transmit(std::size_t index, const Frame& frame, std::span<const Byte> data = {});
     bool room(std::size_t index, std::size_t size);
     std::size_t wire_bytes(std::size_t size) const;
     struct Usage {
@@ -74,6 +74,9 @@ private:
     std::uint64_t pinned_through_ = 0;
     Time next_wake_{};
     std::vector<Path> paths_;
+    RouteTable table_;
+    bool rank_dirty_ = true;
+    PacketPool buffers_;
     std::vector<Health> health_;
     std::array<Usage, max_paths> usage_{};
     std::map<ServiceId, PortUsage> ports_;

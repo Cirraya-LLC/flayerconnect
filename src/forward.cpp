@@ -1,6 +1,7 @@
 #include "forward.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <iostream>
 
 namespace flayer {
@@ -11,10 +12,12 @@ Forwarder::Forwarder(Loop& io, const Config& cfg)
         paths_.push_back(l.path);
         health_.emplace_back(cfg.interval);
         links_.push_back(connect_link(
-            io, cfg, l, {[this, i](auto b) { return incoming(i, b); }, [this, i] { down(i); }}));
+            io, cfg, l,
+            {buffers_, [this, i](auto b) { return incoming(i, b); }, [this, i] { down(i); }}));
         if (!l.available)
             links_.back()->enable(false);
     }
+    table_.configure(paths_);
     enabled_ = cfg_.mask();
     for (const auto& [id, address] : cfg_.services)
         ports_.try_emplace(id);
@@ -106,6 +109,8 @@ void Forwarder::reconfigure(Config&& next) {
             warmup_probes_ = 4;
         }
     }
+    table_.configure(paths_);
+    rank_dirty_ = true;
     cfg_ = std::move(next);
     std::erase_if(ports_, [this](const auto& port) { return !cfg_.services.contains(port.first); });
     for (const auto& [id, address] : cfg_.services)
@@ -165,6 +170,7 @@ void Forwarder::down(std::size_t i) {
             wake_probes();
     }
     health_[i].down(path);
+    rank_dirty_ = true;
 }
 
 bool Forwarder::any_live() const {
@@ -202,12 +208,16 @@ bool Forwarder::room(std::size_t i, std::size_t size) {
     return false;
 }
 
-bool Forwarder::transmit(std::size_t i, const Frame& frame) {
-    const auto size = wire_bytes(overhead + frame.body.size());
-    if (!room(i, size) || !links_[i]->send(codec_.seal(paths_[i].id, frame)))
+bool Forwarder::transmit(std::size_t i, const Frame& frame, std::span<const Byte> data) {
+    const auto size = wire_bytes(overhead + data.size());
+    if (!room(i, size))
+        return false;
+    auto packet = buffers_.acquire(size);
+    codec_.seal_into(paths_[i].id, frame, data, packet, cfg_.protocol == Protocol::tcp);
+    if (!links_[i]->send(std::move(packet)))
         return false;
     usage_[i].tx += size;
-    usage_[i].payload += frame.body.size();
+    usage_[i].payload += data.size();
     if (frame.kind == Kind::ping || frame.kind == Kind::pong)
         usage_[i].probes += size;
     return true;
@@ -239,6 +249,7 @@ void Forwarder::heartbeat() {
 
 void Forwarder::probe(Time now) {
     ++ping_;
+    rank_dirty_ = true;
     if (any_live())
         pinned_through_ = ping_;
     for (std::size_t i = 0; i < paths_.size(); ++i) {
@@ -291,6 +302,7 @@ bool Forwarder::incoming(std::size_t i, std::span<const Byte> packet) {
             return true;
         const bool live = path.live;
         if (health_[i].reply(path, Clock::now(), f->serial)) {
+            rank_dirty_ = true;
             if (changed) {
                 forget_peer();
                 for (std::size_t other = 0; other < paths_.size(); ++other)
@@ -320,7 +332,11 @@ bool Forwarder::select(Route& flow, Time now) {
     check_expiry();
     Policy effective = flow.policy;
     effective.allowed &= enabled_;
-    const Choice next = flow.selector.select(paths_, effective, now);
+    if (rank_dirty_) {
+        table_.rank(paths_);
+        rank_dirty_ = false;
+    }
+    const Choice next = flow.selector.select(table_, effective, now);
     if (next == flow.choice)
         return false;
     flow.choice = next;
@@ -334,7 +350,7 @@ bool Forwarder::select(Route& flow, Time now) {
     return true;
 }
 
-void Forwarder::send(Route& route, Kind kind, std::uint64_t serial, const Bytes& data) {
+void Forwarder::send(Route& route, Kind kind, std::uint64_t serial, std::span<const Byte> data) {
     if (route.policy.mode == Mode::stripe) {
         // Opening, acknowledgement and close records prefer the best RTT.
         // Charge only a selected leg, then try another on a full queue or cap.
@@ -349,15 +365,12 @@ void Forwarder::send(Route& route, Kind kind, std::uint64_t serial, const Bytes&
             if (!id)
                 break;
             attempted |= bit(id);
-            for (std::size_t i = 0; i < paths_.size(); ++i) {
-                if (paths_[i].id != id)
-                    continue;
-                if (paths_[i].live && transmit(i, Frame{kind, local_, *remote_, route.id, serial,
-                                                        route.policy, data})) {
-                    ++packets_;
-                    return;
-                }
-                break;
+            const auto i = table_.index(id);
+            if (paths_[i].live &&
+                transmit(i, Frame{kind, local_, *remote_, route.id, serial, route.policy, {}},
+                         data)) {
+                ++packets_;
+                return;
             }
             select(route, Clock::now());
         }
@@ -369,9 +382,9 @@ void Forwarder::send(Route& route, Kind kind, std::uint64_t serial, const Bytes&
     auto mask = route.choice.mask();
     for (;;) {
         bool reselect = false;
-        for (std::size_t i = 0; i < paths_.size(); ++i) {
-            if ((bit(paths_[i].id) & mask) &&
-                (!paths_[i].live || !room(i, wire_bytes(overhead + data.size()))))
+        for (Mask b = mask; b; b &= b - 1) {
+            const auto i = table_.index(static_cast<PathId>(std::countr_zero(b) + 1));
+            if (!paths_[i].live || !room(i, wire_bytes(overhead + data.size())))
                 reselect = true;
         }
         if (!reselect)
@@ -383,10 +396,11 @@ void Forwarder::send(Route& route, Kind kind, std::uint64_t serial, const Bytes&
         ++failed_;
         return;
     }
-    Frame f{kind, local_, *remote_, route.id, serial, route.policy, data};
+    Frame f{kind, local_, *remote_, route.id, serial, route.policy, {}};
     unsigned sent = 0;
-    for (std::size_t i = 0; i < paths_.size(); ++i) {
-        if ((bit(paths_[i].id) & mask) && paths_[i].live && transmit(i, f))
+    for (Mask b = mask; b; b &= b - 1) {
+        const auto i = table_.index(static_cast<PathId>(std::countr_zero(b) + 1));
+        if (paths_[i].live && transmit(i, f, data))
             ++sent;
     }
     if (!sent)
@@ -427,6 +441,7 @@ void Forwarder::report() const {
                   << " tx_flow_bytes=" << usage.tx - usage.probes
                   << " tx_payload_bytes=" << usage.payload << '\n';
     }
+    std::cout << "buffers reused=" << buffers_.hits() << " allocated=" << buffers_.misses() << '\n';
     std::cout << "summary opened=" << opened_ << " delivered=" << delivered_
               << " duplicates=" << duplicates_ << " packets=" << packets_
               << " duplicated=" << copies_ << " retries=" << retries_ << " unsent=" << failed_

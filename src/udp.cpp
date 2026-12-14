@@ -16,7 +16,7 @@ struct DatagramFlow {
     Time last = Clock::now();
     Udp::endpoint client;
     Udp::socket upstream;
-    Buffer input{};
+    alignas(64) Buffer input;
 };
 
 class UdpForwarder final : public Forwarder {
@@ -88,7 +88,7 @@ private:
         f.last = Clock::now();
         select(f.route, f.last);
         sent(f.route.policy.service, bytes.size());
-        send(f.route, Kind::datagram, ++serial_, Bytes(bytes.begin(), bytes.end()));
+        send(f.route, Kind::datagram, ++serial_, bytes);
     }
 
     void read_target(const Ptr& f) {

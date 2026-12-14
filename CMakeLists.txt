@@ -1,9 +1,33 @@
 cmake_minimum_required(VERSION 3.22)
-project(FlayerConnect VERSION 0.1.0 LANGUAGES CXX)
+project(FlayerConnect VERSION 0.1.0 LANGUAGES C CXX)
+
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+set(CMAKE_C_EXTENSIONS OFF)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+# Scheduling only. Keep the same minimum ISA for binaries shared across hosts.
+set(FLAYER_TUNE "" CACHE STRING "Optional x86-64 scheduling target, e.g. broadwell or znver3")
+set(FLAYER_TUNES sandybridge ivybridge haswell broadwell skylake-avx512 icelake-server
+    sapphirerapids graniterapids znver2 znver3 znver4 znver5)
+set_property(CACHE FLAYER_TUNE PROPERTY STRINGS "" ${FLAYER_TUNES})
+if(FLAYER_TUNE)
+    if(NOT FLAYER_TUNE IN_LIST FLAYER_TUNES OR NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
+        message(FATAL_ERROR "FLAYER_TUNE requires x86-64 and one of ${FLAYER_TUNES}")
+    endif()
+    include(CheckCCompilerFlag)
+    include(CheckCXXCompilerFlag)
+    string(MAKE_C_IDENTIFIER "${FLAYER_TUNE}" tune_id)
+    check_c_compiler_flag("-mtune=${FLAYER_TUNE}" "C_TUNE_${tune_id}")
+    check_cxx_compiler_flag("-mtune=${FLAYER_TUNE}" "CXX_TUNE_${tune_id}")
+    if(NOT C_TUNE_${tune_id} OR NOT CXX_TUNE_${tune_id})
+        message(FATAL_ERROR "Compiler does not support -mtune=${FLAYER_TUNE}")
+    endif()
+    add_compile_options("-mtune=${FLAYER_TUNE}")
+endif()
+
 find_package(Threads REQUIRED)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(SODIUM REQUIRED IMPORTED_TARGET libsodium>=1.0.18)
@@ -15,6 +39,7 @@ if(FLAYER_SANITIZE)
 endif()
 
 add_library(flayer_core
+    src/fast.c
     src/carrier.cpp
     src/config.cpp
     src/mesh.cpp
@@ -37,7 +62,12 @@ include(CTest)
 if(BUILD_TESTING)
     add_executable(flayer_tests tests/core.cpp)
     target_link_libraries(flayer_tests PRIVATE flayer_core)
+    add_executable(flayer_bench EXCLUDE_FROM_ALL tests/bench.cpp)
+    target_link_libraries(flayer_bench PRIVATE flayer_core)
     add_test(NAME core COMMAND flayer_tests)
+    add_executable(flayer_fast_tests tests/fast.c)
+    target_link_libraries(flayer_fast_tests PRIVATE flayer_core)
+    add_test(NAME hardware COMMAND flayer_fast_tests)
     find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
     function(flayer_test name)
         add_test(NAME ${name}
@@ -72,6 +102,10 @@ if(BUILD_TESTING)
     set_tests_properties(direct PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         flayer_test(users)
+        add_test(NAME affinity
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/affinity.py"
+                    "$<TARGET_FILE:flayer>")
+        set_tests_properties(affinity PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 10)
     endif()
     add_test(NAME metered_loopback
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/path_smoke.py"

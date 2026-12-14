@@ -15,6 +15,8 @@ constexpr auto usage = "Usage: flayer keygen KEY | id KEY | check CONFIG | run C
                        "       flayer forward tcp|udp|both LISTEN TARGET [SOURCE_CIDRS]\n"
                        "       flayer explain CONFIG SOURCE_IP [SERVICE_ID]\n"
                        "       flayer plan MESH_FILE\n"
+                       "       flayer hardware\n"
+                       "       flayer --cpu N COMMAND ... (Linux)\n"
                        "       flayer signer PRIVATE_KEY\n"
                        "       flayer grant PRIVATE_KEY SERVICE_ID REVISION EXPIRY_UNIX IDS|none\n";
 }
@@ -26,6 +28,17 @@ int main(int argc, char** argv) {
             std::cout << usage;
             return 0;
         }
+        if (argc >= 4 && std::string_view(argv[1]) == "--cpu") {
+            unsigned cpu = 0;
+            const std::string_view arg(argv[2]);
+            const auto [p, ec] = std::from_chars(arg.data(), arg.data() + arg.size(), cpu);
+            if (ec != std::errc{} || p != arg.data() + arg.size())
+                throw std::runtime_error("invalid CPU ID");
+            if (const int error = fc_bind_cpu(cpu))
+                throw std::system_error(error, std::generic_category(), "cannot bind CPU");
+            argc -= 2;
+            argv += 2;
+        }
         if (argc < 2) {
             std::cerr << usage;
             return 2;
@@ -33,6 +46,17 @@ int main(int argc, char** argv) {
         if (sodium_init() < 0)
             throw std::runtime_error("libsodium initialization failed");
         const std::string_view action(argv[1]);
+        if (action == "hardware" && argc == 2) {
+            const auto& cpu = *fc_hardware();
+            const auto& tuning = *fc_runtime();
+            std::cout << "profile=" << tuning.name << " family=" << cpu.family
+                      << " model=" << cpu.model << " cache_line=" << cpu.cache_line
+                      << " l2_kib=" << cpu.l2_kib << " rank=" << fc_isa_name(tuning.isa)
+                      << " buffers_per_class=" << tuning.buffers << " sse2=" << cpu.has_sse2
+                      << " avx2=" << cpu.has_avx2 << " avx512f=" << cpu.has_avx512
+                      << " neon=" << cpu.has_neon << '\n';
+            return 0;
+        }
         if (action == "plan" && argc == 3) {
             const auto mesh = read_mesh(argv[2]);
             for (const auto& r : mesh.routes)

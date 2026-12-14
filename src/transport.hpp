@@ -23,7 +23,28 @@ inline Udp::endpoint udp_endpoint(const Endpoint& ep) {
     return {ep.address, ep.port};
 }
 
+// One event-loop-local pool, shared across all paths, bounded even when a
+// slow path retains an entire write queue. Only completed writes return here.
+class PacketPool {
+public:
+    Bytes acquire(std::size_t size);
+    void recycle(Bytes&& packet);
+    std::uint64_t hits() const { return hits_; }
+    std::uint64_t misses() const { return misses_; }
+
+private:
+    static constexpr std::size_t small = 256;
+    static constexpr std::size_t medium = max_wire(Protocol::udp) + 2;
+    static unsigned group(std::size_t size) {
+        return size <= small ? 0u : (size <= medium ? 1u : 2u);
+    }
+    std::array<std::vector<Bytes>, 3> cache_;
+    unsigned limit_ = fc_runtime()->buffers;
+    std::uint64_t hits_ = 0, misses_ = 0;
+};
+
 struct Receiver {
+    PacketPool& buffers;
     std::function<bool(std::span<const Byte>)> incoming;
     std::function<void()> down;
 };

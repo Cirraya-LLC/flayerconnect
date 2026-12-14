@@ -21,7 +21,7 @@ new connections. Applications must reconnect interrupted TCP streams.
 
 ## Build and test
 
-Use CMake 3.22+, Ninja, a C++23 compiler, standalone Asio, pkg-config and
+Use CMake 3.22+, Ninja, C11 and C++23 compilers, standalone Asio, pkg-config and
 libsodium 1.0.18+. The tests and demo use Python 3.10+ from the standard library.
 
 - On Debian 13, install `g++ cmake ninja-build pkg-config libasio-dev libsodium-dev python3`.
@@ -32,6 +32,10 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 ctest --test-dir build --output-on-failure
 ```
+
+Run `./build/flayer hardware` to inspect the selected CPU profile, SIMD path selector
+and cache-dependent packet pool. See the [hardware guide](docs/hardware.zh-CN.md)
+for Xeon and EPYC builds, optional Linux CPU affinity and local benchmarks.
 
 All CTest scenarios use loopback. For an instrumented debug build, use a new
 build directory with `-DCMAKE_BUILD_TYPE=Debug -DFLAYER_SANITIZE=ON`.

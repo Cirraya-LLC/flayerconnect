@@ -50,6 +50,24 @@ void replay() {
 }
 
 void routing() {
+    {
+        std::array<Path, 3> sparse{
+            {{32, "A", 0, true, 4}, {9, "B", 0, true, 4}, {20, "A", 0, true, 1}}};
+        RouteTable table;
+        table.configure(sparse);
+        table.rank(sparse);
+        Selector stream;
+        const Policy all{Mode::duplicate, UINT32_MAX};
+        CHECK(stream.select(table, all, Time{}) == Choice{20, 9});
+        CHECK(table.index(32) == 0 && table.index(9) == 1);
+        sparse[2].live = false;
+        table.rank(sparse);
+        CHECK(stream.select(table, all, Time{}) == Choice{9, 32});
+        sparse[0].id = 9;
+        rejects([&] { table.configure(sparse); });
+        sparse[0].id = 0;
+        rejects([&] { table.rank(sparse); });
+    }
     const Time t{};
     const Policy dup{Mode::duplicate, 7};
     Selector s;

@@ -7,6 +7,27 @@
 #include <iostream>
 
 namespace flayer {
+Bytes PacketPool::acquire(std::size_t size) {
+    auto& bucket = cache_[group(size)];
+    Bytes out;
+    if (bucket.empty()) {
+        ++misses_;
+        out.reserve(size <= small ? small
+                                  : (size <= medium ? medium : max_wire(Protocol::tcp) + 2));
+    } else {
+        ++hits_;
+        out = std::move(bucket.back());
+        bucket.pop_back();
+    }
+    return out;
+}
+
+void PacketPool::recycle(Bytes&& packet) {
+    auto& bucket = cache_[group(packet.size())];
+    if (bucket.size() < limit_)
+        bucket.push_back(std::move(packet));
+}
+
 namespace {
 using namespace std::chrono_literals;
 
@@ -21,7 +42,9 @@ public:
     void set_peer(const Endpoint& peer) override { peer_ = udp_endpoint(peer); }
     bool send(Bytes packet) override {
         Error ec;
-        return socket_.send_to(asio::buffer(packet), peer_, 0, ec) == packet.size() && !ec;
+        const bool ok = socket_.send_to(asio::buffer(packet), peer_, 0, ec) == packet.size() && !ec;
+        receiver_.buffers.recycle(std::move(packet));
+        return ok;
     }
 
 private:
@@ -114,10 +137,10 @@ public:
         });
     }
     bool send(Bytes packet) override {
-        if (!pipe_ || !pipe_->connected || pipe_->queued + packet.size() + 2 > 1024 * 1024)
+        if (!pipe_ || !pipe_->connected || pipe_->queued + packet.size() > 1024 * 1024) {
+            receiver_.buffers.recycle(std::move(packet));
             return false;
-        const auto size = packet.size();
-        packet.insert(packet.begin(), {static_cast<Byte>(size >> 8), static_cast<Byte>(size)});
+        }
         pipe_->queued += packet.size();
         pipe_->output.push_back(std::move(packet));
         if (pipe_->output.size() == 1)
@@ -183,6 +206,7 @@ private:
                               if (ec)
                                   return close(p);
                               p->queued -= size;
+                              receiver_.buffers.recycle(std::move(p->output.front()));
                               p->output.pop_front();
                               if (!p->output.empty())
                                   write(p);
@@ -247,7 +271,7 @@ class TcpRelay final : public Relay {
     struct Pair {
         Pair(Tcp::socket client, Loop& io) : left(std::move(client)), right(io) {}
         Tcp::socket left, right;
-        std::array<Byte, 32768> up{}, down{};
+        alignas(64) std::array<Byte, 32768> up, down;
     };
     using Ptr = std::shared_ptr<Pair>;
 

@@ -28,7 +28,7 @@ struct Stream {
     Route route;
     bool connected = false, closed = false, reading = false, writing = false;
     bool sent_fin = false, received_fin = false;
-    std::array<Byte, tcp_chunk> input{};
+    alignas(64) std::array<Byte, tcp_chunk> input;
     std::uint64_t tx = 0, rx = 0;
     std::deque<Segment> pending;
     std::map<std::uint64_t, Segment> waiting;

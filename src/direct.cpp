@@ -38,7 +38,9 @@ struct Connection {
     Address source;
     Tcp::socket client, target;
     asio::steady_timer timer;
-    std::array<Byte, 32768> request{}, response{};
+    // Only the prefix returned by async_read_some is written. Avoid touching
+    // both large buffers on connections that never finish dialing.
+    alignas(64) std::array<Byte, 32768> request, response;
     int directions = 2;
     bool connected = false, closed = false;
 };
@@ -52,7 +54,7 @@ struct Association {
     Endpoint target;
     Udp::socket socket;
     Time last = Clock::now();
-    std::array<Byte, max_datagram + 1> reply{};
+    alignas(64) std::array<Byte, max_datagram + 1> reply;
 };
 using Datagram = std::shared_ptr<Association>;
 using ClientKey = std::pair<PortKey, Udp::endpoint>;

@@ -1,7 +1,8 @@
 #pragma once
 
+#include "fast.h"
+
 #include <array>
-#include <bitset>
 #include <chrono>
 #include <cstdint>
 #include <optional>
@@ -48,8 +49,7 @@ public:
     bool admit(std::uint64_t serial);
 
 private:
-    std::uint64_t top_ = 0;
-    std::bitset<8192> seen_;
+    fc_window window_{};
 };
 
 struct Path {
@@ -93,9 +93,34 @@ struct Choice {
     bool operator==(const Choice&) const = default;
 };
 
+// Shared across all sessions of a tunnel. Failure domains and path positions
+// change only on configuration reload. Probe results update a compact ranking.
+class RouteTable {
+public:
+    void configure(std::span<const Path> paths);
+    void rank(std::span<const Path> paths);
+    std::size_t index(PathId id) const { return indices_[id - 1]; }
+
+private:
+    friend class Selector;
+    PathId best(Mask allowed) const;
+    alignas(128) std::array<Mask, max_paths> order_{};
+    std::array<Mask, max_paths> independent_{};
+    std::array<double, max_paths> score_{}, loss_{};
+    std::array<unsigned, max_paths> indices_{};
+    Mask live_ = 0, regular_ = 0;
+    fc_find_fn find_ = fc_rank_kernel();
+};
+
 class Selector {
 public:
-    Choice select(std::span<const Path> paths, Policy policy, Time now);
+    Choice select(const RouteTable& paths, Policy policy, Time now);
+    Choice select(std::span<const Path> paths, Policy policy, Time now) {
+        RouteTable table;
+        table.configure(paths);
+        table.rank(paths);
+        return select(table, policy, now);
+    }
     PathId stripe(std::span<const Path> paths, Mask pool, std::size_t bytes);
     void protect(Time until) {
         if (until > protect_until_)

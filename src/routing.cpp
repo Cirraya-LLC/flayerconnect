@@ -1,24 +1,12 @@
 #include "routing.hpp"
 
 #include <algorithm>
+#include <bit>
+#include <stdexcept>
 
 namespace flayer {
 bool ReplayWindow::admit(std::uint64_t serial) {
-    if (serial == 0)
-        return false;
-    if (serial > top_) {
-        const auto shift = serial - top_;
-        if (shift >= seen_.size())
-            seen_.reset();
-        else
-            seen_ <<= static_cast<std::size_t>(shift);
-        top_ = serial;
-    }
-    const auto age = top_ - serial;
-    if (age >= seen_.size() || seen_.test(age))
-        return false;
-    seen_.set(age);
-    return true;
+    return fc_admit(&window_, serial) != 0;
 }
 
 void Health::probe(Path& path, Time now, std::uint64_t serial) {
@@ -60,57 +48,76 @@ bool Path::independent(const Path& other) const {
     return true;
 }
 
-Choice Selector::select(std::span<const Path> paths, Policy policy, Time now) {
-    const auto usable = [policy](const Path& p) { return p.live && (bit(p.id) & policy.allowed); };
-    // Price penalties rank candidates. A standby path is excluded entirely,
-    // including as a redundant copy, while a permitted ordinary path is up.
-    const bool regular =
-        std::ranges::any_of(paths, [&](const Path& p) { return !p.standby && usable(p); });
-    const auto eligible = [&](const Path& p) { return usable(p) && (!regular || !p.standby); };
-    const auto better = [](const Path& p, const Path* best) {
-        return !best || p.score() < best->score() ||
-               (p.score() == best->score() && p.id < best->id);
-    };
-    const Path* current = nullptr;
-    const Path* best = nullptr;
-    for (const auto& p : paths) {
-        if (!eligible(p))
-            continue;
-        if (p.id == primary_)
-            current = &p;
-        if (better(p, best))
-            best = &p;
+void RouteTable::configure(std::span<const Path> paths) {
+    Mask used = 0;
+    independent_.fill(0);
+    for (unsigned i = 0; i < paths.size(); ++i) {
+        const auto& path = paths[i];
+        if (!bit(path.id) || (bit(path.id) & used))
+            throw std::invalid_argument("invalid or repeated path ID");
+        used |= bit(path.id);
+        indices_[path.id - 1] = i;
+        for (const auto& peer : paths)
+            if (path.independent(peer))
+                independent_[path.id - 1] |= bit(peer.id);
     }
+}
+
+void RouteTable::rank(std::span<const Path> paths) {
+    live_ = regular_ = 0;
+    order_.fill(0);
+    std::array<std::pair<double, Mask>, max_paths> candidates;
+    std::size_t n = 0;
+    for (const auto& p : paths) {
+        if (!p.live)
+            continue;
+        const auto b = bit(p.id);
+        if (!b || (live_ & b))
+            throw std::invalid_argument("invalid or repeated live path ID");
+        live_ |= b;
+        if (!p.standby)
+            regular_ |= b;
+        score_[p.id - 1] = p.score();
+        loss_[p.id - 1] = p.loss;
+        candidates[n++] = {p.score(), b};
+    }
+    std::ranges::sort(std::span(candidates).first(n));
+    for (std::size_t i = 0; i < n; ++i)
+        order_[i] = candidates[i].second;
+}
+
+PathId RouteTable::best(Mask allowed) const {
+    if (!allowed)
+        return 0;
+    const Mask first = (allowed & order_.front()) ? order_.front() : find_(order_.data(), allowed);
+    return first ? static_cast<PathId>(std::countr_zero(first) + 1) : PathId{0};
+}
+
+Choice Selector::select(const RouteTable& table, Policy policy, Time now) {
+    const Mask regular = policy.allowed & table.regular_;
+    const Mask pool = regular ? regular : (policy.allowed & table.live_);
+    auto best = table.best(pool);
     if (!best)
         return {};
-    // Keep a healthy path through minor fluctuations. A failed or disallowed path
+    // Hysteresis applies only to eligible paths. A revoked or failed path
     // never gets a grace period.
-    if (current && (now < hold_until_ ||
-                    current->score() - best->score() <= std::max(3.0, current->score() * 0.12)))
-        best = current;
-    if (primary_ != best->id) {
-        primary_ = best->id;
+    if (bit(primary_) & pool) {
+        const double score = table.score_[primary_ - 1];
+        if (now < hold_until_ || score - table.score_[best - 1] <= std::max(3.0, score * 0.12))
+            best = primary_;
+    }
+    if (primary_ != best) {
+        primary_ = best;
         hold_until_ = now + Millis{1000};
         protect_until_ = now + Millis{1000};
     }
-    if (best->loss >= 0.05)
+    if (table.loss_[best - 1] >= 0.05)
         protect_until_ = now + Millis{1000};
-    if (policy.mode == Mode::stripe) {
-        Mask pool = 0;
-        for (const auto& p : paths)
-            if (eligible(p))
-                pool |= bit(p.id);
+    if (policy.mode == Mode::stripe)
         return {primary_, 0, pool};
-    }
     if (policy.mode == Mode::best || (policy.mode == Mode::adaptive && now >= protect_until_))
         return {primary_, 0};
-
-    const Path* second = nullptr;
-    for (const auto& p : paths) {
-        if (eligible(p) && p.independent(*best) && better(p, second))
-            second = &p;
-    }
-    return {primary_, second ? second->id : PathId{0}};
+    return {primary_, table.best(pool & table.independent_[primary_ - 1])};
 }
 
 PathId Selector::stripe(std::span<const Path> paths, Mask pool, std::size_t bytes) {
