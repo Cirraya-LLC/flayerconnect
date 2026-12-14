@@ -2,7 +2,7 @@
 
 # FlayerConnect
 
-[中文配置与运行指南](docs/guide.zh-CN.md) · [自动组网与多跳转发](docs/mesh.zh-CN.md) · [NAT 直连与备用中继](docs/nat.zh-CN.md) · [Relay outage experiment](docs/relay-test.md)
+[纯终端入门](docs/terminal.zh-CN.md) · [图形控制台](docs/panel.zh-CN.md) · [配置与运行](docs/guide.zh-CN.md) · [自动组网与多跳](docs/mesh.zh-CN.md) · [NAT 与中继](docs/nat.zh-CN.md) · [Relay outage experiment](docs/relay-test.md)
 
 FlayerConnect forwards TCP or UDP ports over a pool of encrypted paths.
 An entry and an exit keep the application sockets open while relays fail, recover
@@ -22,7 +22,8 @@ new connections. Applications must reconnect interrupted TCP streams.
 ## Build and test
 
 Use CMake 3.22+, Ninja, C11 and C++23 compilers, standalone Asio, pkg-config and
-libsodium 1.0.18+. The tests and demo use Python 3.10+ from the standard library.
+libsodium 1.0.18+. The tests and interactive consoles use Python 3.10+ with its
+standard library. The native forwarding commands work without Python.
 
 - On Debian 13, install `g++ cmake ninja-build pkg-config libasio-dev libsodium-dev python3`.
 - On macOS, use the Xcode command line tools and `brew install cmake ninja pkgconf asio libsodium python`.
@@ -40,17 +41,24 @@ for Xeon and EPYC builds, optional Linux CPU affinity and local benchmarks.
 All CTest scenarios use loopback. For an instrumented debug build, use a new
 build directory with `-DCMAKE_BUILD_TYPE=Debug -DFLAYER_SANITIZE=ON`.
 
-## Open the local console
+## Start in a terminal or a browser
 
 ```sh
-python3 panel/run.py --open
-python3 panel/run.py --demo --open
+./build/flayer
+./build/flayer menu --demo
+./build/flayer gui
+./build/flayer gui --demo
 ```
 
-The first command opens the local port editor and saved sessions. The second
-starts an isolated two-path demonstration with a real TCP echo connection.
-The [console guide](docs/panel.zh-CN.md) covers the topology view, live settings
-and keyboard controls. Keep the launch URL private. Ctrl+C stops the managed processes.
+Choose one command. Running `flayer` in an interactive terminal opens the
+[text menu](docs/terminal.zh-CN.md) without an HTTP server. The [graphical
+console](docs/panel.zh-CN.md) uses a loopback-only browser window. Both can
+open and save port mappings, show topology and manage their own child processes.
+With `--demo` they run a private two-path experiment with a real TCP echo stream.
+Keep the browser URL private. Ctrl+C stops the managed processes.
+
+Use `cmake --install build --prefix "$HOME/.local"` to install the executable
+and its matching `share/flayer` resources.
 
 ## Forward a port on one machine
 

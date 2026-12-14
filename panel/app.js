@@ -924,7 +924,7 @@ async function perform(action, target = selected) {
   fetching = false;
   document.body.setAttribute("aria-busy", "true");
   try {
-    const result = action === "refresh" && !target ? {} : await api("action", params);
+    const result = await api("action", params);
     let next = selected;
     if (action === "load") {
       for (const [name, value] of Object.entries(result.values))

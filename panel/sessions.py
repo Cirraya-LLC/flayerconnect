@@ -137,6 +137,11 @@ class Sessions:
     def catalog(self):
         return {"names": sorted(self.entries), "revision": digest(self.content).hex()}
 
+    def refresh(self):
+        # Do not replace a client's draft when another console makes an edit.
+        # Fetch the current catalog explicitly before the next user selection.
+        self.content, self.entries = self.read()
+
     def get(self, name):
         key = session_name(name)
         if key not in self.entries:

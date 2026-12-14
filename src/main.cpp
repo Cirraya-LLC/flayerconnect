@@ -1,3 +1,4 @@
+#include "console.hpp"
 #include "mesh.hpp"
 #include "permit.hpp"
 #include "protect.hpp"
@@ -6,6 +7,7 @@
 
 #include <asio/signal_set.hpp>
 #include <sodium.h>
+#include <unistd.h>
 
 #include <charconv>
 #include <csignal>
@@ -13,15 +15,19 @@
 #include <string_view>
 
 namespace {
-constexpr auto usage = "Usage: flayer keygen KEY | id KEY | check CONFIG | run CONFIG\n"
-                       "       flayer forward tcp|udp|both LISTEN TARGET [SOURCE_CIDRS]\n"
-                       "       flayer explain CONFIG SOURCE_IP [SERVICE_ID]\n"
-                       "       flayer plan MESH_FILE\n"
-                       "       flayer protect MANIFEST NEW_DIRECTORY\n"
-                       "       flayer hardware\n"
-                       "       flayer --cpu N COMMAND ... (Linux)\n"
-                       "       flayer signer PRIVATE_KEY\n"
-                       "       flayer grant PRIVATE_KEY SERVICE_ID REVISION EXPIRY_UNIX IDS|none\n";
+constexpr auto usage =
+    "flayer menu   中文终端向导。直接在终端运行 flayer 也可打开\n"
+    "flayer gui    本机图形控制台。添加 --demo 可体验双线路故障切换\n\n"
+    "Usage: flayer menu|gui [--demo | --sessions DIR | --bundle DIR | NAME=CONFIG ...] [--edit]\n"
+    "       flayer keygen KEY | id KEY | check CONFIG | run CONFIG\n"
+    "       flayer forward tcp|udp|both LISTEN TARGET [SOURCE_CIDRS]\n"
+    "       flayer explain CONFIG SOURCE_IP [SERVICE_ID]\n"
+    "       flayer plan MESH_FILE\n"
+    "       flayer protect MANIFEST NEW_DIRECTORY\n"
+    "       flayer hardware\n"
+    "       flayer --cpu N COMMAND ... (Linux)\n"
+    "       flayer signer PRIVATE_KEY\n"
+    "       flayer grant PRIVATE_KEY SERVICE_ID REVISION EXPIRY_UNIX IDS|none\n";
 }
 
 int main(int argc, char** argv) {
@@ -43,12 +49,16 @@ int main(int argc, char** argv) {
             argv += 2;
         }
         if (argc < 2) {
+            if (isatty(STDIN_FILENO) && isatty(STDOUT_FILENO))
+                launch_console(false, argc, argv);
             std::cerr << usage;
             return 2;
         }
         if (sodium_init() < 0)
             throw std::runtime_error("libsodium initialization failed");
         const std::string_view action(argv[1]);
+        if (action == "menu" || action == "gui")
+            launch_console(action == "gui", argc, argv);
         if (action == "hardware" && argc == 2) {
             const auto& cpu = *fc_hardware();
             const auto& tuning = *fc_runtime();

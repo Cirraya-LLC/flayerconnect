@@ -55,7 +55,7 @@ target_compile_definitions(flayer_core PUBLIC ASIO_STANDALONE ASIO_NO_DEPRECATED
 target_link_libraries(flayer_core PUBLIC Threads::Threads PkgConfig::SODIUM)
 target_compile_options(flayer_core PRIVATE -Wall -Wextra -Wpedantic -Wconversion -Wshadow)
 
-add_executable(flayer src/main.cpp src/transport.cpp src/listeners.cpp src/direct.cpp src/forward.cpp src/udp.cpp src/tcp.cpp src/mesh_service.cpp src/rendezvous.cpp)
+add_executable(flayer src/main.cpp src/console.cpp src/transport.cpp src/listeners.cpp src/direct.cpp src/forward.cpp src/udp.cpp src/tcp.cpp src/mesh_service.cpp src/rendezvous.cpp)
 target_link_libraries(flayer PRIVATE flayer_core)
 target_compile_options(flayer PRIVATE -Wall -Wextra -Wpedantic -Wconversion -Wshadow)
 
@@ -97,7 +97,7 @@ if(BUILD_TESTING)
             set_tests_properties(${scenario}_${protocol} PROPERTIES TIMEOUT 45 RUN_SERIAL TRUE)
         endforeach()
     endforeach()
-    foreach(scenario IN ITEMS direct via panel)
+    foreach(scenario IN ITEMS direct via panel menu)
         add_test(NAME ${scenario}
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/${scenario}.py"
                     "$<TARGET_FILE:flayer>")
@@ -116,7 +116,10 @@ if(BUILD_TESTING)
     set_tests_properties(metered_loopback PROPERTIES TIMEOUT 20 RUN_SERIAL TRUE)
 endif()
 install(TARGETS flayer RUNTIME DESTINATION bin)
-install(DIRECTORY panel/ DESTINATION share/flayer/panel
-    FILES_MATCHING PATTERN "*.py" PATTERN "*.js" PATTERN "*.html" PATTERN "*.css"
-    PATTERN "__pycache__" EXCLUDE)
-install(FILES assets/icon.svg DESTINATION share/flayer/assets)
+foreach(resource IN ITEMS
+    panel/control.py panel/demo.py panel/monitor.py panel/sessions.py panel/run.py panel/terminal.py
+    panel/app.js panel/style.css panel/index.html assets/icon.svg)
+    configure_file("${resource}" "share/flayer/${resource}" COPYONLY)
+    get_filename_component(folder "${resource}" DIRECTORY)
+    install(FILES "${resource}" DESTINATION "share/flayer/${folder}")
+endforeach()

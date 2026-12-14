@@ -1,0 +1,793 @@
+#!/usr/bin/env python3
+"""A line-oriented local console. No browser, HTTP listener or terminal library."""
+
+import argparse
+import ipaddress
+import os
+import select
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+from control import options, workspace
+from monitor import Problem, number
+from sessions import LIMITS, mapping, session_name
+
+ROLE = {
+    "entry": "入口",
+    "exit": "出口",
+    "transit": "组网中继",
+    "forward": "端口映射",
+    "relay": "固定中继",
+    "rendezvous": "地址登记",
+}
+STATUS = {
+    "running": "运行中",
+    "stopped": "已停止",
+    "stopping": "停止中",
+    "starting": "启动中",
+    "failed": "启动或运行失败",
+}
+MODE = {"best": "优选", "adaptive": "自适应", "duplicate": "双发", "stripe": "分流"}
+DEMO = {
+    "access": "接入端",
+    "origin": "业务端",
+    "in-1": "入口 A",
+    "in-2": "入口 B",
+    "out-1": "出口 A",
+    "out-2": "出口 B",
+}
+EVENT = {
+    "ready": "进程已就绪",
+    "stopped": "进程已停止",
+    "failed": "进程异常退出",
+    "path-up": "线路上线",
+    "path-down": "线路离线",
+    "path-replaced": "线路已替换",
+    "reloaded": "配置已重载",
+    "reload-rejected": "配置重载失败",
+    "settings": "线路设置已应用",
+    "budget-exhausted": "发送额度已用尽",
+    "relay-budget-exhausted": "中继额度已用尽",
+    "permit-expired": "许可已过期",
+    "peer-restarted": "已和重启的对端配对",
+    "mesh-updated": "组网已更新",
+    "path-bind-failed": "绑定线路失败",
+    "node-up": "发现节点",
+    "node-down": "节点失效",
+    "via-peer": "中继已登记",
+    "punch-peer": "已获得直连候选地址",
+}
+LOCAL = "127.0.0.1"
+
+
+class Cancel(Exception):
+    pass
+
+
+def safe(text):
+    return "".join(c if c.isprintable() else "?" for c in str(text))
+
+
+def prompt(label, default=None):
+    suffix = f" [{default}]" if default is not None else ""
+    value = input(f"{label}{suffix} > ").strip()
+    if value.lower() in {"q", "返回"}:
+        raise Cancel
+    return value or (str(default) if default is not None else "")
+
+
+def choice(label, options, default=None):
+    while True:
+        value = prompt(label, default).lower()
+        if value in options:
+            return value
+        print("可选项为 " + "、".join(options) + "，输入 q 返回。")
+
+
+def yes(label, default=False):
+    return choice(
+        label + " (y/n)", ("y", "n", "是", "否"), "y" if default else "n"
+    ) in ("y", "是")
+
+
+def integer(label, lo, hi, default=None):
+    while True:
+        try:
+            return str(number(prompt(label, default), lo, hi))
+        except Problem:
+            print(f"请输入 {lo} 到 {hi} 之间的整数。")
+
+
+def address(label, default=LOCAL):
+    while True:
+        try:
+            ip = ipaddress.ip_address(prompt(label, default))
+            if not ip.is_unspecified and not ip.is_multicast and "%" not in str(ip):
+                return str(ip)
+        except ValueError:
+            pass
+        print("请填写具体的数字 IP 地址，例如 127.0.0.1 或 ::1。")
+
+
+def endpoint(host, port):
+    return f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
+
+
+def amount(value):
+    if value is None:
+        return "不限"
+    value = int(value)
+    for unit in ("B", "KiB", "MiB", "GiB", "TiB", "PiB"):
+        if value < 1024:
+            return f"{value:.1f} {unit}" if unit != "B" else f"{value} B"
+        value /= 1024
+    return f"{value:.1f} EiB"
+
+
+def title(state, node):
+    name = node["name"]
+    return f"{DEMO[name]} ({name})" if state["demo"] and name in DEMO else safe(name)
+
+
+def status(path, node):
+    if not path["enabled"]:
+        return "未授权"
+    if path["exhausted"]:
+        return "额度用尽"
+    if not path["available"]:
+        return "等待发现"
+    if not path["live"]:
+        return "离线"
+    sessions = node.get("session", [])
+    if any(
+        r["mode"] == "stripe" and r["selected_mask"] & (1 << (path["id"] - 1))
+        for r in sessions
+    ):
+        return "分流"
+    if any(r["main_path"] == path["id"] for r in sessions):
+        return "主路"
+    if any(r["copy_path"] == path["id"] for r in sessions):
+        return "副本"
+    return "备用" if path["standby"] else "就绪"
+
+
+def topology(state):
+    n = state["current"]
+    if not n:
+        print("尚未打开会话。")
+        return
+    print(f"\n{title(state, n)}  {ROLE.get(n['role'], '进程')}  {STATUS[n['status']]}")
+    if n["status"] != "running":
+        print("启动后可以查看实时状态。")
+        return
+    if not n["stamp"]:
+        print("正在等待首次采样，请按回车刷新。")
+        return
+    if n["paths"]:
+        print(f"可用线路 {n['live']}/{n['total']}    活跃会话 {n['active']}")
+        protected = state["bundle"] and n["name"] in {"access", "origin"}
+        for p in n["paths"]:
+            line = p["id"]
+            if protected:
+                a = ("A", "B")[line - 1] if state["demo"] else str(line)
+                chain = f"接入端 → 入口 {a} → 出口 {a} → 业务端"
+            elif p.get("chain"):
+                chain = safe(p["chain"]).replace(">", " → ")
+            elif p.get("type") == "punch":
+                chain = "入口 → NAT 直连 → 出口"
+            else:
+                chain = "入口 → " + safe(p.get("domain", "线路")) + " → 出口"
+            print(f"  {line}. {status(p, n)}  {chain}")
+            if p["live"]:
+                print(
+                    f"     往返 {p['rtt_ms']:.2f} ms   探测丢失 {p['loss']:.1%}   已发送 {amount(p['tx_bytes'])}"
+                )
+    for row in n.get("map", []):
+        print(
+            f"  {row['protocol'].upper()}  本地 {row['listen_port']} → 目标 {row['target_port']}   活跃 {row['active']}   累计 {row['opened']}"
+        )
+    for row in n.get("transit", []):
+        print(
+            f"  线路 {row['id']}  {'已激活' if row['active'] else '未激活'}  中继 {amount(row['bytes'])}"
+        )
+    if n["role"] in ("relay", "transit", "rendezvous"):
+        print("  累计转发 " + amount(n["tx"]))
+        if n["role"] == "rendezvous":
+            s = n["summary"]
+            print(
+                f"  有效登记 {s['active']}   地址应答 {s['answers']}   中继上限 {amount(s['relay_limit'])}"
+            )
+    if state["demo"]:
+        d = state["demo"]
+        print(
+            f"回环校验通过 {d['passed']} 次，失败 {d['failed']} 次，后端连接 {d['connections']} 条。"
+        )
+
+
+def hardware(report):
+    print(f"\n处理器配置 {report['profile']}   选路 {report['rank'].upper()}")
+    print(
+        f"L2 缓存 {report['l2_kib']} KiB   缓存行 {report['cache_line']} B   每档缓存 {report['buffers_per_class']} 块"
+    )
+
+
+def services(n):
+    for s in n.get("service", []):
+        print(
+            f"服务 {s['id'] or '默认'}  端口 {n['ports'].get(s['id'], '—')}  活跃 {s['active']}  已打开 {s['opened']}  已交付 {amount(s['delivered_bytes'])}"
+        )
+    for s in n.get("session", []):
+        mode = MODE.get(s["mode"], "未知")
+        paths = (
+            ",".join(str(i + 1) for i in range(32) if s["selected_mask"] & (1 << i))
+            or "无"
+        )
+        print(
+            f"  会话 {s['flow']}  服务 {s['service'] or '默认'}  {mode}  使用线路 {paths}"
+        )
+        if "carrier" in s:
+            quality = (
+                f"客户端 {s['client_rtt_ms']:.1f} ms  重传 {s.get('client_retransmits', 0)}"
+                if "client_rtt_ms" in s
+                else ""
+            )
+            print("    来源 " + safe(s["carrier"]) + "  " + quality)
+    for r in n.get("map", []):
+        print(
+            f"{r['protocol'].upper()} {r['listen_port']} → {r['target_port']}   上行 {amount(r['up_bytes'])}   下行 {amount(r['down_bytes'])}   错误 {r['errors']}"
+        )
+    if not n.get("service") and not n.get("map"):
+        print("该进程只负责中继或登记，按 4 查看流量。")
+
+
+def traffic(n):
+    combined = n["role"] in ("relay", "transit", "rendezvous")
+    rows = n["history"][-30:]
+    for field in ("tx",) if combined else ("tx", "rx"):
+        label = "中继" if combined else "发送" if field == "tx" else "接收"
+        values = [row[field] for row in rows]
+        high = max([1, *values])
+        pattern = " .:-=+*#%@"
+        line = "".join(pattern[int(v * (len(pattern) - 1) / high)] for v in values)
+        now = (
+            f"{amount(values[-1])}/s  |{line}| 峰值 {amount(high)}/s"
+            if values
+            else "等待速率采样"
+        )
+        print(f"{label} {amount(n[field])}  {now}")
+    for p in n["paths"]:
+        print(
+            f"线路 {p['id']}  已发 {amount(p['tx_bytes'])} / {amount(p.get('limit'))}  已收 {amount(p['rx_bytes'])}"
+        )
+        print(
+            f"  探测 {amount(p['tx_probe_bytes'])}  登记 {amount(p['tx_punch_bytes'])}  业务封装 {amount(p['tx_flow_bytes'])}  载荷 {amount(p['tx_payload_bytes'])}"
+        )
+    s = n.get("summary", {})
+    labels = {
+        "duplicates": "去重",
+        "retries": "重传",
+        "unsent": "发送失败",
+        "invalid": "无效",
+        "rejected": "拒绝",
+        "errors": "错误",
+        "registrations": "登记",
+        "relayed": "中继帧数",
+    }
+    print("   ".join(f"{label} {s[key]}" for key, label in labels.items() if key in s))
+    if b := n.get("buffers"):
+        print(f"发送缓冲复用 {b['reused']} 次   分配 {b['allocated']} 次")
+    if m := n.get("mesh"):
+        print(
+            f"候选 {m['routes']} 条  已发现节点 {m['learned']} 个   控制收发 {amount(m['control_tx_bytes'])} / {amount(m['control_rx_bytes'])}"
+        )
+
+
+def events(n):
+    for row in reversed(n["events"]):
+        stamp = time.strftime("%H:%M:%S", time.localtime(row["time"] / 1000))
+        line = f"   线路 {row['id']}" if row["id"] else ""
+        print(stamp + "  " + EVENT.get(row["kind"], safe(row["kind"])) + line)
+    if not n["events"]:
+        print("尚无事件。")
+
+
+def edit_mapping(previous=None):
+    values = dict(previous or {})
+    values["port"] = integer(
+        "本地端口（客户端要连接的端口）", 1, 65535, values.get("port")
+    )
+    values["destination"] = integer(
+        "目标端口（服务实际监听的端口）", 1, 65535, values.get("destination")
+    )
+    values["target"] = address("目标 IP", values.get("target", LOCAL))
+    protocols = {"1": "tcp", "2": "udp", "3": "both"}
+    default = next(
+        k for k, v in protocols.items() if v == values.get("protocol", "tcp")
+    )
+    values["protocol"] = protocols[
+        choice("1 TCP   2 UDP   3 同时使用", protocols, default)
+    ]
+    values.setdefault("listen", LOCAL)
+    values.setdefault("sources", "")
+    if yes("设置监听 IP、来源限制、超时和并发数？"):
+        values["listen"] = address("监听 IP", values["listen"])
+        scope = prompt(
+            "允许的来源网段，逗号分隔。回环地址可用 - 清空", values["sources"] or "-"
+        )
+        values["sources"] = "" if scope == "-" else scope
+        for k, label in zip(
+            LIMITS,
+            ("TCP 连接超时 (ms)", "UDP 空闲超时 (ms)", "最大并发数"),
+            strict=True,
+        ):
+            default, lo, hi = LIMITS[k]
+            values[k] = integer(label, lo, hi, values.get(k, default))
+    return mapping(values)
+
+
+def show_mapping(values):
+    listen = endpoint(values["listen"], values["port"])
+    target = endpoint(values["target"], values["destination"])
+    proto = "TCP + UDP" if values["protocol"] == "both" else values["protocol"].upper()
+    print(f"\n  {proto}  {listen} → {target}")
+    print(
+        "  允许来源 "
+        + (values["sources"] or "仅本机回环")
+        + "   固定转发，不附加加密。"
+    )
+
+
+def saved(console):
+    console.action({"action": "refresh"})
+    catalog = console.state("")["sessions"]
+    names = catalog["names"]
+    if not names:
+        print("尚无已保存的会话。新建转发时可选择保存。")
+        return
+    for i, name in enumerate(names, 1):
+        print(f"  {i}. {name}")
+    i = int(integer("选择会话编号，0 返回", 0, len(names)))
+    if not i:
+        return
+    name = names[i - 1]
+    values = console.action({"action": "load", "name": name})["values"]
+    show_mapping(values)
+    key = choice("1 打开   2 修改或另存   3 删除   0 返回", list("1230"), "1")
+    if key == "3":
+        if yes(f"删除已保存的 {name}？运行中的连接不受影响。"):
+            console.action(
+                {"action": "delete", "name": name, "revision": catalog["revision"]}
+            )
+            print("已删除 " + name)
+    elif key == "2":
+        new_mapping(console, name, values)
+    elif key == "1":
+        open_mapping(console, name, values)
+
+
+def open_mapping(console, name, values):
+    result = console.action({"action": "open", "name": name, "values": values})
+    print(
+        f"已打开 {result['name']}。请在另一窗口访问 {endpoint(values['listen'], values['port'])}。"
+    )
+    print("此进程持续运行，选 3 管理连接，退出控制台将结束转发。")
+
+
+def new_mapping(console, name="", previous=None):
+    print("\n端口转发　直接回车接受方括号内的值，输入 q 可取消。")
+    while True:
+        values = edit_mapping(previous)
+        show_mapping(values)
+        action = choice(
+            "1 立即打开   2 保存并打开   3 只保存   4 修改   0 返回", list("12340"), "1"
+        )
+        if action == "4":
+            previous = values
+            continue
+        if action == "0":
+            return
+        if action in {"2", "3"}:
+            name = session_name(
+                prompt("会话名称", name or f"{values['protocol']}-{values['port']}")
+            )
+            catalog = console.state("")["sessions"]
+            if name in catalog["names"] and not yes("覆盖已保存的同名会话？"):
+                return
+            console.action(
+                {
+                    "action": "save",
+                    "name": name,
+                    "values": values,
+                    "revision": catalog["revision"],
+                    "replace": name in catalog["names"],
+                }
+            )
+            print("已保存 " + name)
+        if action != "3":
+            open_mapping(console, name, values)
+        return
+
+
+def change_path(console, n):
+    if not n["paths"]:
+        print("这个进程没有可设置的加密线路。")
+        return
+    paths = {str(p["id"]): p for p in n["paths"]}
+    p = paths[choice("选择要查看的线路编号", paths, next(iter(paths)))]
+    print(
+        f"线路 {p['id']}  惩罚 {p['penalty_ms']} ms  权重 {p['weight']}  已用 {p['tx_bytes']} B / {p.get('limit', '不限')}"
+    )
+    print("仅作备用" if p["standby"] else "普通线路")
+    if not n["edit"]:
+        print(
+            "该线路由组网文件管理。"
+            if n.get("mesh")
+            else "当前为只读，重新启动菜单时加 --edit 可编辑手工线路。"
+        )
+        return
+    cost = integer("惩罚毫秒数，越大越不优先", 0, 60000, p["penalty_ms"])
+    weight = integer("分流时的相对权重", 1, 1000, p["weight"])
+    raw = prompt("累计发送上限，单位 B。- 表示不限，0 表示停发", p.get("limit", "-"))
+    limit = None if raw == "-" else str(number(raw, 0, 2**64 - 1))
+    standby = yes("仅在普通线路全部不可用时启用？", bool(p["standby"]))
+    if limit is not None and int(limit) <= p["tx_bytes"]:
+        print("上限已达到，应用后会停止这条线路的发送和探测。")
+    print(
+        f"惩罚 {cost} ms　权重 {weight}　上限 {amount(limit)}　{'仅作备用' if standby else '普通线路'}"
+    )
+    if yes("写入本机配置并立即应用？"):
+        console.action(
+            {
+                "node": n["name"],
+                "action": "path",
+                "revision": n["revision"],
+                "settings": {
+                    "id": p["id"],
+                    "penalty": cost,
+                    "weight": weight,
+                    "limit": limit,
+                    "standby": standby,
+                },
+            }
+        )
+        print("线路设置已生效。")
+
+
+def select_node(state):
+    for i, node in enumerate(state["nodes"], 1):
+        print(
+            f"  {i}. {title(state, node)}   {STATUS[node['status']]}   线路 {node['live']}/{node['total']}   会话 {node['active']}"
+        )
+    i = int(integer("输入编号，0 返回", 0, len(state["nodes"])))
+    return state["nodes"][i - 1]["name"] if i else state["current"]["name"]
+
+
+def watch(console, name):
+    while True:
+        state = console.state(name)
+        if sys.stdout.isatty() and os.environ.get("TERM") not in (None, "dumb"):
+            print("\033[2J\033[H", end="")
+        topology(state)
+        traffic(state["current"])
+        print("每 2 秒更新，按回车返回。", flush=True)
+        if select.select([sys.stdin], [], [], 2)[0]:
+            input()
+            return
+
+
+def manage(console, standalone=False):
+    current = ""
+    while True:
+        state = console.state(current)
+        n = state["current"]
+        if not n:
+            print("还没有活动会话。选 1 新建转发。")
+            return
+        current = n["name"]
+        active = n["status"] == "running"
+        quick = state["sessions"] is not None
+        reloadable = (
+            active
+            and not quick
+            and n["role"] in {"forward", "entry", "exit", "transit"}
+        )
+        actions = {"1": "选择进程", "2": "服务与会话", "4": "流量统计", "5": "事件记录"}
+        if n["paths"] and active:
+            actions["3"] = "线路设置"
+        if reloadable:
+            actions["6"] = "重载配置"
+        actions["7"] = "关闭会话" if quick else ("停止进程" if active else "启动进程")
+        if state["demo"]:
+            first = next(node for node in state["nodes"] if node["name"] == "in-1")
+            stop_first = first["status"] == "running"
+            actions["8"] = "停用入口 A" if stop_first else "恢复入口 A"
+            actions["9"] = "校验 8 次"
+        actions.update(
+            {
+                "h": "硬件信息",
+                "w": "实时观察",
+                "r": "刷新",
+                "0": "退出" if standalone else "返回",
+            }
+        )
+        topology(state)
+        print()
+        items = [
+            f"{k} {actions[k]}" for k in sorted(actions) if k.isdigit() and k != "0"
+        ]
+        cols = 3 if shutil.get_terminal_size().columns >= 52 else 2
+        for i in range(0, len(items), cols):
+            print("    ".join(items[i : i + cols]))
+        print("h 硬件信息    w 实时观察    回车刷新    0 " + actions["0"])
+        key = None
+        try:
+            key = choice("操作", actions, "r")
+            if key == "0":
+                return
+            if key == "1":
+                current = select_node(state)
+            elif key == "2":
+                services(n)
+            elif key == "3":
+                change_path(console, n)
+            elif key == "4":
+                traffic(n)
+            elif key == "5":
+                events(n)
+            elif key == "6":
+                console.action({"node": current, "action": "reload"})
+                print("配置已重载。")
+            elif key == "7":
+                if not (quick or active):
+                    console.action({"node": current, "action": "start"})
+                elif yes("停止当前进程？现有连接可能中断，重新启动会清零流量和额度。"):
+                    console.action({"node": current, "action": "stop"})
+                    if quick:
+                        return
+            elif key == "8":
+                if not stop_first or yes("停用入口 A 并观察接管？"):
+                    console.action(
+                        {"node": "in-1", "action": "stop" if stop_first else "start"}
+                    )
+                    wait_demo(console, 2 if not stop_first else 1)
+                    current = "access"
+            elif key == "9":
+                result = console.action({"node": "access", "action": "test"})
+                print(
+                    f"8 次往返校验通过，用时 {result['elapsed']} ms，后端连接 {result['connections']} 条。"
+                )
+            elif key == "h":
+                hardware(state["hardware"])
+            elif key == "w":
+                watch(console, current)
+            else:
+                console.action({"node": current, "action": "refresh"})
+        except Cancel:
+            if key is None:
+                return
+            print("已取消。")
+        except (Problem, OSError, subprocess.SubprocessError) as exc:
+            show_error(exc)
+
+
+def wait_demo(console, count):
+    until = time.monotonic() + 6
+    while time.monotonic() < until:
+        console.action({"node": "access", "action": "refresh"})
+        if console.state("access")["current"]["live"] == count:
+            return
+        time.sleep(0.08)
+    print("线路仍在探测，稍后按回车刷新。")
+
+
+def local_path(question):
+    text = prompt(question)
+    if not text:
+        raise Cancel
+    return Path(text).expanduser().absolute()
+
+
+def run_tool(binary, *args):
+    result = subprocess.run(
+        [binary, *args],
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=10,
+        check=False,
+    )
+    if result.returncode:
+        detail = safe(result.stderr.strip())[:350]
+        raise Problem(f"操作失败，请核对配置、路径和文件权限。{detail}")
+    return result.stdout.strip()
+
+
+def protected_wizard(binary):
+    print("\n创建两条独立的加密线路。客户端连接本机端口，两端常驻进程保留业务会话。")
+    print("只在本机体验可直接用故障演示。此处将生成包含密钥的私有目录。")
+    lan = yes("两组网关分别部署在不同机器上？")
+    access = address("客户端一侧接入机的 IP") if lan else LOCAL
+    origin = address("业务一侧常驻机的 IP") if lan else LOCAL
+    listen = integer("客户端连接的本地端口", 1, 65535)
+    target = address("业务侧的目标 IP")
+    dest = integer("业务侧的目标端口", 1, 65535)
+    proto = {"1": "tcp", "2": "udp"}[choice("应用协议  1 TCP   2 UDP", ("1", "2"), "1")]
+    policy = choice(
+        "1 自动优选   2 自适应   3 双发   4 分流   5 只在故障时启用第二路",
+        list("12345"),
+        "2",
+    )
+    mode = {"1": "best", "2": "adaptive", "3": "duplicate", "4": "stripe", "5": "best"}[
+        policy
+    ]
+    lines = [
+        f"access-ip {access}",
+        f"origin-ip {origin}",
+        f"protocol {proto}",
+        f"service 1 {LOCAL}:{listen} {endpoint(target, dest)}",
+        f"rule 1 {LOCAL}/32 {mode} all",
+    ]
+    if policy == "5":
+        lines.append("standby 2")
+    base = int(integer("网关端口起点，连续使用 6 个 TCP 端口", 1024, 65530, 24101))
+    for i in (1, 2):
+        front = address(f"第 {i} 组入口网关 IP", access) if lan else LOCAL
+        back = address(f"第 {i} 组出口网关 IP", origin) if lan else LOCAL
+        lines.append(
+            f"gateway {i} route-{i} {endpoint(front, base)} {endpoint(back, base + 1)} {base + 2}"
+        )
+        base += 3
+    folder = local_path("新目录路径（使用仓库外尚不存在的目录）")
+    print(
+        f"{proto.upper()}  {LOCAL}:{listen} → {endpoint(target, dest)}   {MODE[mode]}"
+    )
+    print("双发会增加线路消耗，备用线路仍有探测流量。请让两组网关使用独立故障域。")
+    if not yes("生成配置和密钥？"):
+        return
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8") as manifest:
+        manifest.write("\n".join(lines) + "\n")
+        manifest.flush()
+        run_tool(binary, "protect", manifest.name, folder)
+    print(f"已创建 {safe(folder)}。请保管好密钥，每台机器仅部署自己的子目录。")
+    if not lan and yes("现在在本机启动并管理这组进程？"):
+        sub_console(binary, bundle=folder, edit=True)
+
+
+def sub_console(binary, *, demo=False, bundle=None, configs=None, edit=False):
+    args = argparse.Namespace(
+        binary=binary,
+        demo=demo,
+        bundle=bundle,
+        configs=configs or [],
+        edit=edit,
+        sessions=None,
+    )
+    with workspace(args) as nested:
+        if demo:
+            wait_demo(nested, 2)
+            print("先选 8 停用入口 A，再选 9 校验。后端连接保持 1 条表示沿用了原连接。")
+        print("在子菜单输入 0 会停止本组进程并返回。")
+        manage(nested)
+
+
+def tools_menu(binary):
+    print("\n1 启动配置文件    2 启动本机部署目录    3 检查配置")
+    print("4 计算多跳路径    5 查看来源选路规则    6 生成业务密钥    0 返回")
+    key = choice("选择", list("1234560"))
+    if key == "0":
+        return
+    if key == "2":
+        folder = local_path("protect 生成的本机部署目录")
+        sub_console(binary, bundle=folder, edit=yes("允许编辑手工线路？"))
+    elif key == "4":
+        print(safe_lines(run_tool(binary, "plan", local_path("组网文件路径"))))
+    elif key == "6":
+        run_tool(binary, "keygen", local_path("业务密钥的新文件路径"))
+        print("已创建密钥。请在仓库外保管，只交给对应的两端。")
+    else:
+        path = local_path("配置文件路径")
+        run_tool(binary, "check", path)
+        print("配置检查通过。")
+        if key == "1":
+            configs = [f"node-1={path}"]
+            while len(configs) < 66 and yes("追加一份本机配置？"):
+                extra = local_path("配置文件路径")
+                run_tool(binary, "check", extra)
+                configs.append(f"node-{len(configs) + 1}={extra}")
+            sub_console(binary, configs=configs, edit=yes("允许编辑手工线路？"))
+        elif key == "5":
+            ip = address("来源 IP")
+            service = integer("服务编号，未编号填 0", 0, 65535, 0)
+            print(
+                safe_lines(
+                    run_tool(
+                        binary,
+                        "explain",
+                        path,
+                        ip,
+                        *([service] if service != "0" else []),
+                    )
+                )
+            )
+
+
+def safe_lines(value):
+    return "\n".join(safe(row) for row in value.splitlines())
+
+
+def show_error(exc):
+    if isinstance(exc, Problem):
+        print("未完成。" + safe(exc))
+    else:
+        print("未完成。请检查文件路径、权限和本机端口是否可用。")
+
+
+def home(console):
+    while True:
+        state = console.state("")
+        count = len(state["nodes"])
+        print(
+            f"\nFlayerConnect    运行 {count}    已保存 {len(state['sessions']['names'])}"
+        )
+        print("1 新建端口转发         2 已保存的会话")
+        print("3 管理运行中的进程     4 双线路故障演示")
+        print("5 创建加密双线路       6 配置与诊断")
+        print("7 处理器和缓存         0 退出")
+        try:
+            key = choice("选择", list("12345670"), "3" if count else "1")
+        except Cancel:
+            key = "0"
+        try:
+            if key == "0":
+                if not count or yes(f"退出将关闭 {count} 个会话，确定退出？"):
+                    return
+            elif key == "1":
+                new_mapping(console)
+            elif key == "2":
+                saved(console)
+            elif key == "3":
+                manage(console)
+            elif key == "4":
+                sub_console(console.binary, demo=True)
+            elif key == "5":
+                protected_wizard(console.binary)
+            elif key == "6":
+                tools_menu(console.binary)
+            elif key == "7":
+                hardware(console.hardware)
+        except Cancel:
+            print("已取消。")
+        except (Problem, OSError, subprocess.SubprocessError) as exc:
+            show_error(exc)
+
+
+def main():
+    args = options()
+    print("FlayerConnect 中文终端   回车采用默认值，q 返回，Ctrl+C 退出。")
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, signal.default_int_handler)
+    with workspace(args) as console:
+        if console.sessions:
+            home(console)
+        else:
+            if args.demo:
+                wait_demo(console, 2)
+                print("先选 8 停用入口 A，再选 9 校验，观察后端连接数。")
+            print("退出会停止本组进程。")
+            manage(console, standalone=True)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (EOFError, KeyboardInterrupt):
+        print()
+    except (Problem, OSError, subprocess.SubprocessError) as error:
+        show_error(error)
+        sys.exit(1)
+    print("本次启动的进程已清理。")

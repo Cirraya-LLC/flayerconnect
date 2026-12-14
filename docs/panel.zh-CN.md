@@ -3,10 +3,10 @@
 使用 Python 3.10 及以上版本的标准库，不需要安装前端依赖。先在仓库根目录按[编译说明](../README.md)构建。运行
 
 ```sh
-python3 panel/run.py --open
+./build/flayer gui
 ```
 
-`--open` 用默认浏览器打开本机窗口。省略它时，终端会打印完整地址供手动打开。需要指定程序位置时加 `--binary /path/to/flayer`。安装后入口为安装前缀下的 `share/flayer/panel/run.py`。
+加 `--no-open` 只在终端显示地址，手动打开即可。没有浏览器时可用[纯终端向导](terminal.zh-CN.md)完成同样的管理操作。也可以用 `python3 panel/run.py --open` 直接启动源文件，需要指定程序位置时加 `--binary /path/to/flayer`。
 
 ## 直接转发与保存会话
 
@@ -20,7 +20,7 @@ python3 panel/run.py --open
 ## 双线路故障演示
 
 ```sh
-python3 panel/run.py --demo --open
+./build/flayer gui --demo
 ```
 
 此模式只在本机回环运行，启动六个独立进程和一个回显服务，约每两秒自动校验一次 512–3584 字节的往返。等接入端显示两条可用线路，点「停用入口 A」并确认。A 会显示为虚线，B 继续转发。点「校验 8 次」并检查后端连接数是否仍为 1。恢复入口 A 后等它重新上线。结束时临时配置和密钥一起清理。
@@ -30,9 +30,9 @@ python3 panel/run.py --demo --open
 ## 运行自己的配置
 
 ```sh
-python3 panel/run.py --bundle /path/to/deployment
-python3 panel/run.py ports=/path/to/ports.local.conf
-python3 panel/run.py --edit entry=/path/to/entry.conf exit=/path/to/exit.conf
+./build/flayer gui --bundle /path/to/deployment
+./build/flayer gui ports=/path/to/ports.local.conf
+./build/flayer gui --edit entry=/path/to/entry.conf exit=/path/to/exit.conf
 ```
 
 三条命令任选其一。`--bundle` 使用 [protect 输出目录](protect.zh-CN.md)，只适用于这些进程都在本机的部署。多台机器时，在各机分别指明自己的配置。只管理本次启动的子进程，不会接管已运行的服务。不要重复绑定同一个端口。`--demo`、`--sessions`、`--bundle` 和命名配置互斥。
