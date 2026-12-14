@@ -1,5 +1,6 @@
 #include "config.hpp"
 
+#include <algorithm>
 #include <charconv>
 #include <fstream>
 #include <set>
@@ -34,12 +35,14 @@ Endpoint endpoint(std::string_view text) {
     return {ip, static_cast<unsigned short>(number(text.substr(colon + 1), 0, 65535))};
 }
 
-Rule make_rule(const std::string& network, const std::string& mode, std::string_view list) {
-    Rule r;
+Source parse_source(const std::string& network) {
     if (network.find(':') != std::string::npos)
-        r.source = asio::ip::make_network_v6(network).canonical();
-    else
-        r.source = asio::ip::make_network_v4(network).canonical();
+        return {asio::ip::make_network_v6(network).canonical()};
+    return {asio::ip::make_network_v4(network).canonical()};
+}
+
+Rule make_rule(const std::string& network, const std::string& mode, std::string_view list) {
+    Rule r{parse_source(network), {}};
     if (mode == "best")
         r.policy.mode = Mode::best;
     else if (mode == "duplicate")
@@ -58,7 +61,73 @@ bool points_to_self(const Endpoint& local, const Endpoint& other) {
     return local.address == other.address ||
            (local.address.is_unspecified() && other.address.is_loopback());
 }
+
+void add_map(DirectConfig& c, std::string_view protocol, std::string_view local,
+             std::string_view target, std::string_view cidrs) {
+    const auto listen = endpoint(local);
+    Mapping mapping{endpoint(target), {}};
+    if (!listen.port || !mapping.target.port || listen.address.is_unspecified() ||
+        mapping.target.address.is_unspecified())
+        throw Error("map requires specific listener and target addresses and ports");
+    if (listen == mapping.target)
+        throw Error("map points to its own listener");
+    if (cidrs.empty() && !listen.address.is_loopback())
+        throw Error("provide allowed source CIDRs for a network listener");
+    while (!cidrs.empty()) {
+        const auto end = cidrs.find(',');
+        auto source = parse_source(std::string(cidrs.substr(0, end)));
+        if (std::holds_alternative<asio::ip::network_v4>(source.network) != listen.address.is_v4())
+            throw Error("source network must match listener address family");
+        mapping.sources.push_back(std::move(source));
+        if (end == std::string_view::npos)
+            break;
+        cidrs.remove_prefix(end + 1);
+        if (cidrs.empty())
+            throw Error("missing source network");
+    }
+    const auto add = [&](Protocol p) {
+        if (!c.mappings.emplace(PortKey{p, listen}, mapping).second)
+            throw Error("duplicate map listener for this protocol");
+    };
+    if (protocol == "tcp" || protocol == "both")
+        add(Protocol::tcp);
+    if (protocol == "udp" || protocol == "both")
+        add(Protocol::udp);
+    if (protocol != "tcp" && protocol != "udp" && protocol != "both")
+        throw Error("expected tcp, udp or both");
+}
+
+void check_maps(const DirectConfig& c) {
+    if (c.mappings.empty())
+        throw Error("forward requires at least one map");
+    std::set<PortKey> done;
+    for (auto first = c.mappings.begin(); first != c.mappings.end(); ++first) {
+        std::set<PortKey> chain;
+        auto current = first;
+        const auto protocol = current->first.first;
+        while (current != c.mappings.end() && !done.contains(current->first)) {
+            if (!chain.insert(current->first).second)
+                throw Error("cycle in port mappings");
+            current = c.mappings.find({protocol, current->second.target});
+        }
+        done.merge(chain);
+    }
+}
 } // namespace
+
+Config single_mapping(std::string_view protocol, std::string_view local, std::string_view target,
+                      std::string_view cidrs) {
+    Config c;
+    c.role = Role::forward;
+    add_map(c.direct, protocol, local, target, cidrs);
+    return c;
+}
+
+bool Mapping::allows(const Address& address) const {
+    if (sources.empty())
+        return address.is_loopback();
+    return std::ranges::any_of(sources, [&](const Source& s) { return s.matches(address); });
+}
 
 Mask parse_paths(std::string_view list) {
     Mask allowed = 0;
@@ -75,12 +144,12 @@ Mask parse_paths(std::string_view list) {
     return allowed;
 }
 
-bool Rule::matches(const Address& ip) const {
-    if (const auto* net = std::get_if<asio::ip::network_v4>(&source)) {
+bool Source::matches(const Address& ip) const {
+    if (const auto* net = std::get_if<asio::ip::network_v4>(&network)) {
         return ip.is_v4() &&
                asio::ip::network_v4(ip.to_v4(), net->prefix_length()).network() == net->network();
     }
-    const auto& net = std::get<asio::ip::network_v6>(source);
+    const auto& net = std::get<asio::ip::network_v6>(network);
     return ip.is_v6() &&
            asio::ip::network_v6(ip.to_v6(), net.prefix_length()).network() == net.network();
 }
@@ -89,7 +158,7 @@ std::optional<Policy> Config::policy_for(const Address& source, ServiceId servic
     if (!services.contains(service))
         return {};
     for (const auto& rule : rules) {
-        if ((!rule.policy.service || rule.policy.service == service) && rule.matches(source))
+        if ((!rule.policy.service || rule.policy.service == service) && rule.source.matches(source))
             return Policy{rule.policy.mode, rule.policy.allowed, service};
     }
     return {};
@@ -118,9 +187,12 @@ Config read_config(std::istream& input) {
             args.push_back(s);
         try {
             const auto count = args.size();
-            if (key != "path" && key != "rule" && key != "service" && !fields.insert(key).second)
+            if (key != "path" && key != "rule" && key != "service" && key != "map" &&
+                !fields.insert(key).second)
                 throw Error("repeated option");
-            if (key == "path" && count >= 4 && count <= 6) {
+            if (key == "map" && (count == 3 || count == 4)) {
+                add_map(c.direct, args[0], args[1], args[2], count == 4 ? args[3] : "");
+            } else if (key == "path" && count >= 4 && count <= 6) {
                 const auto id = static_cast<PathId>(number(args[0], 1, max_paths));
                 if (bit(id) & c.mask())
                     throw Error("duplicate path id");
@@ -152,6 +224,14 @@ Config read_config(std::istream& input) {
                 c.role = Role::exit;
             else if (key == "role" && args[0] == "relay")
                 c.role = Role::relay;
+            else if (key == "role" && args[0] == "forward")
+                c.role = Role::forward;
+            else if (key == "connect-ms")
+                c.direct.connect_timeout = Millis{number(args[0], 50, 60000)};
+            else if (key == "udp-idle-ms")
+                c.direct.udp_idle = Millis{number(args[0], 100, 86400000)};
+            else if (key == "max-flows")
+                c.direct.max_flows = number(args[0], 1, 65535);
             else if (key == "protocol" && args[0] == "tcp")
                 c.protocol = Protocol::tcp;
             else if (key == "protocol" && args[0] == "udp")
@@ -178,6 +258,17 @@ Config read_config(std::istream& input) {
     }
     if (input.bad())
         throw Error("reading config failed");
+    const auto direct_fields =
+        fields.count("connect-ms") + fields.count("udp-idle-ms") + fields.count("max-flows");
+    if (c.role == Role::forward) {
+        if (fields.size() != direct_fields + 1 || !c.services.empty() || !c.links.empty() ||
+            !c.rules.empty())
+            throw Error("forward accepts only map, connect-ms, udp-idle-ms and max-flows");
+        check_maps(c.direct);
+        return c;
+    }
+    if (direct_fields || !c.direct.mappings.empty())
+        throw Error("map and its options require role forward");
     if (!fields.contains("role") || !fields.contains("protocol"))
         throw Error("role and protocol required");
     if (fields.contains("idle-probe-ms") && c.idle_interval < c.interval)

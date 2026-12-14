@@ -42,8 +42,12 @@ public:
     virtual ~Service() = default;
     virtual void report() const = 0;
     virtual void reload() { throw std::runtime_error("no permit configured"); }
+    virtual void reconfigure(Config&&) {
+        throw std::runtime_error("configuration reload unsupported for this role");
+    }
 };
 
+std::unique_ptr<Service> make_direct(Loop&, DirectConfig);
 std::unique_ptr<Service> make_relay(Loop&, const Config&);
 std::unique_ptr<Service> make_forwarder(Loop&, const Config&);
 } // namespace flayer

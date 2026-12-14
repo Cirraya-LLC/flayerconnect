@@ -14,7 +14,7 @@ local IP and restrict its source CIDRs. The exit connects only to its configured
 target. The encrypted portion runs between entry and exit. Losing either endpoint,
 the target application or all paths can still interrupt service.
 
-## Try it locally
+## Build and test
 
 Use CMake 3.22+, Ninja, a C++23 compiler, standalone Asio, pkg-config and
 libsodium 1.0.18+. The tests and demo use Python 3.10+ from the standard library.
@@ -30,6 +30,20 @@ ctest --test-dir build --output-on-failure
 
 All CTest scenarios use loopback. For an instrumented debug build, use a new
 build directory with `-DCMAKE_BUILD_TYPE=Debug -DFLAYER_SANITIZE=ON`.
+
+## Forward a port on one machine
+
+```sh
+./build/flayer forward both 127.0.0.1:18080 127.0.0.1:8080
+```
+
+This command accepts TCP and UDP on the same port. Use `tcp` or `udp` to enable
+only one. A non-loopback listener requires explicit allowed source CIDRs as
+the last argument. This mode connects directly to the configured destination
+and adds no encryption. Use `role forward` in a file for [multiple mappings and
+live changes](docs/guide.zh-CN.md).
+
+## Try encrypted paths locally
 
 With a service already running on `127.0.0.1:8080`, forward another local port
 through two independent relay processes.

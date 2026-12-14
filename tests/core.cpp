@@ -202,6 +202,44 @@ void service_config() {
         rejects([&] { parse(base + extra); });
 }
 
+void direct_config() {
+    const std::string head = "role forward\n";
+    const std::string first = "map both 127.0.0.1:3001 127.0.0.1:3002\n";
+    const auto c = parse(head + first +
+                         "map tcp [::1]:3003 127.0.0.1:3004 ::1/128\n"
+                         "max-flows 10\nconnect-ms 1000\nudp-idle-ms 4000\n");
+    CHECK(c.role == Role::forward && c.direct.mappings.size() == 3);
+    CHECK(c.direct.connect_timeout == Millis{1000} && c.direct.udp_idle == Millis{4000});
+    CHECK(c.direct.max_flows == 10);
+    const auto& basic = c.direct.mappings.begin()->second;
+    CHECK(basic.allows(asio::ip::make_address("127.0.0.1")));
+    CHECK(!basic.allows(asio::ip::make_address("192.0.2.2")));
+    const auto network =
+        single_mapping("udp", "192.0.2.1:4000", "[::1]:5000", "192.0.2.0/25,198.51.100.3/32");
+    const auto& fixed = network.direct.mappings.begin()->second;
+    CHECK(fixed.allows(asio::ip::make_address("192.0.2.7")));
+    CHECK(fixed.allows(asio::ip::make_address("198.51.100.3")));
+    CHECK(!fixed.allows(asio::ip::make_address("192.0.2.200")));
+    rejects([&] { parse(head); });
+    rejects([&] { parse(first); });
+    rejects([&] {
+        parse(
+            "role relay\nprotocol udp\nlisten 127.0.0.1:1\nleft 127.0.0.1:2\nright 127.0.0.1:3\n" +
+            first);
+    });
+    for (const std::string extra :
+         {"protocol tcp", "key-file k", "rule 0.0.0.0/0 best 1", "max-flows 0", "udp-idle-ms 1",
+          "connect-ms 9999999", "map sctp 127.0.0.1:1 127.0.0.1:2",
+          "map tcp 127.0.0.1:3001 127.0.0.1:3", "map tcp 127.0.0.1:1 127.0.0.1:1",
+          "map udp 127.0.0.1:3002 127.0.0.1:3001", "map tcp 127.0.0.1:0 127.0.0.1:2",
+          "map tcp 192.0.2.1:1 127.0.0.1:2", "map udp 127.0.0.1:1 0.0.0.0:2",
+          "map tcp 0.0.0.0:1 127.0.0.1:2 127.0.0.1/32",
+          "map udp 127.0.0.1:1 127.0.0.1:2 127.0.0.1/32,",
+          "map tcp [::1]:1 127.0.0.1:2 127.0.0.1/32",
+          "map tcp 127.0.0.1:3002 127.0.0.1:3003\nmap tcp 127.0.0.1:3003 127.0.0.1:3001"})
+        rejects([&] { parse(head + first + extra); });
+}
+
 void codec(const fs::path& temp) {
     const auto key = temp / "secret.key";
     generate_key(key);
@@ -270,6 +308,7 @@ int main() {
         health();
         configs();
         service_config();
+        direct_config();
         codec(dir);
         std::cout << "Replay, route selection, probes, configuration and frame checks passed\n";
     } catch (const std::exception& e) {

@@ -83,8 +83,8 @@ Epoch random_epoch() {
 
 Codec::Codec(const std::filesystem::path& path, Protocol protocol, Role role, bool numbered)
     : protocol_(protocol), role_(role), numbered_(numbered) {
-    if (role == Role::relay)
-        throw Error("a relay cannot open the service key");
+    if (role != Role::entry && role != Role::exit)
+        throw Error("only tunnel endpoints can open a service key");
     read_key(path, key_.bytes);
 }
 

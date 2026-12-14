@@ -1,0 +1,220 @@
+"""Process tests for direct port forwarding. No external interfaces or peers."""
+
+import contextlib
+import os
+import signal
+import socket
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+from integration import LOCAL, Child, expect_quiet, read_exact
+
+TCP = socket.SOCK_STREAM
+UDP = socket.SOCK_DGRAM
+
+
+def free_ports(count):
+    with contextlib.ExitStack() as stack:
+        ports = []
+        while len(ports) < count:
+            stream = stack.enter_context(socket.socket())
+            stream.bind((LOCAL, 0))
+            address = stream.getsockname()
+            datagram = stack.enter_context(socket.socket(socket.AF_INET, UDP))
+            try:
+                datagram.bind(address)
+            except OSError:
+                continue
+            ports.append(address[1])
+        return ports
+
+
+def ep(port):
+    return f"{LOCAL}:{port}"
+
+
+class DirectTests(unittest.TestCase):
+    def setUp(self):
+        self.stack = contextlib.ExitStack()
+        self.addCleanup(self.stack.close)
+        self.root = Path(
+            self.stack.enter_context(tempfile.TemporaryDirectory(prefix="flayer-map-"))
+        )
+        self.app, self.target, self.other, self.extra, self.blocked = free_ports(5)
+        self.initial = f"role forward\nmap both {ep(self.app)} {ep(self.target)}\n"
+
+    def start(self, config=None, command=None):
+        self.child = Child(BINARY, self.root, "direct", config or self.initial, command)
+        self.stack.callback(self.child.stop)
+        self.child.wait("ready")
+        return self.child
+
+    def sock(self, kind, port=None, family=socket.AF_INET):
+        s = self.stack.enter_context(socket.socket(family, kind))
+        s.settimeout(3)
+        if port is not None:
+            s.bind((LOCAL if family == socket.AF_INET else "::1", port))
+            if kind == TCP:
+                s.listen()
+        return s
+
+    def pair(self, server, port=None):
+        client = self.sock(TCP)
+        client.connect((LOCAL, port or self.app))
+        origin = self.stack.enter_context(server.accept()[0])
+        origin.settimeout(3)
+        return client, origin
+
+    def exchange(self, pair, data):
+        client, origin = pair
+        client.sendall(data)
+        self.assertEqual(read_exact(origin, len(data)), data)
+        origin.sendall(data[::-1])
+        self.assertEqual(read_exact(client, len(data)), data[::-1])
+
+    def udp(self, client, port, server, data):
+        client.sendto(data, (LOCAL, port))
+        payload, peer = server.recvfrom(65536)
+        self.assertEqual(payload, data)
+        server.sendto(payload, peer)
+        self.assertEqual(client.recvfrom(65536), (data, (LOCAL, port)))
+        return peer
+
+    def closed(self, client):
+        try:
+            self.assertEqual(client.recv(1), b"")
+        except ConnectionResetError:
+            pass
+
+    def snapshot(self):
+        count = self.child.log.read_text().count("summary ")
+        self.child.process.send_signal(signal.SIGUSR1)
+        self.child.wait("summary ", count + 1)
+        return self.child.stats()
+
+    def test_command(self):
+        tcp, udp = self.sock(TCP, self.target), self.sock(UDP, self.target)
+        self.start(command=["forward", "both", ep(self.app), ep(self.target)])
+        pair = self.pair(tcp)
+        self.exchange(pair, os.urandom(262144))
+        client, origin = pair
+        client.shutdown(socket.SHUT_WR)
+        self.closed(origin)
+        origin.sendall(b"done")
+        origin.shutdown(socket.SHUT_WR)
+        self.assertEqual(read_exact(client, 4), b"done")
+        self.closed(client)
+        one, two = self.sock(UDP), self.sock(UDP)
+        a = self.udp(one, self.app, udp, b"")
+        b = self.udp(two, self.app, udp, b"second")
+        self.assertNotEqual(a, b)
+        self.assertEqual(self.udp(one, self.app, udp, os.urandom(4096)), a)
+        self.assertEqual(self.snapshot()["opened"], 3)
+        log = self.child.log.read_text()
+        self.assertIn("up_bytes=262144 down_bytes=262148", log)
+        self.assertIn("up_bytes=4102 down_bytes=4102", log)
+
+    def test_reload(self):
+        first = self.sock(TCP, self.target)
+        second = self.sock(TCP, self.other)
+        udp1 = self.sock(UDP, self.target)
+        udp2 = self.sock(UDP, self.other)
+        child = self.start()
+        live = self.pair(first)
+        client = self.sock(UDP)
+        peer = self.udp(client, self.app, udp1, b"first")
+        self.exchange(live, b"before")
+        replacement = f"role forward\nmap both {ep(self.app)} {ep(self.other)}\n"
+        extra = f"map tcp {ep(self.extra)} {ep(self.target)}\n"
+        child.replace_config(replacement + extra, signum=signal.SIGHUP)
+        self.exchange(live, b"still first")
+        new = self.pair(second)
+        self.exchange(new, b"second")
+        additional = self.pair(first, self.extra)
+        self.exchange(additional, b"new port")
+        self.udp(client, self.app, udp2, b"new target")
+        udp1.sendto(b"obsolete", peer)
+        expect_quiet(client)
+        expect_quiet(udp1)
+        child.replace_config(replacement)
+        self.closed(additional[0])
+        self.exchange(live, b"kept session")
+        self.exchange(new, b"second again")
+        child.replace_config(replacement.strip() + " 127.0.0.2/32\n")
+        for sock in [*live, *new]:
+            self.closed(sock)
+        denied = self.sock(TCP)
+        denied.connect((LOCAL, self.app))
+        self.closed(denied)
+        client.sendto(b"blocked", (LOCAL, self.app))
+        expect_quiet(udp2)
+        expect_quiet(second)
+        state = self.snapshot()
+        self.assertEqual((state["tcp"], state["udp"], state["rejected"]), (0, 0, 2))
+
+    def test_rejected_reload(self):
+        first = self.sock(TCP, self.target)
+        unused = self.sock(TCP, self.other)
+        self.sock(UDP, self.blocked)
+        child = self.start()
+        pair = self.pair(first)
+        bad = (
+            f"role forward\nmap tcp {ep(self.app)} {ep(self.other)}\n"
+            f"map tcp {ep(self.extra)} {ep(self.other)}\nmap udp {ep(self.blocked)} {ep(self.target)}\n"
+        )
+        child.replace_config(bad, "reload-rejected cannot bind")
+        child.replace_config(
+            "role forward\nmap tcp invalid\n", "reload-rejected config line"
+        )
+        self.exchange(pair, b"original flow")
+        self.exchange(self.pair(first), b"original rule")
+        expect_quiet(unused)
+        self.sock(TCP, self.extra)
+        self.assertEqual(self.snapshot()["maps"], 2)
+
+    def test_idle_and_capacity(self):
+        server = self.sock(UDP, self.target)
+        self.start(self.initial + "max-flows 1\nudp-idle-ms 400\n")
+        a, b = self.sock(UDP), self.sock(UDP)
+        self.udp(a, self.app, server, b"hold")
+        b.sendto(b"later", (LOCAL, self.app))
+        expect_quiet(server)
+        deadline = time.monotonic() + 3
+        while self.snapshot()["udp"]:
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.08)
+        self.udp(b, self.app, server, b"now available")
+        stats = self.snapshot()
+        self.assertEqual((stats["opened"], stats["rejected"]), (2, 1))
+
+    def test_reconnect_after_target_failure(self):
+        unavailable = self.sock(TCP)
+        unavailable.bind((LOCAL, self.target))
+        # A bound but unlistened port can either reject or ignore the first SYN.
+        # Both outcomes must be bounded by the configured dial timeout.
+        self.start(self.initial + "connect-ms 300\n")
+        client = self.sock(TCP)
+        client.connect((LOCAL, self.app))
+        self.closed(client)
+        self.assertEqual(self.snapshot()["errors"], 1)
+        unavailable.listen()
+        self.exchange(self.pair(unavailable), b"recovered")
+
+    def test_cross_family(self):
+        if not socket.has_ipv6:
+            self.skipTest("IPv6 is disabled")
+        try:
+            server = self.sock(TCP, 0, socket.AF_INET6)
+        except OSError:
+            self.skipTest("IPv6 loopback is unavailable")
+        port = server.getsockname()[1]
+        self.start(f"role forward\nmap tcp {ep(self.app)} [::1]:{port} 127.0.0.1/32\n")
+        self.exchange(self.pair(server), b"IPv4 to IPv6")
+
+
+if __name__ == "__main__":
+    BINARY = Path(sys.argv.pop(1)).resolve()
+    unittest.main(verbosity=2)

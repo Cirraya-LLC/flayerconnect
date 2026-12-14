@@ -10,6 +10,7 @@
 
 namespace {
 constexpr auto usage = "Usage: flayer keygen KEY | id KEY | check CONFIG | run CONFIG\n"
+                       "       flayer forward tcp|udp|both LISTEN TARGET [SOURCE_CIDRS]\n"
                        "       flayer signer PRIVATE_KEY\n"
                        "       flayer grant PRIVATE_KEY SERVICE_ID REVISION EXPIRY_UNIX IDS|none\n";
 }
@@ -21,7 +22,7 @@ int main(int argc, char** argv) {
             std::cout << usage;
             return 0;
         }
-        if (argc != 3 && argc != 7) {
+        if (argc < 2) {
             std::cerr << usage;
             return 2;
         }
@@ -32,7 +33,8 @@ int main(int argc, char** argv) {
             std::cout << sign_permit(argv[2], argv[3], argv[4], argv[5], argv[6]) << '\n';
             return 0;
         }
-        if (argc != 3) {
+        const bool direct = action == "forward" && (argc == 5 || argc == 6);
+        if (!direct && argc != 3) {
             std::cerr << usage;
             return 2;
         }
@@ -48,13 +50,14 @@ int main(int argc, char** argv) {
             generate_key(argv[2]);
             return 0;
         }
-        if (action != "run" && action != "check") {
+        if (!direct && action != "run" && action != "check") {
             std::cerr << usage;
             return 2;
         }
-        const auto cfg = load_config(argv[2]);
+        auto cfg = direct ? single_mapping(argv[2], argv[3], argv[4], argc == 6 ? argv[5] : "")
+                          : load_config(argv[2]);
         if (action == "check") {
-            if (cfg.role != Role::relay) {
+            if (cfg.role == Role::entry || cfg.role == Role::exit) {
                 Codec validation(cfg.key, cfg.protocol, cfg.role, cfg.numbered());
                 if (cfg.permit)
                     verify_permit(*cfg.permit, validation.service_id(), cfg.mask(), 0,
@@ -68,16 +71,28 @@ int main(int argc, char** argv) {
         Loop io;
         asio::signal_set signals(io, SIGTERM, SIGINT);
         signals.async_wait([&io](Error, int) { io.stop(); });
-        auto service = cfg.role == Role::relay ? make_relay(io, cfg) : make_forwarder(io, cfg);
-        asio::signal_set updates(io, SIGHUP, SIGUSR1);
+        std::unique_ptr<Service> service;
+        if (cfg.role == Role::forward)
+            service = make_direct(io, std::move(cfg.direct));
+        else if (cfg.role == Role::relay)
+            service = make_relay(io, cfg);
+        else
+            service = make_forwarder(io, cfg);
+        asio::signal_set updates(io, SIGHUP, SIGUSR1, SIGUSR2);
         std::function<void(Error, int)> update = [&](Error ec, int signum) {
             if (ec)
                 return;
             try {
-                if (signum == SIGUSR1)
+                if (signum == SIGUSR1) {
                     service->report();
-                else
+                } else if (signum == SIGUSR2 || cfg.role == Role::forward) {
+                    if (direct)
+                        throw std::runtime_error("no configuration file in command-line mode");
+                    service->reconfigure(load_config(argv[2]));
+                    std::cout << "reloaded\n";
+                } else {
                     service->reload();
+                }
             } catch (const std::exception& e) {
                 std::cerr << "reload-rejected " << e.what() << '\n';
             }

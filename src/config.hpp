@@ -25,7 +25,7 @@ struct Endpoint {
     }
 };
 
-enum class Role { entry, exit, relay };
+enum class Role { entry, exit, relay, forward };
 enum class Protocol : std::uint8_t { udp = 1, tcp = 2 };
 struct Link {
     Path path;
@@ -33,10 +33,25 @@ struct Link {
     Endpoint peer;
     std::optional<std::uint64_t> tx_limit = std::nullopt;
 };
-struct Rule {
-    std::variant<asio::ip::network_v4, asio::ip::network_v6> source;
-    Policy policy;
+struct Source {
+    std::variant<asio::ip::network_v4, asio::ip::network_v6> network;
     bool matches(const Address& address) const;
+};
+struct Rule {
+    Source source;
+    Policy policy;
+};
+using PortKey = std::pair<Protocol, Endpoint>;
+struct Mapping {
+    Endpoint target;
+    std::vector<Source> sources;
+    bool allows(const Address& address) const;
+};
+struct DirectConfig {
+    std::map<PortKey, Mapping> mappings;
+    Millis connect_timeout{10000};
+    Millis udp_idle{60000};
+    std::size_t max_flows = 512;
 };
 struct PermitFile {
     std::string issuer;
@@ -46,6 +61,7 @@ struct PermitFile {
 struct Config {
     Role role{};
     Protocol protocol{};
+    DirectConfig direct;
     // Service 0 is reserved for the original, unnumbered single-port format.
     std::map<ServiceId, Endpoint> services;
     std::filesystem::path key;
@@ -62,5 +78,7 @@ struct Config {
 
 Config read_config(std::istream& input);
 Config load_config(const std::filesystem::path& path);
+Config single_mapping(std::string_view protocol, std::string_view local, std::string_view target,
+                      std::string_view cidrs = {});
 Mask parse_paths(std::string_view list);
 } // namespace flayer

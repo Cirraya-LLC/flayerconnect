@@ -34,14 +34,16 @@ def ports(kind, count):
 
 
 class Child:
-    def __init__(self, binary, root, name, config):
+    def __init__(self, binary, root, name, config, command=None):
         self.name = name
-        path = root / (name + ".conf")
-        path.write_text(config)
+        self.path = root / (name + ".conf")
+        self.path.write_text(config)
         self.log = root / (name + ".log")
         with self.log.open("w") as output:
             self.process = subprocess.Popen(
-                [binary, "run", str(path)], stdout=output, stderr=subprocess.STDOUT
+                [binary, *(command or ["run", str(self.path)])],
+                stdout=output,
+                stderr=subprocess.STDOUT,
             )
 
     def wait(self, pattern, count=1, timeout=6):
@@ -51,6 +53,14 @@ class Child:
                 return
             time.sleep(0.015)
         raise AssertionError(f"{self.name}: missing {pattern} x{count}")
+
+    def replace_config(self, config, expected="reloaded", signum=signal.SIGUSR2):
+        previous = self.log.read_text().count(expected)
+        temp = self.path.with_suffix(".new")
+        temp.write_text(config)
+        temp.replace(self.path)
+        self.process.send_signal(signum)
+        self.wait(expected, previous + 1)
 
     def stop(self, crash=False):
         if crash:
