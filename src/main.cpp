@@ -4,6 +4,7 @@
 #include <asio/signal_set.hpp>
 #include <sodium.h>
 
+#include <charconv>
 #include <csignal>
 #include <iostream>
 #include <string_view>
@@ -11,6 +12,7 @@
 namespace {
 constexpr auto usage = "Usage: flayer keygen KEY | id KEY | check CONFIG | run CONFIG\n"
                        "       flayer forward tcp|udp|both LISTEN TARGET [SOURCE_CIDRS]\n"
+                       "       flayer explain CONFIG SOURCE_IP [SERVICE_ID]\n"
                        "       flayer signer PRIVATE_KEY\n"
                        "       flayer grant PRIVATE_KEY SERVICE_ID REVISION EXPIRY_UNIX IDS|none\n";
 }
@@ -29,6 +31,34 @@ int main(int argc, char** argv) {
         if (sodium_init() < 0)
             throw std::runtime_error("libsodium initialization failed");
         const std::string_view action(argv[1]);
+        if (action == "explain" && (argc == 4 || argc == 5)) {
+            auto cfg = load_config(argv[2]);
+            if (cfg.role != Role::entry)
+                throw std::runtime_error("explain expects an entry");
+            ServiceId id = 0;
+            if (argc == 5) {
+                std::string_view s(argv[4]);
+                const auto [p, ec] = std::from_chars(s.data(), s.data() + s.size(), id);
+                if (ec != std::errc{} || p != s.data() + s.size() || !id)
+                    throw std::runtime_error("invalid service ID");
+            }
+            const auto ip = asio::ip::make_address(argv[3]);
+            auto policy = cfg.policy_for(ip, id);
+            std::cout << "carrier=" << cfg.carrier_for(ip) << " service=" << id;
+            if (!policy) {
+                std::cout << " rule=denied\n";
+                return 0;
+            }
+            std::cout << " mode=" << mode_name(policy->mode) << " paths=";
+            bool first = true;
+            for (PathId path = 1; path <= max_paths; ++path)
+                if (bit(path) & policy->allowed) {
+                    std::cout << (first ? "" : ",") << +path;
+                    first = false;
+                }
+            std::cout << '\n';
+            return 0;
+        }
         if (action == "grant" && argc == 7) {
             std::cout << sign_permit(argv[2], argv[3], argv[4], argv[5], argv[6]) << '\n';
             return 0;

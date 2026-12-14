@@ -26,6 +26,8 @@ protected:
     virtual bool has_flows() const = 0;
     virtual void remap(const Config&) = 0;
     virtual void forget_peer() = 0;
+    virtual void report_flows() const = 0;
+    void report_route(const Route&, const Address&) const;
     std::uint64_t opened(ServiceId);
     void closed(ServiceId);
     void delivered(ServiceId, std::size_t bytes);

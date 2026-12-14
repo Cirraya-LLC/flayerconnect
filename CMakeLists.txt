@@ -15,6 +15,7 @@ if(FLAYER_SANITIZE)
 endif()
 
 add_library(flayer_core
+    src/carrier.cpp
     src/config.cpp
     src/keys.cpp
     src/permit.cpp
@@ -56,7 +57,7 @@ if(BUILD_TESTING)
     flayer_test(permit)
     flayer_test(expiry)
     flayer_test(concurrent)
-    foreach(scenario IN ITEMS services reconfigure restart stripe)
+    foreach(scenario IN ITEMS services reconfigure restart stripe carrier)
         foreach(protocol IN ITEMS tcp udp)
             add_test(NAME ${scenario}_${protocol}
                 COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/${scenario}.py"

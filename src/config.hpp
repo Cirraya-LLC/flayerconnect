@@ -1,5 +1,6 @@
 #pragma once
 
+#include "carrier.hpp"
 #include "routing.hpp"
 
 #include <asio/ip/address.hpp>
@@ -9,13 +10,13 @@
 #include <filesystem>
 #include <istream>
 #include <map>
+#include <memory>
 #include <string_view>
 #include <tuple>
 #include <variant>
 #include <vector>
 
 namespace flayer {
-using Address = asio::ip::address;
 struct Endpoint {
     Address address;
     unsigned short port{};
@@ -71,6 +72,13 @@ struct Config {
     Millis idle_interval{};
     std::vector<Link> links;
     std::vector<Rule> rules;
+    std::vector<std::filesystem::path> carrier_files;
+    std::map<std::string, Policy> carriers;
+    std::shared_ptr<const CarrierMap> prefixes;
+    unsigned client_rtt_ms = 0;
+    std::string carrier_for(const Address& source) const {
+        return prefixes ? prefixes->lookup(source) : "unknown";
+    }
     Endpoint listen{}, left{}, right{};
     std::optional<Policy> policy_for(const Address& source, ServiceId service = 0) const;
     bool numbered() const { return !services.empty() && !services.contains(0); }

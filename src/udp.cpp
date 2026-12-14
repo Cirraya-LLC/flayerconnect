@@ -1,6 +1,7 @@
 #include "forward.hpp"
 #include "listeners.hpp"
 
+#include <iostream>
 #include <map>
 
 namespace flayer {
@@ -25,6 +26,12 @@ public:
     UdpForwarder(Loop& io, const Config& c) : Forwarder(io, c) { remap(c); }
 
 private:
+    void report_flows() const override {
+        for (const auto& [id, f] : flows_) {
+            report_route(f->route, f->client.address());
+            std::cout << '\n';
+        }
+    }
     void forget_peer() override {
         while (!flows_.empty()) {
             auto f = flows_.begin()->second;

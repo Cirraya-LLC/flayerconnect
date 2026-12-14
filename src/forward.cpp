@@ -378,7 +378,16 @@ void Forwarder::send(Route& route, Kind kind, std::uint64_t serial, const Bytes&
         ++copies_;
 }
 
+void Forwarder::report_route(const Route& r, const Address& client) const {
+    std::cout << "session flow=" << r.id << " service=" << r.policy.service
+              << " mode=" << mode_name(r.policy.mode) << " main_path=" << +r.choice.primary
+              << " copy_path=" << +r.choice.backup << " selected_mask=" << r.choice.mask();
+    if (entry())
+        std::cout << " carrier=" << cfg_.carrier_for(client);
+}
+
 void Forwarder::report() const {
+    report_flows();
     for (const auto& [id, stats] : ports_)
         std::cout << "service id=" << id << " active=" << stats.active << " opened=" << stats.opened
                   << " input_bytes=" << stats.sent << " delivered_bytes=" << stats.delivered

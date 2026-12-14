@@ -41,20 +41,16 @@ Source parse_source(const std::string& network) {
     return {asio::ip::make_network_v4(network).canonical()};
 }
 
-Rule make_rule(const std::string& network, const std::string& mode, std::string_view list) {
-    Rule r{parse_source(network), {}};
+Mode mode_for(std::string_view mode) {
     if (mode == "best")
-        r.policy.mode = Mode::best;
-    else if (mode == "duplicate")
-        r.policy.mode = Mode::duplicate;
-    else if (mode == "adaptive")
-        r.policy.mode = Mode::adaptive;
-    else if (mode == "stripe")
-        r.policy.mode = Mode::stripe;
-    else
-        throw Error("rule mode must be best, duplicate, adaptive or stripe");
-    r.policy.allowed = parse_paths(list);
-    return r;
+        return Mode::best;
+    if (mode == "duplicate")
+        return Mode::duplicate;
+    if (mode == "adaptive")
+        return Mode::adaptive;
+    if (mode == "stripe")
+        return Mode::stripe;
+    throw Error("rule mode must be best, duplicate, adaptive or stripe");
 }
 
 bool points_to_self(const Endpoint& local, const Endpoint& other) {
@@ -160,8 +156,21 @@ std::optional<Policy> Config::policy_for(const Address& source, ServiceId servic
     if (!services.contains(service))
         return {};
     for (const auto& rule : rules) {
-        if ((!rule.policy.service || rule.policy.service == service) && rule.source.matches(source))
-            return Policy{rule.policy.mode, rule.policy.allowed, service};
+        if ((rule.policy.service && rule.policy.service != service) || !rule.source.matches(source))
+            continue;
+        Policy p{rule.policy.mode, rule.policy.allowed, service};
+        // Classify only after matching the source ACL. A zero intersection
+        // cannot fall through to a later, broader source rule.
+        if (!carriers.empty()) {
+            const auto match = carriers.find(carrier_for(source));
+            if (match != carriers.end()) {
+                p.allowed &= match->second.allowed;
+                p.mode = match->second.mode;
+                if (!p.allowed)
+                    return {};
+            }
+        }
+        return p;
     }
     return {};
 }
@@ -190,11 +199,18 @@ Config read_config(std::istream& input) {
             args.push_back(s);
         try {
             const auto count = args.size();
-            if (key != "path" && key != "weight" && key != "rule" && key != "service" &&
-                key != "map" && !fields.insert(key).second)
+            if (key != "path" && key != "weight" && key != "carrier" && key != "carrier-file" &&
+                key != "rule" && key != "service" && key != "map" && !fields.insert(key).second)
                 throw Error("repeated option");
             if (key == "map" && (count == 3 || count == 4)) {
                 add_map(c.direct, args[0], args[1], args[2], count == 4 ? args[3] : "");
+            } else if (key == "carrier-file" && count == 1) {
+                c.carrier_files.emplace_back(args[0]);
+            } else if (key == "carrier" && count == 3) {
+                if (!valid_label(args[0]) ||
+                    !c.carriers.emplace(args[0], Policy{mode_for(args[1]), parse_paths(args[2])})
+                         .second)
+                    throw Error("invalid or duplicate carrier");
             } else if (key == "weight" && count == 2) {
                 if (!weights
                          .emplace(number<PathId>(args[0], 1, max_paths), number(args[1], 1, 1000))
@@ -218,7 +234,8 @@ Config read_config(std::istream& input) {
                     throw Error("repeated service id");
             } else if (key == "rule" && (count == 3 || count == 4)) {
                 const auto start = count - 3;
-                auto rule = make_rule(args[start], args[start + 1], args[start + 2]);
+                Rule rule{parse_source(args[start]),
+                          {mode_for(args[start + 1]), parse_paths(args[start + 2])}};
                 if (start)
                     rule.policy.service = number<ServiceId>(args[0], 1, 65535);
                 c.rules.push_back(rule);
@@ -254,6 +271,8 @@ Config read_config(std::istream& input) {
                 c.right = endpoint(args[0]);
             else if (key == "probe-ms")
                 c.interval = Millis{number(args[0], 50, 5000)};
+            else if (key == "client-rtt-ms")
+                c.client_rtt_ms = number(args[0], 1, 60000);
             else if (key == "idle-probe-ms")
                 c.idle_interval = Millis{number(args[0], 50, 60000)};
             else if (key == "standby")
@@ -272,6 +291,16 @@ Config read_config(std::istream& input) {
     }
     if (!weights.empty())
         throw Error("weight refers to an unknown path");
+    if ((!c.carriers.empty() || !c.carrier_files.empty() || c.client_rtt_ms) &&
+        c.role != Role::entry)
+        throw Error("carrier rules and client measurements require an entry");
+    if (!c.carriers.empty() && c.carrier_files.empty())
+        throw Error("carrier rules require a carrier-file");
+    if (c.client_rtt_ms && c.protocol != Protocol::tcp)
+        throw Error("client-rtt-ms requires TCP");
+    for (const auto& [name, p] : c.carriers)
+        if (p.allowed & ~c.mask())
+            throw Error("carrier refers to an unknown path");
     const auto direct_fields =
         fields.count("connect-ms") + fields.count("udp-idle-ms") + fields.count("max-flows");
     if (c.role == Role::forward) {
@@ -347,6 +376,12 @@ Config load_config(const std::filesystem::path& path) {
     if (!input)
         throw Error("cannot open config");
     auto c = read_config(input);
+    if (!c.carrier_files.empty()) {
+        for (auto& file : c.carrier_files)
+            if (file.is_relative())
+                file = path.parent_path() / file;
+        c.prefixes = std::make_shared<CarrierMap>(c.carrier_files);
+    }
     if (!c.key.empty() && c.key.is_relative())
         c.key = path.parent_path() / c.key;
     if (c.permit) {

@@ -21,6 +21,19 @@ constexpr Mask bit(PathId id) {
 }
 
 enum class Mode : std::uint8_t { best = 1, duplicate, adaptive, stripe };
+constexpr const char* mode_name(Mode mode) {
+    switch (mode) {
+    case Mode::best:
+        return "best";
+    case Mode::duplicate:
+        return "duplicate";
+    case Mode::adaptive:
+        return "adaptive";
+    case Mode::stripe:
+        return "stripe";
+    }
+    return "unknown";
+}
 struct Policy {
     Mode mode = Mode::best;
     Mask allowed = 0;

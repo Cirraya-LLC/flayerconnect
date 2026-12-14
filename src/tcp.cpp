@@ -4,7 +4,9 @@
 #include <asio/write.hpp>
 
 #include <deque>
+#include <iostream>
 #include <map>
+#include <netinet/tcp.h>
 
 namespace flayer {
 namespace {
@@ -32,7 +34,37 @@ struct Stream {
     std::map<std::uint64_t, Segment> waiting;
     Time progress = Clock::now(), last_path = progress, retry{};
     Millis backoff{500};
+    Time sample_at{};
+    std::optional<double> client_rtt;
+    std::uint64_t retransmissions = 0;
 };
+
+// Only the socket accepted from the user measures the access network.
+// Path probes measure a different leg and must not be substituted here.
+void sample_client(Stream& f, unsigned threshold, Time now) {
+    if (now < f.sample_at)
+        return;
+    f.sample_at = now + 1s;
+    const auto before = f.retransmissions;
+#if defined(__linux__)
+    tcp_info info{};
+    socklen_t len = sizeof(info);
+    if (getsockopt(f.socket.native_handle(), IPPROTO_TCP, TCP_INFO, &info, &len) != 0)
+        return;
+    f.client_rtt = info.tcpi_rtt / 1000.0;
+    f.retransmissions = info.tcpi_total_retrans;
+#elif defined(__APPLE__)
+    tcp_connection_info info{};
+    socklen_t len = sizeof(info);
+    if (getsockopt(f.socket.native_handle(), IPPROTO_TCP, TCP_CONNECTION_INFO, &info, &len) != 0)
+        return;
+    f.client_rtt = info.tcpi_srtt;
+    f.retransmissions = info.tcpi_txretransmitpackets;
+#endif
+    if (threshold && f.route.policy.mode == Mode::adaptive &&
+        (f.client_rtt.value_or(0.0) >= threshold || f.retransmissions > before))
+        f.route.selector.protect(now + 2s);
+}
 
 // An application socket survives changes to any of the underlying TCP paths.
 // Each direction has its own sequence space. ACKs are cumulative and advance
@@ -49,6 +81,15 @@ public:
     TcpForwarder(Loop& io, const Config& c) : Forwarder(io, c) { remap(c); }
 
 private:
+    void report_flows() const override {
+        for (const auto& [id, f] : flows_) {
+            report_route(f->route, f->source);
+            if (entry() && f->client_rtt)
+                std::cout << " client_rtt_ms=" << f->client_rtt.value()
+                          << " client_retransmits=" << f->retransmissions;
+            std::cout << '\n';
+        }
+    }
     void forget_peer() override {
         while (!flows_.empty()) {
             auto f = flows_.begin()->second;
@@ -88,6 +129,7 @@ private:
         }
         auto f = std::make_shared<Stream>(std::move(socket), Route{opened(id), *policy});
         f->source = source;
+        sample_client(*f, cfg_.client_rtt_ms, Clock::now());
         flows_.emplace(f->route.id, f);
         enqueue(f, Kind::open, {});
     }
@@ -285,6 +327,8 @@ private:
                 close(f, false);
                 continue;
             }
+            if (entry())
+                sample_client(*f, cfg_.client_rtt_ms, now);
             const bool changed = select(f->route, now);
             if (f->route.choice.primary)
                 f->last_path = now;
