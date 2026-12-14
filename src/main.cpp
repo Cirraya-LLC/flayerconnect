@@ -69,18 +69,21 @@ int main(int argc, char** argv) {
         asio::signal_set signals(io, SIGTERM, SIGINT);
         signals.async_wait([&io](Error, int) { io.stop(); });
         auto service = cfg.role == Role::relay ? make_relay(io, cfg) : make_forwarder(io, cfg);
-        asio::signal_set updates(io, SIGHUP);
-        std::function<void(Error, int)> reload = [&](Error ec, int) {
+        asio::signal_set updates(io, SIGHUP, SIGUSR1);
+        std::function<void(Error, int)> update = [&](Error ec, int signum) {
             if (ec)
                 return;
             try {
-                service->reload();
+                if (signum == SIGUSR1)
+                    service->report();
+                else
+                    service->reload();
             } catch (const std::exception& e) {
                 std::cerr << "reload-rejected " << e.what() << '\n';
             }
-            updates.async_wait(reload);
+            updates.async_wait(update);
         };
-        updates.async_wait(reload);
+        updates.async_wait(update);
         std::cout << "ready\n";
         io.run();
         service->report();

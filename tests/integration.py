@@ -74,6 +74,18 @@ class Child:
         check(line.startswith("summary "), f"{self.name}: missing metrics")
         return {k: int(v) for k, v in (part.split("=") for part in line.split()[1:])}
 
+    def traffic(self, path):
+        count = self.log.read_text().count("summary ")
+        self.process.send_signal(signal.SIGUSR1)
+        self.wait("summary ", count + 1)
+        prefix = f"traffic id={path} "
+        line = next(
+            s
+            for s in reversed(self.log.read_text().splitlines())
+            if s.startswith(prefix)
+        )
+        return {k: int(v) for k, v in (part.split("=") for part in line.split()[1:])}
+
 
 class Lab:
     def __init__(self, root, protocol):
@@ -327,12 +339,22 @@ def standby_test(lab, target):
         first = udp_roundtrip(client, target, b"ordinary path")
         for endpoint in (lab.entry, lab.exit):
             endpoint.wait("primary=2 secondary=0")
+            usage = endpoint.traffic(1)
+            check(
+                usage["tx_probe_bytes"] == usage["tx_bytes"] > 0,
+                "standby carried non-probe traffic",
+            )
+            check(usage["tx_flow_bytes"] == 0, "business traffic leaked to standby")
         lab.b.stop(crash=True)
         for endpoint in (lab.entry, lab.exit):
             endpoint.wait("primary=1 secondary=0")
         check(
             udp_roundtrip(client, target, b"standby") == first, "standby changed flow"
         )
+        totals = [
+            endpoint.traffic(1)["tx_flow_bytes"] for endpoint in (lab.entry, lab.exit)
+        ]
+        check(all(totals), "standby was never used")
         lab.relay(1, "b-returned")
         for endpoint in (lab.entry, lab.exit):
             endpoint.wait("primary=2 secondary=0", 2)
@@ -340,6 +362,13 @@ def standby_test(lab, target):
             udp_roundtrip(client, target, b"regular again") == first,
             "failback changed flow",
         )
+        for endpoint, total in zip((lab.entry, lab.exit), totals):
+            usage = endpoint.traffic(1)
+            check(usage["tx_flow_bytes"] == total, "standby used after recovery")
+            check(
+                usage["tx_bytes"] == total + usage["tx_probe_bytes"],
+                "inconsistent counters",
+            )
         expect_quiet(target)
     for stats in lab.finish():
         check(

@@ -97,6 +97,8 @@ bool Forwarder::transmit(std::size_t i, const Frame& frame) {
     if (!room(i, size) || !links_[i]->send(codec_.seal(paths_[i].id, frame)))
         return false;
     usage_[i].tx += size;
+    if (frame.kind == Kind::ping || frame.kind == Kind::pong)
+        usage_[i].probes += size;
     return true;
 }
 
@@ -225,9 +227,18 @@ void Forwarder::send(Route& route, Kind kind, std::uint64_t serial, const Bytes&
 }
 
 void Forwarder::report() const {
-    for (std::size_t i = 0; i < paths_.size(); ++i)
-        std::cout << "traffic id=" << +paths_[i].id << " tx_bytes=" << usage_[i].tx
-                  << " rx_bytes=" << usage_[i].rx << " exhausted=" << usage_[i].exhausted << '\n';
+    for (std::size_t i = 0; i < paths_.size(); ++i) {
+        const auto& path = paths_[i];
+        const auto& usage = usage_[i];
+        std::cout << "health id=" << +path.id << " enabled=" << bool(enabled_ & bit(path.id))
+                  << " live=" << path.live << " standby=" << path.standby
+                  << " rtt_ms=" << path.rtt_ms << " loss=" << path.loss
+                  << " penalty_ms=" << path.penalty_ms << " score=" << path.score() << '\n';
+        std::cout << "traffic id=" << +path.id << " tx_bytes=" << usage.tx
+                  << " rx_bytes=" << usage.rx << " exhausted=" << usage.exhausted
+                  << " tx_probe_bytes=" << usage.probes
+                  << " tx_flow_bytes=" << usage.tx - usage.probes << '\n';
+    }
     std::cout << "summary opened=" << opened_ << " delivered=" << delivered_
               << " duplicates=" << duplicates_ << " packets=" << packets_
               << " duplicated=" << copies_ << " retries=" << retries_ << " unsent=" << failed_
