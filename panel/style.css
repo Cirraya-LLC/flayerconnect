@@ -830,3 +830,152 @@ body[aria-busy="true"] {
     min-height: 100vh;
   }
 }
+
+#tunnel-form,
+#tunnel-form fieldset,
+#stored-form,
+#address-form,
+#t-options-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.t-service,
+.split,
+.t-paths,
+.t-pin,
+#t-stored {
+  display: grid;
+  align-items: end;
+  gap: 6px 12px;
+  min-width: 0;
+}
+.t-service {
+  grid-template-columns: minmax(0, 1fr) 100px 104px;
+}
+.split {
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+}
+.t-paths {
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 3px 10px;
+}
+.t-paths label {
+  grid-column: 1/-1;
+}
+.t-paths .stack {
+  gap: 5px;
+}
+#t-path-list {
+  height: 100%;
+  min-height: 92px;
+}
+#t-selected {
+  overflow-wrap: anywhere;
+}
+@media (min-width: 681px) {
+  #t-selected:not(.long) {
+    display: none;
+  }
+}
+.t-pin {
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+}
+#t-stored {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+}
+#t-stored select,
+.t-pin select {
+  margin-top: 0;
+}
+#ip-options {
+  margin-bottom: 7px;
+  border-bottom: 1px solid #c0c0c0;
+  padding: 0 0 7px;
+}
+#ip-options .line {
+  flex-wrap: wrap;
+  gap: 6px 16px;
+}
+#ip-options button {
+  margin-left: auto;
+}
+#path-endpoints {
+  overflow-wrap: anywhere;
+  margin-top: 6px;
+}
+#address-dialog,
+#t-options,
+#stored-dialog {
+  width: min(465px, 96vw);
+  padding: 14px;
+}
+#address-form .line {
+  flex-wrap: wrap;
+}
+#address-form .line:not(:last-child) {
+  justify-content: start;
+}
+#address-form .pair {
+  margin: 0;
+}
+#ip-picker .line {
+  margin-top: 6px;
+}
+#address-form .line:last-child,
+#stored-form .line,
+#t-options-form .line {
+  margin-top: 6px;
+}
+#ip-error,
+#t-destination-note.warn,
+#t-protection.warn {
+  color: var(--bad);
+}
+@media (max-width: 680px) {
+  .t-service {
+    grid-template-columns: minmax(0, 1fr) 86px;
+    gap: 6px 10px;
+  }
+  .t-service label:nth-child(3) {
+    grid-row: 3;
+  }
+  .t-service button {
+    grid-row: 3;
+    grid-column: 2;
+  }
+  #t-stored {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 5px;
+  }
+  .split {
+    gap: 8px;
+  }
+  #t-path-list {
+    min-height: 119px;
+  }
+  #tunnel-form select:not([size]),
+  dialog select:not([size]) {
+    min-height: 35px;
+    font-size: 16px;
+  }
+  #ip-options button {
+    margin-left: 0;
+  }
+  #address-dialog,
+  #t-options,
+  #stored-dialog {
+    padding: 11px;
+  }
+  #tunnel-form .t-paths .stack button {
+    padding: 2px 6px;
+  }
+}
+@media (max-width: 485px) {
+  .split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

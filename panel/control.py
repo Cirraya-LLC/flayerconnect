@@ -14,6 +14,7 @@ from pathlib import Path
 from demo import Demo
 from monitor import NAME, Node, Problem
 from sessions import Sessions
+from tunnels import SIDES, Tunnels, interfaces, local_mapping
 
 HERE = Path(__file__).resolve().parent
 
@@ -22,6 +23,8 @@ class Console:
     def __init__(self, binary, files, demo, edit, sessions=None, bundle=False):
         self.binary = binary
         self.sessions = sessions
+        self.tunnels = Tunnels(sessions) if sessions else None
+        self.tunnel_maps = {}
         self.bundle = bundle
         self.nodes = {
             name: Node(binary, name, path, edit) for name, path in files.items()
@@ -43,6 +46,7 @@ class Console:
                 "cache_line",
                 "buffers_per_class",
                 "udp_relay_batch",
+                "aes256gcm",
             ):
                 self.hardware[k] = v
 
@@ -85,19 +89,107 @@ class Console:
     def state(self, selected):
         with self.mutex:
             current = self.nodes.get(selected) or next(iter(self.nodes.values()), None)
+            detail = current.describe(True) if current else None
+            if current and (other := self.partner(current)):
+                detail["partner"] = {"name": other.name, "revision": other.revision}
             return {
                 "nodes": [node.describe() for node in self.nodes.values()],
-                "current": current.describe(True) if current else None,
+                "current": detail,
                 "hardware": self.hardware,
                 "demo": self.demo.describe() if self.demo else None,
                 "sessions": self.sessions.catalog() if self.sessions else None,
+                "tunnels": self.tunnels.names() if self.tunnels else [],
                 "bundle": self.bundle,
             }
+
+    def partner(self, node):
+        if (
+            not (self.tunnels or self.bundle)
+            or not node.edit
+            or not node.meta.get("ip_pool")
+            or node.status != "running"
+        ):
+            return None
+        for other in self.nodes.values():
+            if (
+                other is not node
+                and other.status == "running"
+                and other.edit
+                and other.meta.get("ip_pool")
+                and other.meta["role"] != node.meta["role"]
+                and other.path.parent.parent == node.path.parent.parent
+                and other.path.parent.name == other.meta["role"]
+                and node.path.parent.name == node.meta["role"]
+            ):
+                return other
+        return None
+
+    def change_path(self, node, body):
+        settings = body.get("settings")
+        changes = [(node, *node.prepare_change(body.get("revision"), settings))]
+        if "partner" in body:
+            other = self.partner(node)
+            if other is None:
+                raise Problem("本机对端已停止或已变更，请刷新")
+            changes.append((other, *other.prepare_change(body["partner"], settings)))
+        # Validate both revisions before writing. If a later change fails,
+        # restore earlier files and reload those processes with the old data.
+        committed = []
+        path = int(settings["id"])
+        try:
+            for current, previous, updated in changes:
+                current.commit_change(previous, updated, path)
+                committed.append((current, updated, previous))
+        except (OSError, Problem, subprocess.SubprocessError):
+            for current, updated, previous in reversed(committed):
+                try:
+                    current.commit_change(updated, previous, path)
+                except (OSError, Problem, subprocess.SubprocessError) as exc:
+                    raise Problem("本机两端部分更新，请检查两个配置文件并重载") from exc
+            raise
+
+    def open_tunnel(self, body):
+        info, configs = self.tunnels.inspect(body.get("name"))
+        name = info["name"]
+        if info["cipher"] == "none" and body.get("plaintext") is not True:
+            raise Problem("该隧道未加密，确认后才能打开")
+        side = body.get("side")
+        if side not in ("both", "entry", "exit"):
+            raise Problem("请选择要打开的本机端点")
+        roles = ["entry", "exit"] if side == "both" else [side]
+        chosen = {}
+        for role in roles:
+            label = name + "·" + SIDES[role]
+            if role not in configs:
+                raise Problem("本机缺少所选端点的配置")
+            if label in self.nodes:
+                raise Problem("所选端点已经打开")
+            chosen[label] = Node(self.binary, label, configs[role][0], True)
+        if len(self.nodes) + len(chosen) > 66:
+            raise Problem("已达到同时打开的进程上限")
+        both = all(name + "·" + SIDES[r] in self.nodes or r in roles for r in SIDES)
+        if both:
+            if len(configs) != 2:
+                raise Problem("本机缺少隧道配置")
+            local = local_mapping(configs["entry"][1], configs["exit"][1])
+            self.sessions.check_maps([*self.tunnel_maps.values(), local])
+        try:
+            for node in reversed(list(chosen.values())):
+                node.start()
+                node.refresh()
+        except BaseException:
+            for node in chosen.values():
+                node.stop()
+            raise
+        if both:
+            self.tunnel_maps[name] = local
+        self.nodes.update(chosen)
+        return {"name": next(iter(chosen))}
 
     def open_session(self, body):
         if len(self.nodes) >= 66:
             raise Problem("已达到同时打开的会话上限")
-        with self.sessions.prepare(body) as (name, path):
+        with self.sessions.prepare(body, self.tunnel_maps.values()) as (name, path):
             node = Node(self.binary, name, path)
             try:
                 node.start()
@@ -115,7 +207,16 @@ class Console:
             if self.closing.is_set():
                 raise Problem("面板即将退出")
             action = body.get("action")
+            if action == "ips":
+                return {"addresses": interfaces(self.binary)}
             if self.sessions:
+                if action == "tunnel-create":
+                    name = self.tunnels.create(body, self.hardware)
+                    return self.tunnels.inspect(name)[0]
+                if action == "tunnel-info":
+                    return self.tunnels.inspect(body.get("name"))[0]
+                if action == "tunnel-open":
+                    return self.open_tunnel(body)
                 if action == "refresh":
                     self.sessions.refresh()
                     if not body.get("node"):
@@ -135,15 +236,20 @@ class Console:
             elif action == "stop":
                 node.stop()
                 if self.sessions:
-                    self.sessions.running.pop(name)
+                    if name in self.sessions.running:
+                        self.sessions.running.pop(name)
+                        node.path.unlink(missing_ok=True)
+                    else:
+                        self.tunnel_maps.pop(name.split("·")[0], None)
                     del self.nodes[name]
-                    node.path.unlink(missing_ok=True)
             elif action == "reload" and not self.sessions:
                 node.reload()
             elif action == "refresh":
                 node.refresh()
             elif action == "path":
-                node.change(body.get("revision"), body.get("settings"))
+                self.change_path(node, body)
+            elif action == "path-addresses":
+                return {"addresses": node.addresses()}
             elif action == "test" and self.demo:
                 if not self.nodes["access"].describe()["live"]:
                     raise Problem("演示线路暂不可用")
@@ -156,11 +262,17 @@ class Console:
 
 
 def deployment(root):
+    if root.is_symlink():
+        raise Problem("部署目录不能使用链接")
+    if root.name in SIDES and (root / "flayer.local.conf").is_file():
+        return {root.name: root / "flayer.local.conf"}
     members = [
         entry
         for entry in root.iterdir()
         if re.fullmatch(r"(entry|exit|access|origin|in-[0-9]+|out-[0-9]+)", entry.name)
     ]
+    if any(member.is_symlink() for member in members):
+        raise Problem("部署子目录不能使用链接")
     return {
         entry.name: entry / "flayer.local.conf"
         for entry in sorted(
@@ -182,9 +294,11 @@ def options(web=False):
         metavar="NAME=CONFIG",
         help="本机进程名和配置路径，可设置多份",
     )
-    parser.add_argument("--sessions", type=Path, help="保存端口会话的私有目录")
+    parser.add_argument("--sessions", type=Path, help="保存隧道和端口会话的私有目录")
     parser.add_argument("--demo", action="store_true", help="启动本机双线路故障演示")
-    parser.add_argument("--bundle", type=Path, help="用 pair 或 protect 生成的本机部署目录")
+    parser.add_argument(
+        "--bundle", type=Path, help="用 pair 或 protect 生成的本机部署目录"
+    )
     parser.add_argument("--binary", type=Path, help="指定 flayer 可执行文件")
     parser.add_argument("--edit", action="store_true", help="允许修改本机手工线路配置")
     if web:

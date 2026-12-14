@@ -12,13 +12,8 @@ const net = require("node:net");
 async function verify(demo, root) {
   const executable = process.argv[2] || "build/flayer";
   const app = spawn(
-    process.env.PYTHON || "python3",
-    [
-      path.join(__dirname, "../panel/run.py"),
-      ...(demo ? ["--demo"] : ["--sessions", root]),
-      "--binary",
-      executable,
-    ],
+    executable,
+    ["gui", "--no-open", ...(demo ? ["--demo"] : ["--sessions", root])],
     { stdio: ["ignore", "pipe", "inherit"] },
   );
   let browser;
@@ -43,7 +38,7 @@ async function verify(demo, root) {
     });
     page.setDefaultTimeout(9500);
     await page.goto(url);
-    await page.waitForSelector(demo ? "tr[data-id='1']" : "#quick");
+    await page.waitForSelector(demo ? "tr[data-id='1']" : "#tunnel-form");
     assert.equal(new URL(page.url()).hash, "");
     if (demo) assert.equal(await page.locator("#nodes option").count(), 6);
     if (demo) assert.equal(await page.locator("#view tbody tr").count(), 2);
@@ -170,6 +165,13 @@ async function verify(demo, root) {
       await view("hardware");
       await visible("选路指令集");
     } else {
+      await capture("tunnel");
+      assert.equal(await page.inputValue("#t-cipher"), "xchacha20-poly1305");
+      for (const width of widths) await checkWidth(width);
+      await capture("tunnel-mobile");
+      assert.match(await page.innerText("#t-selected"), /权重 1/);
+      await checkWidth(1320);
+      await view("session");
       await capture("saved");
       const server = net.createServer((s) => s.pipe(s));
       const openPort = net.createServer();
@@ -192,6 +194,8 @@ async function verify(demo, root) {
         await ready();
         await capture("saved-full");
         await page.reload();
+        await page.waitForSelector("#tunnel-form");
+        await view("session");
         await page.waitForSelector("#quick");
         await page.selectOption("#saved", "文件测试");
         await click("载入");
@@ -219,11 +223,104 @@ async function verify(demo, root) {
         await capture("live");
         await click("关闭会话");
         await click("确认停止");
+        await page.waitForSelector("#tunnel-form");
+        await view("session");
         await page.waitForSelector("#quick");
         await page.selectOption("#saved", "文件测试");
         await click("删除");
         await page.locator("#confirm").click();
         await visible("已删除 文件测试");
+        await ready();
+        await view("tunnel");
+        await page.fill("#t-port", String(port));
+        await page.fill("#t-destination", String(dest));
+        await page.fill("#t-name", "本机双路");
+        await click("高级选项…");
+        await page.fill("#t-probe", "80");
+        await page.locator("#t-options button.default").click();
+        await click("添加…");
+        await checkWidth(320);
+        await click("查看本机 IP");
+        await page.waitForSelector("#ip-found");
+        await page.selectOption("#ip-found", "::1");
+        await click("填入入口");
+        await click("填入出口");
+        await page.fill("#ip-weight", "3");
+        await page.fill("#ip-domain", "ipv6");
+        await page.locator("#address-dialog button.default").click();
+        assert.match(await page.innerText("#t-selected"), /权重 3/);
+        await checkWidth(1280);
+        await capture("tunnel-full");
+        await page.fill("#t-target", "192.0.2.1");
+        await click("创建并打开");
+        await page.waitForSelector("#dialog[open]");
+        assert.match(await page.innerText("#dialog"), /不受隧道加密保护/);
+        await page.locator("#dialog button[value=no]").click();
+        await ready();
+        await page.fill("#t-target", "127.0.0.1");
+        await page.selectOption("#t-cipher", "none");
+        await click("创建并打开");
+        await page.waitForSelector("#dialog[open]");
+        await page.locator("#dialog button[value=no]").click();
+        await ready();
+        await page.selectOption("#t-cipher", "xchacha20-poly1305");
+        await page.keyboard.press("Control+Enter");
+        await page.waitForSelector("#ip-options");
+        await page.waitForFunction(() =>
+          document.querySelector(".figure-caption")?.textContent.includes("可用 2 / 2"),
+        );
+        await click("查看 IP");
+        await visible("本机 127.0.0.1");
+        await click("隐藏 IP");
+        assert.equal(await page.locator("#path-endpoints").innerText(), "");
+        const live = net.createConnection(port, "127.0.0.1");
+        try {
+          live.setTimeout(15000, () => live.destroy(new Error("tunnel timed out")));
+          await once(live, "connect");
+          async function echo(value) {
+            live.write(value);
+            const [data] = await once(live, "data");
+            assert.equal(data.toString(), value);
+          }
+          await echo("before");
+          await click("刷新");
+          await ready();
+          await capture("ip-active");
+          assert(await page.locator('[name="partner"]').isChecked());
+          await page.locator('[name="pinned"]').check();
+          await click("应用");
+          await page.locator("#confirm").click();
+          await visible("线路设置已生效");
+          await ready();
+          await visible("未选中");
+          await echo("pinned");
+          await page.selectOption("#nodes", { index: 1 });
+          await page.waitForFunction(() =>
+            document.querySelector("#title").textContent.includes("出口"),
+          );
+          assert(await page.locator('[name="pinned"]').isChecked());
+          await page.locator('[name="pinned"]').uncheck();
+          await click("应用");
+          await visible("线路设置已生效");
+          await ready();
+          await echo("after");
+          await checkWidth(320);
+          await checkWidth(1280);
+        } finally {
+          live.destroy();
+        }
+        for (let i = 0; i < 2; i++) {
+          await click("关闭会话");
+          await click("确认停止");
+          await ready();
+        }
+        await page.waitForSelector("#tunnel-form");
+        await click("打开…");
+        await page.waitForSelector("#stored-role");
+        await page.selectOption("#stored-side", "entry");
+        await page.locator("#stored-start").click();
+        await page.waitForSelector("#ip-options");
+        assert.equal(await page.locator("#nodes option").count(), 1);
       } finally {
         server.close();
       }
@@ -234,7 +331,7 @@ async function verify(demo, root) {
       "OK",
       demo
         ? "two gateways, live path editing, topology, samples and keyboard"
-        : "save, reload, enter, real TCP echo and close",
+        : "saved mappings, default encryption, IP picker, live pin, identical TCP connection, reopen",
       "12 widths, no external requests",
     );
   } finally {

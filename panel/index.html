@@ -7,6 +7,7 @@
     <title>FlayerConnect 配置</title>
     <link rel="icon" href="/icon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/style.css" />
+    <script defer src="/tunnels.js"></script>
     <script defer src="/app.js"></script>
   </head>
   <body>
@@ -31,6 +32,119 @@
         </aside>
         <article>
           <h2 id="title"></h2>
+          <form id="tunnel-form" hidden>
+            <fieldset>
+              <legend>转发的端口</legend>
+              <div class="t-service">
+                <label
+                  >入口监听地址<input
+                    id="t-listen"
+                    value="127.0.0.1"
+                    maxlength="45"
+                    required
+                    spellcheck="false"
+                /></label>
+                <label
+                  >本地端口<input
+                    id="t-port"
+                    inputmode="numeric"
+                    maxlength="5"
+                    pattern="[0-9]{1,5}"
+                    placeholder="18080"
+                    required
+                /></label>
+                <label
+                  >应用协议<select id="t-protocol">
+                    <option value="tcp">TCP</option>
+                    <option value="udp">UDP</option>
+                  </select></label
+                >
+                <label
+                  >出口目标地址<input
+                    id="t-target"
+                    value="127.0.0.1"
+                    maxlength="45"
+                    required
+                    spellcheck="false"
+                /></label>
+                <label
+                  >目标端口<input
+                    id="t-destination"
+                    inputmode="numeric"
+                    maxlength="5"
+                    pattern="[0-9]{1,5}"
+                    placeholder="8080"
+                    required
+                /></label>
+                <button id="t-more" type="button">高级选项…</button>
+              </div>
+            </fieldset>
+            <fieldset>
+              <legend>隧道与 IP 池</legend>
+              <div class="split">
+                <label
+                  >流量保护<select id="t-cipher">
+                    <option value="xchacha20-poly1305">XChaCha20-Poly1305（默认）</option>
+                    <option value="xsalsa20-poly1305">XSalsa20-Poly1305</option>
+                    <option value="aes-256-gcm">AES-256-GCM</option>
+                    <option value="none">明文，仅认证</option>
+                  </select></label
+                >
+                <label
+                  >选路策略<select id="t-policy">
+                    <option value="best">自动优选</option>
+                    <option value="adaptive">自适应双发</option>
+                    <option value="duplicate">持续双发</option>
+                    <option value="stripe">按权重分流</option>
+                  </select></label
+                >
+              </div>
+              <p class="note" id="t-protection">加密范围为入口到出口。应用两侧沿用原协议。</p>
+              <div class="t-paths">
+                <label for="t-path-list">候选线路（入口 IP → 出口 IP）</label>
+                <select id="t-path-list" size="4" aria-describedby="t-selected"></select>
+                <div class="stack">
+                  <button type="button" id="t-add">添加…</button>
+                  <button type="button" id="t-modify">编辑…</button>
+                  <button type="button" id="t-remove">移除</button>
+                </div>
+              </div>
+              <p class="note" id="t-selected" aria-live="polite"></p>
+              <div class="t-pin">
+                <label for="t-pin">使用范围</label
+                ><select id="t-pin"></select>
+              </div>
+            </fieldset>
+            <fieldset>
+              <legend>保存与打开</legend>
+              <div class="split">
+                <label
+                  >新隧道名称<input
+                    id="t-name"
+                    maxlength="40"
+                    placeholder="默认按协议和端口命名"
+                    autocomplete="off"
+                /></label>
+                <label
+                  >创建后<select id="t-side">
+                    <option value="both">本机启动两端</option>
+                    <option value="entry">仅启动入口</option>
+                    <option value="exit">仅启动出口</option>
+                    <option value="save">只生成配置</option>
+                  </select></label
+                >
+              </div>
+              <div id="t-stored" hidden>
+                <label for="t-saved">已保存的隧道</label>
+                <select id="t-saved"></select>
+                <div class="line">
+                  <button type="button" id="t-show">查看位置</button
+                  ><button type="button" id="t-open">打开…</button>
+                </div>
+              </div>
+              <p class="note" id="t-destination-note"></p>
+            </fieldset>
+          </form>
           <form id="quick" hidden>
             <fieldset id="basic">
               <legend>指定转发的端口</legend>
@@ -142,12 +256,24 @@
           <form id="path-form" hidden>
             <fieldset>
               <legend id="edit-title">所选线路</legend>
+              <div id="ip-options" hidden>
+                <div class="line">
+                  <label><input type="checkbox" name="in_pool" />允许自动切换</label>
+                  <label><input type="checkbox" name="pinned" />固定此 IP</label>
+                  <label id="edit-partner"
+                    ><input type="checkbox" name="partner" />同步本机对端</label
+                  >
+                  <button type="button" id="path-addresses">查看 IP</button>
+                </div>
+                <div id="path-endpoints" hidden></div>
+              </div>
               <div class="params">
                 <label
                   >惩罚 (ms)<input name="penalty" required type="number" min="0" max="60000"
                 /></label>
                 <label
-                  >分流权重<input name="weight" required type="number" min="1" max="1000"
+                  ><span id="path-weight-label">分流权重</span
+                  ><input name="weight" required type="number" min="1" max="1000"
                 /></label>
                 <label
                   >累计发送上限 (B)<input
@@ -186,6 +312,9 @@
             <button type="button" data-command="reload" id="reload" hidden>重载配置</button>
             <button type="button" id="power" hidden></button>
             <button type="button" data-view="paths" id="configure" hidden>线路设置</button>
+            <button type="submit" form="tunnel-form" class="default" id="create-tunnel" hidden>
+              创建并打开
+            </button>
             <button type="submit" form="quick" class="default" id="open" hidden>打开</button>
             <button type="submit" form="path-form" class="default" id="apply" hidden>应用</button>
           </div>
@@ -193,6 +322,124 @@
       </div>
       <noscript>请启用 JavaScript。</noscript>
     </main>
+    <dialog id="address-dialog" aria-labelledby="address-title">
+      <form id="address-form">
+        <h2 id="address-title">编辑线路</h2>
+        <div class="pair">
+          <label>入口 IP<input id="ip-entry" required maxlength="45" spellcheck="false" /></label>
+          <label
+            >入口端口<input
+              id="ip-entry_port"
+              inputmode="numeric"
+              pattern="[0-9]{1,5}"
+              maxlength="5"
+              placeholder="动态"
+          /></label>
+        </div>
+        <div class="pair">
+          <label>出口 IP<input id="ip-exit" required maxlength="45" spellcheck="false" /></label>
+          <label
+            >出口端口<input
+              id="ip-port"
+              inputmode="numeric"
+              pattern="[0-9]{1,5}"
+              maxlength="5"
+              placeholder="自动"
+          /></label>
+        </div>
+        <div class="line">
+          <button type="button" id="detect-ips">查看本机 IP</button
+          ><span class="note" id="ip-port-note"></span>
+        </div>
+        <fieldset id="ip-picker" hidden>
+          <legend>本机已启用的地址</legend>
+          <select id="ip-found" size="4" aria-label="本机 IP"></select>
+          <div class="line">
+            <button type="button" id="use-entry">填入入口</button
+            ><button type="button" id="use-exit">填入出口</button>
+          </div>
+        </fieldset>
+        <div class="pair">
+          <label
+            >使用方式<select id="ip-use">
+              <option value="auto">参与自动选择</option>
+              <option value="standby">仅作备用</option>
+              <option value="off">排除并停止探测</option>
+            </select></label
+          >
+          <label
+            >权重<input id="ip-weight" type="number" min="1" max="1000" required value="1"
+          /></label>
+        </div>
+        <label
+          >故障域<input
+            id="ip-domain"
+            pattern="[a-zA-Z0-9_.\-]{1,64}"
+            maxlength="64"
+            placeholder="同一物理线路可填相同英文名"
+            spellcheck="false"
+        /></label>
+        <div id="ip-error" role="alert" class="warn" hidden></div>
+        <div class="line">
+          <button type="submit" class="default">确定</button
+          ><button type="button" data-dismiss>取消</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="t-options" aria-labelledby="options-title">
+      <form id="t-options-form">
+        <h2 id="options-title">隧道高级选项</h2>
+        <label
+          >允许的来源网段<input
+            id="t-sources"
+            maxlength="1500"
+            placeholder="回环可留空，多个网段用逗号分隔"
+            spellcheck="false"
+        /></label>
+        <div class="split">
+          <label
+            >探测间隔 (ms)<input
+              id="t-probe"
+              type="number"
+              min="50"
+              max="5000"
+              value="250"
+              required
+          /></label>
+          <label
+            >空闲探测间隔 (ms)<input
+              id="t-idle"
+              type="number"
+              min="50"
+              max="60000"
+              value="10000"
+              required
+          /></label>
+        </div>
+        <div class="note">
+          空闲间隔应大于或等于探测间隔。间隔越长，空闲时探测越省流量，可能需要更久才能发现故障。
+        </div>
+        <div class="line">
+          <button type="submit" class="default">确定</button
+          ><button type="button" data-dismiss>取消</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="stored-dialog" aria-labelledby="stored-title">
+      <form id="stored-form">
+        <h2 id="stored-title">已保存的隧道</h2>
+        <div id="stored-summary"></div>
+        <label>本机私有目录<input id="stored-location" readonly /></label>
+        <div class="note">
+          只把 entry 或 exit 子目录通过安全渠道交给对应机器。目录包含密钥，请勿公开。
+        </div>
+        <label id="stored-role">在本机启动<select id="stored-side"></select></label>
+        <div class="line">
+          <button id="stored-start" type="submit" class="default">打开</button
+          ><button type="button" data-dismiss>关闭</button>
+        </div>
+      </form>
+    </dialog>
     <dialog id="dialog" aria-labelledby="question">
       <form method="dialog">
         <h2 id="question"></h2>

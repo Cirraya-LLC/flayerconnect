@@ -53,8 +53,16 @@ build directory with `-DCMAKE_BUILD_TYPE=Debug -DFLAYER_SANITIZE=ON`.
 
 Choose one command. Running `flayer` in an interactive terminal opens the
 [text menu](docs/terminal.zh-CN.md) without an HTTP server. The [graphical
-console](docs/panel.zh-CN.md) uses a loopback-only browser window. Both can
-open and save port mappings, show topology and manage their own child processes.
+console](docs/panel.zh-CN.md) uses a loopback-only browser window. Both start
+with the encrypted tunnel wizard. Press Enter in an idle terminal or use
+the first page in the browser. Enter the listening and destination ports to
+try a local tunnel. For two machines, set the entry and exit interface IPs
+and select the option to generate files only. Keep each machine's private
+directory with its key.
+
+Both consoles share saved tunnels and plain port mappings, show topology,
+and manage their own child processes. The [IP pool guide](docs/ip-pool.zh-CN.md)
+covers `flayer ips`, `flayer pair`, preferred addresses, pinning and failover.
 With `--demo` they run a private two-path experiment with a real TCP echo stream.
 Keep the browser URL private. Ctrl+C stops the managed processes.
 

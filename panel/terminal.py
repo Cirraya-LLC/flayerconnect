@@ -15,7 +15,8 @@ from pathlib import Path
 
 from control import options, workspace
 from monitor import Problem, number
-from sessions import LIMITS, mapping, session_name
+from sessions import LIMITS, endpoint, mapping, session_name
+from tunnels import CIPHERS, DEFAULT_CIPHER, SIDES, interfaces, path_ip
 
 ROLE = {
     "entry": "入口",
@@ -57,6 +58,9 @@ EVENT = {
     "peer-restarted": "已和重启的对端配对",
     "mesh-updated": "组网已更新",
     "path-bind-failed": "绑定线路失败",
+    "ip-found": "本机 IP 恢复",
+    "ip-missing": "本机 IP 已移除",
+    "ip-list-failed": "暂时无法读取网卡",
     "node-up": "发现节点",
     "node-down": "节点失效",
     "via-peer": "中继已登记",
@@ -114,10 +118,6 @@ def address(label, default=LOCAL):
         print("请填写具体的数字 IP 地址，例如 127.0.0.1 或 ::1。")
 
 
-def endpoint(host, port):
-    return f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
-
-
 def amount(value):
     if value is None:
         return "不限"
@@ -135,14 +135,18 @@ def title(state, node):
 
 
 def status(path, node):
+    if path.get("in_pool") == 0:
+        return "已排除"
+    if not path["enabled"] and any(p.get("pinned") for p in node["paths"]):
+        return "未选中"
     if not path["enabled"]:
         return "未授权"
     if path["exhausted"]:
         return "额度用尽"
     if not path["available"]:
-        return "等待发现"
+        return "本机无此 IP" if node["ip_pool"] else "等待发现"
     if not path["live"]:
-        return "离线"
+        return "等待探测" if node["ip_pool"] else "离线"
     sessions = node.get("session", [])
     if any(
         r["mode"] == "stripe" and r["selected_mask"] & (1 << (path["id"] - 1))
@@ -162,6 +166,8 @@ def topology(state):
         print("尚未打开会话。")
         return
     print(f"\n{title(state, n)}  {ROLE.get(n['role'], '进程')}  {STATUS[n['status']]}")
+    if n["cipher"]:
+        print("隧道保护  " + CIPHERS[n["cipher"]])
     if n["status"] != "running":
         print("启动后可以查看实时状态。")
         return
@@ -182,7 +188,8 @@ def topology(state):
                 chain = "入口 → NAT 直连 → 出口"
             else:
                 chain = "入口 → " + safe(p.get("domain", "线路")) + " → 出口"
-            print(f"  {line}. {status(p, n)}  {chain}")
+            fixed = "（固定）" if p.get("pinned") else ""
+            print(f"  {line}. {status(p, n)}{fixed}  {chain}")
             if p["live"]:
                 print(
                     f"     往返 {p['rtt_ms']:.2f} ms   探测丢失 {p['loss']:.1%}   已发送 {amount(p['tx_bytes'])}"
@@ -215,6 +222,7 @@ def hardware(report):
         f"L2 缓存 {report['l2_kib']} KiB   缓存行 {report['cache_line']} B   每档缓存 {report['buffers_per_class']} 块"
     )
     print(f"固定 UDP 中继每批最多 {report['udp_relay_batch']} 个包")
+    print("AES-256-GCM  " + ("可用" if report["aes256gcm"] == "1" else "本机不支持"))
 
 
 def services(n):
@@ -418,8 +426,10 @@ def new_mapping(console, name="", previous=None):
 
 def change_path(console, n):
     if not n["paths"]:
-        print("这个进程没有可设置的加密线路。")
+        print("这个进程没有可设置的隧道线路。")
         return
+    if n["ip_pool"]:
+        show_addresses(console, n)
     paths = {str(p["id"]): p for p in n["paths"]}
     p = paths[choice("选择要查看的线路编号", paths, next(iter(paths)))]
     print(
@@ -434,10 +444,24 @@ def change_path(console, n):
         )
         return
     cost = integer("惩罚毫秒数，越大越不优先", 0, 60000, p["penalty_ms"])
-    weight = integer("分流时的相对权重", 1, 1000, p["weight"])
+    weight = integer(
+        "优选和分流权重" if n["ip_pool"] else "分流时的相对权重", 1, 1000, p["weight"]
+    )
     raw = prompt("累计发送上限，单位 B。- 表示不限，0 表示停发", p.get("limit", "-"))
     limit = None if raw == "-" else str(number(raw, 0, 2**64 - 1))
     standby = yes("仅在普通线路全部不可用时启用？", bool(p["standby"]))
+    options = {}
+    partner = {}
+    if n["ip_pool"]:
+        initial = "2" if p["pinned"] else ("1" if p["in_pool"] else "3")
+        use = choice(
+            "1 参与自动选择    2 只用此 IP    3 排除并停止探测", list("123"), initial
+        )
+        options = {"in_pool": use != "3", "pinned": use == "2"}
+        if use == "2":
+            print("固定后其他线路停止探测，该 IP 故障时不会自动切换。")
+        if "partner" in n and yes("同时应用到本机运行的配对端点？", True):
+            partner = {"partner": n["partner"]["revision"]}
     if limit is not None and int(limit) <= p["tx_bytes"]:
         print("上限已达到，应用后会停止这条线路的发送和探测。")
     print(
@@ -449,12 +473,14 @@ def change_path(console, n):
                 "node": n["name"],
                 "action": "path",
                 "revision": n["revision"],
+                **partner,
                 "settings": {
                     "id": p["id"],
                     "penalty": cost,
                     "weight": weight,
                     "limit": limit,
                     "standby": standby,
+                    **options,
                 },
             }
         )
@@ -502,6 +528,8 @@ def manage(console, standalone=False):
         actions = {"1": "选择进程", "2": "服务与会话", "4": "流量统计", "5": "事件记录"}
         if n["paths"] and active:
             actions["3"] = "线路设置"
+            if n["ip_pool"]:
+                actions["i"] = "查看 IP 池"
         if reloadable:
             actions["6"] = "重载配置"
         actions["7"] = "关闭会话" if quick else ("停止进程" if active else "启动进程")
@@ -526,7 +554,11 @@ def manage(console, standalone=False):
         cols = 3 if shutil.get_terminal_size().columns >= 52 else 2
         for i in range(0, len(items), cols):
             print("    ".join(items[i : i + cols]))
-        print("h 硬件信息    w 实时观察    回车刷新    0 " + actions["0"])
+        print(
+            ("i 查看 IP 池    " if "i" in actions else "")
+            + "h 硬件信息    w 实时观察    回车刷新    0 "
+            + actions["0"]
+        )
         key = None
         try:
             key = choice("操作", actions, "r")
@@ -566,6 +598,8 @@ def manage(console, standalone=False):
                 )
             elif key == "h":
                 hardware(state["hardware"])
+            elif key == "i":
+                show_addresses(console, n)
             elif key == "w":
                 watch(console, current)
             else:
@@ -610,6 +644,244 @@ def run_tool(binary, *args):
     return result.stdout.strip()
 
 
+def choose_cipher(binary):
+    report = run_tool(binary, "hardware").split()
+    choices = {"1": DEFAULT_CIPHER, "2": "xsalsa20-poly1305"}
+    if "aes256gcm=1" in report:
+        choices["3"] = "aes-256-gcm"
+    choices["4"] = "none"
+    print("仅保护入口与出口之间的连接。两端需使用相同算法。")
+    label = "   ".join(k + " " + CIPHERS[c] for k, c in choices.items())
+    return choices[choice(label, choices, "1")]
+
+
+def show_interfaces(binary):
+    result = interfaces(binary)
+    if not result:
+        print("没有可用的本机 IP，可手工填写。")
+    for i, item in enumerate(result, 1):
+        local = "（回环）" if item["loopback"] else ""
+        print(f"  {i}  {item['device']}   {item['ip']}{local}")
+    return result
+
+
+def pool_address(binary, label, default):
+    while True:
+        value = prompt(label + "，? 查看本机地址", default)
+        if value == "?":
+            items = show_interfaces(binary)
+            if not items:
+                continue
+            key = integer("选择编号，0 返回手填", 0, len(items))
+            if key == "0":
+                continue
+            return items[int(key) - 1]["ip"]
+        try:
+            return str(path_ip(value))
+        except Problem as error:
+            print(error)
+
+
+def show_addresses(console, n):
+    addresses = console.action({"action": "path-addresses", "node": n["name"]})[
+        "addresses"
+    ]
+    print("IP 池   本机地址 → 对端地址    TCP 动态源端口记作 0")
+    for p in n["paths"]:
+        item = addresses[str(p["id"])]
+        fixed = " 固定" if p.get("pinned") else ""
+        print(f"  {p['id']}  {safe(item['local'])} → {safe(item['peer'])}")
+        print(
+            f"     {status(p, n)}{fixed}   权重 {p['weight']}   评分 {p['score']:.2f}"
+        )
+
+
+def pool_wizard(console, protocol, remote):
+    paths = []
+    print("每条线路各填一个入口和出口 IP，同一台机器可重复使用同一个 IP。")
+    while len(paths) < 32:
+        i = len(paths) + 1
+        print(f"线路 {i}")
+        default = paths[-1]["entry"] if paths else ("?" if remote else LOCAL)
+        left = pool_address(console.binary, "入口 IP", default)
+        default = paths[-1]["exit"] if paths else (None if remote else left)
+        while True:
+            right = pool_address(console.binary, "出口 IP", default)
+            if (":" in left) == (":" in right):
+                break
+            print("请选择同一地址族的 IP。")
+            default = None
+        port = integer("出口隧道端口", 1, 65535, 24001 + 2 * (i - 1))
+        local = (
+            integer("入口隧道端口", 1, 65535, 24002 + 2 * (i - 1))
+            if protocol == "udp"
+            else ""
+        )
+        weight = integer("权重，越大越优先", 1, 1000, 1)
+        use = {"1": "auto", "2": "standby", "3": "off"}[
+            choice("1 自动    2 只作备用    3 排除并停止探测", list("123"), "1")
+        ]
+        domain = prompt("故障域，同一物理线路可填相同英文名", f"ip-{i}")
+        paths.append(
+            {
+                "entry": left,
+                "exit": right,
+                "port": port,
+                "entry_port": local,
+                "weight": weight,
+                "use": use,
+                "domain": domain,
+            }
+        )
+        if len(paths) == 32 or not yes("继续添加 IP 线路？"):
+            break
+    enabled = [str(i) for i, p in enumerate(paths, 1) if p["use"] != "off"]
+    if not enabled:
+        raise Problem("至少保留一条自动或备用线路")
+    pin = (
+        choice("固定到线路编号，0 自动选择", ["0", *enabled], "0")
+        if len(enabled) > 1
+        else "0"
+    )
+    return paths, pin
+
+
+def activate_tunnel(console, info, key, plaintext=False):
+    if info["cipher"] == "none" and not plaintext:
+        if not yes("该隧道会传输可读的明文，仍要打开？"):
+            return
+        plaintext = True
+    side = {"1": "both", "2": "entry", "3": "exit"}[key]
+    result = console.action(
+        {
+            "action": "tunnel-open",
+            "name": info["name"],
+            "side": side,
+            "plaintext": plaintext,
+        }
+    )
+    name = result["name"]
+    print(
+        "已打开 "
+        + info["name"]
+        + "  "
+        + ("本机两端" if side == "both" else SIDES[side])
+    )
+    if side == "both":
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            console.action({"action": "refresh", "node": name})
+            current = console.state(name)["current"]
+            if current["live"]:
+                print(f"已通过探测，当前可用 {current['live']} 条线路。")
+                break
+            time.sleep(0.06)
+        else:
+            print("尚未测通，请检查 IP 池、端口和对端地址。")
+    print("选 3 管理进程和查看拓扑。")
+
+
+def saved_tunnel(console):
+    names = console.state("")["tunnels"]
+    if not names:
+        print("还没有隧道。按 8 新建，默认启用加密。")
+        return
+    for i, name in enumerate(names, 1):
+        print(f"{i}  {name}")
+    name = names[int(integer("选择已保存的隧道", 1, len(names))) - 1]
+    info = console.action({"action": "tunnel-info", "name": name})
+    print(
+        f"{name}   {info['protocol'].upper()}   {CIPHERS[info['cipher']]}   {info['paths']} 条线路"
+    )
+    print("私有目录  " + safe(info["directory"]))
+    options = {}
+    if len(info["sides"]) == 2:
+        options["1"] = "本机两端"
+    for k, side in (("2", "entry"), ("3", "exit")):
+        if side in info["sides"]:
+            options[k] = "仅" + SIDES[side]
+    options["0"] = "返回"
+    key = choice("    ".join(k + " " + v for k, v in options.items()), options, "0")
+    if key != "0":
+        activate_tunnel(console, info, key)
+
+
+def new_tunnel(console):
+    print("\n新建隧道   入口 → 加密线路 → 出口 → 目标服务")
+    port = integer("应用连接的本地端口", 1, 65535)
+    dest = integer("出口侧目标服务端口", 1, 65535)
+    target = address("出口侧目标 IP")
+    protocol = {"1": "tcp", "2": "udp"}[choice("1 TCP    2 UDP", list("12"), "1")]
+    remote = choice("1 本机两端试用    2 两台机器部署", list("12"), "1") == "2"
+    custom = yes("设置加密方式、策略、来源和探测间隔？")
+    values = {
+        "protocol": protocol,
+        "listen": LOCAL,
+        "port": port,
+        "target": target,
+        "destination": dest,
+        "sources": "",
+        "cipher": DEFAULT_CIPHER,
+        "policy": "best",
+    }
+    if custom:
+        values["cipher"] = choose_cipher(console.binary)
+        values["policy"] = list(MODE)[
+            int(choice("1 自动优选   2 自适应   3 双发   4 分流", list("1234"), "1"))
+            - 1
+        ]
+        values["listen"] = address("入口监听 IP")
+        values["sources"] = prompt("允许的来源网段，回环可留空，多个用逗号分隔")
+        values["probe"] = integer("探测间隔，毫秒", 50, 5000, 250)
+        values["idle"] = integer(
+            "空闲探测间隔，毫秒", int(values["probe"]), 60000, 10000
+        )
+    if remote or yes("手动设置 IP 池、权重或固定线路？"):
+        values["paths"], values["pin"] = pool_wizard(console, protocol, remote)
+    else:
+        values["paths"] = [{"entry": LOCAL, "exit": LOCAL, "port": ""}]
+    name = session_name(prompt("隧道名称", f"{protocol}-{port}"))
+    print(
+        f"{name}   {protocol.upper()}   {endpoint(values['listen'], port)} → {endpoint(target, dest)}"
+    )
+    print(
+        f"{CIPHERS[values['cipher']]}   {MODE[values['policy']]}   {len(values['paths'])} 条线路"
+    )
+    print("隧道的范围是入口到出口。应用到入口、出口到目标沿用原协议。")
+    key = choice(
+        "1 创建并启动两端    2 启动入口    3 启动出口    4 只生成配置    0 取消",
+        list("12340"),
+        "4" if remote else "1",
+    )
+    if key == "0":
+        return
+    clear = values["cipher"] == "none"
+    if clear and not yes("流量内容会以明文发送，仍要关闭加密？"):
+        return
+    if (
+        not clear
+        and any(
+            not ipaddress.ip_address(values[k]).is_loopback
+            for k in ("listen", "target")
+        )
+        and all(
+            path_ip(p[k]).is_loopback
+            for p in values["paths"]
+            if p.get("use") != "off"
+            for k in ("entry", "exit")
+        )
+        and not yes("两端都在本机，跨机传输的应用数据不受隧道加密保护，仍要创建？")
+    ):
+        return
+    info = console.action(
+        {"action": "tunnel-create", "name": name, "values": values, "plaintext": clear}
+    )
+    print("已创建私有目录 " + safe(info["directory"]))
+    print("跨机时将 entry 和 exit 子目录分别安全交给对应机器，配置和密钥要一起保管。")
+    if key != "4":
+        activate_tunnel(console, info, key, clear)
+
+
 def protected_wizard(binary):
     print("\n创建两条独立的加密线路。客户端连接本机端口，两端常驻进程保留业务会话。")
     print("只在本机体验可直接用故障演示。此处将生成包含密钥的私有目录。")
@@ -620,6 +892,9 @@ def protected_wizard(binary):
     target = address("业务侧的目标 IP")
     dest = integer("业务侧的目标端口", 1, 65535)
     proto = {"1": "tcp", "2": "udp"}[choice("应用协议  1 TCP   2 UDP", ("1", "2"), "1")]
+    cipher = choose_cipher(binary)
+    if cipher == "none" and not yes("两层流量都会明文传输，仍要关闭加密？"):
+        return
     policy = choice(
         "1 自动优选   2 自适应   3 双发   4 分流   5 只在故障时启用第二路",
         list("12345"),
@@ -632,6 +907,7 @@ def protected_wizard(binary):
         f"access-ip {access}",
         f"origin-ip {origin}",
         f"protocol {proto}",
+        f"cipher {cipher}",
         f"service 1 {LOCAL}:{listen} {endpoint(target, dest)}",
         f"rule 1 {LOCAL}/32 {mode} all",
     ]
@@ -680,18 +956,22 @@ def sub_console(binary, *, demo=False, bundle=None, configs=None, edit=False):
 
 def tools_menu(binary):
     print("\n1 启动配置文件    2 启动本机部署目录    3 检查配置")
-    print("4 计算多跳路径    5 查看来源选路规则    6 生成业务密钥    0 返回")
-    key = choice("选择", list("1234560"))
+    print(
+        "4 计算多跳路径    5 查看来源选路规则    6 生成业务密钥    7 本机 IP    0 返回"
+    )
+    key = choice("选择", list("12345670"))
     if key == "0":
         return
     if key == "2":
-        folder = local_path("protect 生成的本机部署目录")
+        folder = local_path("pair 或 protect 生成的本机部署目录")
         sub_console(binary, bundle=folder, edit=yes("允许编辑手工线路？"))
     elif key == "4":
         print(safe_lines(run_tool(binary, "plan", local_path("组网文件路径"))))
     elif key == "6":
         run_tool(binary, "keygen", local_path("业务密钥的新文件路径"))
         print("已创建密钥。请在仓库外保管，只交给对应的两端。")
+    elif key == "7":
+        show_interfaces(binary)
     else:
         path = local_path("配置文件路径")
         run_tool(binary, "check", path)
@@ -735,14 +1015,16 @@ def home(console):
         state = console.state("")
         count = len(state["nodes"])
         print(
-            f"\nFlayerConnect    运行 {count}    已保存 {len(state['sessions']['names'])}"
+            f"\nFlayerConnect    运行 {count}    隧道 {len(state['tunnels'])}"
+            f"    普通会话 {len(state['sessions']['names'])}"
         )
-        print("1 新建端口转发         2 已保存的会话")
+        print("8 新建隧道（默认加密） 9 已保存的隧道")
+        print("1 新建端口转发（普通） 2 已保存的会话")
         print("3 管理运行中的进程     4 双线路故障演示")
-        print("5 创建加密双线路       6 配置与诊断")
+        print("5 创建双线路网关       6 配置与诊断")
         print("7 处理器和缓存         0 退出")
         try:
-            key = choice("选择", list("12345670"), "3" if count else "1")
+            key = choice("选择", list("1234567890"), "3" if count else "8")
         except Cancel:
             key = "0"
         try:
@@ -763,6 +1045,10 @@ def home(console):
                 tools_menu(console.binary)
             elif key == "7":
                 hardware(console.hardware)
+            elif key == "8":
+                new_tunnel(console)
+            elif key == "9":
+                saved_tunnel(console)
         except Cancel:
             print("已取消。")
         except (Problem, OSError, subprocess.SubprocessError) as exc:

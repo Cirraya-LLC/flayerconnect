@@ -41,6 +41,9 @@ EVENTS = {
     "reloaded",
     "ready",
     "path-bind-failed",
+    "ip-list-failed",
+    "ip-found",
+    "ip-missing",
 }
 
 
@@ -63,7 +66,7 @@ def fields(words):
             row[name] = value[:256]
         elif value.isascii() and value.isdecimal() and len(value) <= 20:
             row[name] = int(value)
-        elif name in {"score", "loss", "rtt_ms", "client_rtt_ms"}:
+        elif name in {"score", "loss", "rtt_ms", "client_rtt_ms", "preference_ms"}:
             with contextlib.suppress(ValueError):
                 n = float(value)
                 if math.isfinite(n):
@@ -81,8 +84,10 @@ def rows(text):
 def describe(text):
     meta = {"role": "unknown", "protocol": "", "paths": {}, "ports": {}, "mesh": False}
     for key, args in rows(text):
-        if key in ("role", "protocol", "transport") and len(args) == 1:
+        if key in ("role", "protocol", "transport", "cipher") and len(args) == 1:
             meta[key] = args[0]
+        elif key == "ip-pool":
+            meta["ip_pool"] = True
         elif key == "mesh-file":
             meta["mesh"] = True
         elif key == "service" and args:
@@ -104,15 +109,67 @@ def describe(text):
     return meta
 
 
+def update_pool(text, path, include, pin):
+    ids = set()
+    pool = None
+    fixed = 0
+    kept = []
+    for original in text.splitlines(keepends=True):
+        line, _, comment = original.rstrip("\r\n").partition("#")
+        words = line.split()
+        if words and words[0] == "path":
+            ids.add(int(words[1]))
+        if not words or words[0] not in ("ip-pool", "pin"):
+            kept.append(original)
+            continue
+        if words[0] == "pin":
+            fixed = int(words[1])
+        else:
+            pool = words[1]
+        if comment:
+            kept.append("#" + comment + "\n")
+    if pool is None or path not in ids:
+        raise Problem("当前线路不在手工 IP 池中")
+    allowed = ids.copy() if pool == "all" else {int(s) for s in pool.split(",")}
+    if include:
+        allowed.add(path)
+    else:
+        allowed.discard(path)
+    if not allowed:
+        raise Problem("至少保留一条已启用的 IP 线路")
+    if pin and not include:
+        raise Problem("不能固定到已禁用的地址")
+    if pin:
+        fixed = path
+    elif path == fixed:
+        fixed = 0
+    value = (
+        "all"
+        if pool == "all" and allowed == ids
+        else ",".join(map(str, sorted(allowed)))
+    )
+    result = "".join(kept).rstrip("\r\n") + f"\nip-pool {value}\n"
+    if fixed:
+        result += f"pin {fixed}\n"
+    return result
+
+
 def update_path(text, settings):
     required = {"id", "penalty", "standby", "weight", "limit"}
     if (
         not isinstance(settings, dict)
-        or set(settings) != required
+        or set(settings) not in (required, required | {"in_pool", "pinned"})
         or type(settings["standby"]) is not bool
     ):
         raise Problem("线路参数不完整")
     path = number(str(settings["id"]), 1, 32)
+    if "in_pool" in settings:
+        if (
+            type(settings["in_pool"]) is not bool
+            or type(settings["pinned"]) is not bool
+        ):
+            raise Problem("请确认 IP 池选项")
+        text = update_pool(text, path, settings["in_pool"], settings["pinned"])
     penalty = number(str(settings["penalty"]), 0, 60000)
     weight = number(str(settings["weight"]), 1, 1000)
     limit = settings["limit"]
@@ -396,7 +453,19 @@ class Node:
             self.accept_config(content)
         self.refresh()
 
-    def change(self, revision, settings):
+    def addresses(self):
+        if not self.meta.get("ip_pool"):
+            raise Problem("该节点没有手工 IP 池")
+        data = self.path.read_bytes()
+        if self.content_hash != digest(data):
+            raise Problem("配置已从外部更改，请先重载")
+        return {
+            str(int(v[0])): {"local": v[2], "peer": v[3]}
+            for k, v in rows(data.decode("utf-8"))
+            if k == "path"
+        }
+
+    def prepare_change(self, revision, settings):
         if (
             not self.edit
             or self.meta["role"] not in {"entry", "exit"}
@@ -412,16 +481,19 @@ class Node:
             updated = update_path(previous.decode("utf-8"), settings).encode()
         except (UnicodeError, ValueError, IndexError) as error:
             raise Problem("配置需要使用有效的 UTF-8 格式") from error
+        return previous, updated
+
+    def commit_change(self, previous, updated, path):
         atomic_write(self.path, previous, updated, self.binary)
         try:
             self.reload(updated)
-        except (OSError, Problem):
+        except (OSError, Problem, subprocess.SubprocessError):
             atomic_write(self.path, updated, previous)
             if self.status == "running" and self.ack is None:
                 self.reload(previous)
             raise
         with self.cv:
-            self.event("settings", int(settings["id"]))
+            self.event("settings", path)
 
     def describe(self, detail=False):
         with self.cv:
@@ -437,6 +509,10 @@ class Node:
             info = {
                 "name": self.name,
                 "role": self.meta["role"],
+                "cipher": self.meta.get("cipher", "xchacha20-poly1305")
+                if self.meta["role"] in ("entry", "exit")
+                else "",
+                "ip_pool": bool(self.meta.get("ip_pool")),
                 "protocol": self.meta["protocol"],
                 "status": self.status,
                 "live": live,

@@ -28,7 +28,7 @@ def session_name(value):
     return unicodedata.normalize("NFC", value.strip())
 
 
-def mapping(values):
+def mapping(values, *, allow_same=False):
     if (
         not isinstance(values, dict)
         or not PARAMETERS <= values.keys() <= PARAMETERS.union(LIMITS)
@@ -49,7 +49,10 @@ def mapping(values):
         raise Problem("请填写具体的 IPv4 或 IPv6 单播地址") from exc
     for key in ("port", "destination"):
         result[key] = str(number(result[key], 1, 65535))
-    if (result["listen"], result["port"]) == (result["target"], result["destination"]):
+    if not allow_same and (result["listen"], result["port"]) == (
+        result["target"],
+        result["destination"],
+    ):
         raise Problem("转发目标不能指向当前监听端口")
     local = ipaddress.ip_address(result["listen"])
     if not result["sources"] and not local.is_loopback:
@@ -69,12 +72,13 @@ def mapping(values):
     return result
 
 
-def command(values):
-    def address(ip, port):
-        return f"[{ip}]:{port}" if ":" in ip else f"{ip}:{port}"
+def endpoint(ip, port):
+    return f"[{ip}]:{port}" if ":" in str(ip) else f"{ip}:{port}"
 
-    left = address(values["listen"], values["port"])
-    right = address(values["target"], values["destination"])
+
+def command(values):
+    left = endpoint(values["listen"], values["port"])
+    right = endpoint(values["target"], values["destination"])
     return f"map {values['protocol']} {left} {right} {values['sources']}".rstrip()
 
 
@@ -184,19 +188,12 @@ class Sessions:
             os.close(directory)
         return {"name": name}
 
-    @contextlib.contextmanager
-    def prepare(self, body):
-        values = mapping(body.get("values"))
-        name = session_name(
-            body.get("name") or f"{values['protocol']}-{values['port']}"
-        )
-        if name in self.running:
-            raise Problem("同名会话已打开，请先停止或更换名称")
+    def check_maps(self, additional):
         # Let the native parser check the entire live set for duplicate
         # listeners and loops, including cycles through a different session.
         with tempfile.NamedTemporaryFile(mode="w", dir=self.temp) as draft:
             draft.write("role forward\n")
-            for item in [*self.running.values(), values]:
+            for item in [*self.running.values(), *additional]:
                 draft.write(command(item) + "\n")
             draft.flush()
             check = subprocess.run(
@@ -208,6 +205,16 @@ class Sessions:
             )
             if check.returncode:
                 raise Problem("请检查地址、端口冲突和转发回路")
+
+    @contextlib.contextmanager
+    def prepare(self, body, extra=()):
+        values = mapping(body.get("values"))
+        name = session_name(
+            body.get("name") or f"{values['protocol']}-{values['port']}"
+        )
+        if name in self.running:
+            raise Problem("同名会话已打开，请先停止或更换名称")
+        self.check_maps([*extra, values])
         with tempfile.NamedTemporaryFile(mode="w", dir=self.temp, delete=False) as conf:
             conf.write(f"role forward\n{command(values)}\n")
             for key in LIMITS:

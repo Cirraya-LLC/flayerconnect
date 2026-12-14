@@ -83,8 +83,17 @@ class Session:
             data = response.read().decode()
             check(self.token not in data, "token was returned")
             if response.getheader("Content-Type").startswith("application/json"):
-                private = ("tunnel.key", "flayer.local.conf", "/tmp/")
-                if not body or body.get("action") != "load":
+                private = ("tunnel.key", "flayer.local.conf")
+                if not body or body.get("action") not in (
+                    "tunnel-create",
+                    "tunnel-info",
+                ):
+                    private += ("/tmp/",)
+                if not body or body.get("action") not in (
+                    "load",
+                    "ips",
+                    "path-addresses",
+                ):
                     private += (LOCAL,)
                 check(
                     all(v not in data for v in private),

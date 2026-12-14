@@ -178,6 +178,119 @@ def demo(binary):
         ui.finish()
 
 
+def tunnels(binary, root):
+    with contextlib.ExitStack() as stack:
+        app, target = ports()
+        echo = stack.enter_context(socket.socket())
+        echo.bind((LOCAL, target))
+        echo.listen()
+        echo.settimeout(4)
+        ui = Menu(stack, binary, "--sessions", root)
+        ui.wait("选择 [8]")
+        ui.send("", app, target, "", "", "", "", "", "加密会话", "")
+        ui.wait("XChaCha20-Poly1305")
+        ui.wait("已创建私有目录")
+        ui.wait("已通过探测")
+        ui.send(3, "i")
+        ui.wait("本机地址 → 对端地址")
+        client = stack.enter_context(socket.create_connection((LOCAL, app), timeout=4))
+        backend = stack.enter_context(echo.accept()[0])
+        backend.settimeout(4)
+        backend.sendall(b"keep")
+        check(client.recv(4, socket.MSG_WAITALL) == b"keep", "new terminal tunnel")
+        ui.send(3, 1, "", 7, "-", "n", 2, "y", "y")
+        ui.wait("线路设置已生效")
+        client.sendall(b"same")
+        check(backend.recv(4, socket.MSG_WAITALL) == b"same", "live tunnel edit")
+        folder = root / "tunnels" / "加密会话"
+        for role in ("entry", "exit"):
+            text = (folder / role / "flayer.local.conf").read_text()
+            check("pin 1\n" in text and "weight 1 7" in text, "paired changes")
+        ui.send(0, 0, "y")
+        ui.finish()
+        other = Menu(stack, binary, "--sessions", root)
+        other.send(9, 1, 1)
+        other.wait("已通过探测")
+        other.send(0, "y")
+        other.finish()
+        web = Session(stack, binary, "--sessions", root)
+        check("加密会话" in web.request()["tunnels"], "tunnel not shared across UIs")
+        # Independent address pairs and an opt-in cipher.
+        ui = Menu(stack, binary, "--sessions", root)
+        ui.send(
+            8,
+            app,
+            target,
+            "",
+            2,
+            2,
+            "y",
+            2,
+            4,
+            "",
+            "",
+            "",
+            "",
+            "127.0.0.1",
+            "127.0.0.1",
+            23001,
+            23002,
+            3,
+            1,
+            "main",
+            "y",
+            "::1",
+            "::1",
+            23003,
+            23004,
+            1,
+            2,
+            "backup",
+            "n",
+            0,
+            "双地址",
+            4,
+        )
+        ui.wait("已创建私有目录")
+        ui.send(0)
+        ui.finish()
+        path = root / "tunnels" / "双地址" / "entry" / "flayer.local.conf"
+        text = path.read_text()
+        for tag in (
+            "cipher xsalsa20-poly1305",
+            "weight 1 3",
+            "standby 2",
+            "stripe all",
+            "[::1]:23003",
+        ):
+            check(tag in text, "missing tunnel wizard parameter " + tag)
+        ui = Menu(stack, binary, "--sessions", root)
+        ui.send(
+            8,
+            app,
+            target,
+            "",
+            1,
+            1,
+            "y",
+            4,
+            1,
+            "",
+            "",
+            "",
+            "",
+            "n",
+            "取消明文",
+            4,
+            "n",
+            0,
+        )
+        ui.finish()
+        check(
+            not (root / "tunnels" / "取消明文").exists(), "cancelled plaintext written"
+        )
+
+
 def wizard(binary, root):
     with contextlib.ExitStack() as stack:
         ui = Menu(stack, binary, "--sessions", root)
@@ -188,6 +301,7 @@ def wizard(binary, root):
             18080,
             "",
             8080,
+            1,
             1,
             3,
             24101,
@@ -262,5 +376,6 @@ if __name__ == "__main__":
         demo(binary)
         print("gateway failure and live edits OK")
         wizard(binary, base)
+        tunnels(binary, base)
         interactive(binary, base)
         print("wizard and terminal startup OK")

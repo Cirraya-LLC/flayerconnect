@@ -103,7 +103,7 @@ if(BUILD_TESTING)
             set_tests_properties(${scenario}_${protocol} PROPERTIES TIMEOUT 45 RUN_SERIAL TRUE)
         endforeach()
     endforeach()
-    foreach(scenario IN ITEMS direct via panel menu relay ip_quality udp_startup)
+    foreach(scenario IN ITEMS direct via panel menu relay ip_quality udp_startup tunnels)
         add_test(NAME ${scenario}
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/${scenario}.py"
                     "$<TARGET_FILE:flayer>")
@@ -127,8 +127,8 @@ if(BUILD_TESTING)
 endif()
 install(TARGETS flayer RUNTIME DESTINATION bin)
 foreach(resource IN ITEMS
-    panel/control.py panel/demo.py panel/monitor.py panel/sessions.py panel/run.py panel/terminal.py
-    panel/app.js panel/style.css panel/index.html assets/icon.svg)
+    panel/control.py panel/demo.py panel/monitor.py panel/sessions.py panel/tunnels.py panel/run.py panel/terminal.py
+    panel/app.js panel/tunnels.js panel/style.css panel/index.html assets/icon.svg)
     configure_file("${resource}" "share/flayer/${resource}" COPYONLY)
     get_filename_component(folder "${resource}" DIRECTORY)
     install(FILES "${resource}" DESTINATION "share/flayer/${folder}")

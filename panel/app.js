@@ -57,6 +57,9 @@ const actions = {
   "budget-exhausted": "发送额度已用尽",
   "relay-budget-exhausted": "中继额度已用尽",
   "path-bind-failed": "线路绑定失败",
+  "ip-list-failed": "暂时无法读取网卡",
+  "ip-found": "本机 IP 恢复",
+  "ip-missing": "本机 IP 已移除",
   settings: "线路设置已保存",
 };
 const statusText = {
@@ -115,10 +118,12 @@ async function api(path, data) {
 
 function selectedAs(n, p) {
   const rows = n.session || [];
+  if (p.in_pool === 0) return ["已排除", "muted"];
+  if (!p.enabled && n.paths.some((p) => p.pinned)) return ["未选中", "muted"];
   if (!p.enabled) return ["未授权", "muted"];
   if (p.exhausted) return ["额度用尽", "warn"];
-  if (!p.available) return ["等待发现", "muted"];
-  if (!p.live) return ["离线", "warn"];
+  if (!p.available) return [n.ip_pool ? "本机无此 IP" : "等待发现", "muted"];
+  if (!p.live) return [n.ip_pool ? "等待探测" : "离线", "warn"];
   if (rows.some((r) => r.mode === "stripe" && r.selected_mask & (1 << (p.id - 1))))
     return ["分流", "info"];
   if (rows.some((r) => r.main_path === p.id)) return ["主路", "good"];
@@ -146,9 +151,11 @@ let model,
 let busy = false,
   fetching = false,
   messageUntil = 0;
+let tunnels;
 const views = {
+  tunnel: "隧道",
   session: "会话",
-  limits: "超时与限制",
+  limits: "映射超时与限制",
   paths: "线路设置",
   services: "服务与会话",
   graph: "路径拓扑",
@@ -191,9 +198,11 @@ function ask(title, reason, confirm) {
 }
 
 function setup() {
+  tunnels = tunnelEditor();
   const item = (key) =>
     `<div role="treeitem" data-view="${key}" tabindex="-1"><span>${views[key]}</span></div>`;
   tree.innerHTML =
+    item("tunnel") +
     item("session") +
     `<div role="treeitem" id="branch" tabindex="-1" aria-expanded="true" aria-label="连接">
     <i aria-hidden="true">−</i><span>连接</span><div role="group">${connectionViews.map(item).join("")}</div>
@@ -227,6 +236,11 @@ function setOptions(el, entries, chosen) {
 }
 function navigation() {
   const n = model.current;
+  tree.querySelector('[data-view="tunnel"]').hidden = !model.sessions;
+  byId("category").querySelector('[value="tunnel"]').disabled = !model.sessions;
+  const regular = model.sessions ? "普通转发" : "会话";
+  tree.querySelector('[data-view="session"]>span').textContent = regular;
+  byId("category").querySelector('[value="session"]').textContent = regular;
   for (const key of connectionViews) {
     const hide =
       key === "limits"
@@ -240,7 +254,7 @@ function navigation() {
   events.hidden = !n;
   byId("category").querySelector('[value="events"]').disabled = !n;
   if (!page || byId("category").querySelector(`[value="${page}"]`).disabled)
-    page = model.sessions ? "session" : supportsPaths(n) ? "paths" : "services";
+    page = model.sessions ? "tunnel" : supportsPaths(n) ? "paths" : "services";
   for (const el of tree.querySelectorAll("[data-view]")) {
     const active = el.dataset.view === page;
     el.setAttribute("aria-selected", String(active));
@@ -483,7 +497,10 @@ function pathList(n) {
   );
 }
 function pathForm(n, p) {
-  const key = [n.name, n.revision, p.id].join("/");
+  const key = [n.name, n.revision, p.id, n.partner?.revision || ""].join("/");
+  hidden("ip-options", !n.ip_pool);
+  hidden("edit-partner", !n.partner);
+  put("path-weight-label", n.ip_pool ? "线路权重" : "分流权重");
   if (editKey !== key && !dirty) {
     editKey = key;
     dirty = false;
@@ -491,6 +508,12 @@ function pathForm(n, p) {
     form.elements.weight.value = p.weight;
     form.elements.limit.value = p.limit ?? "";
     form.elements.standby.checked = !!p.standby;
+    form.elements.in_pool.checked = !!p.in_pool;
+    form.elements.pinned.checked = !!p.pinned;
+    form.elements.partner.checked = !!n.partner;
+    hidden("path-endpoints", true);
+    put("path-endpoints", "");
+    put("path-addresses", "查看 IP");
     for (const el of form.querySelectorAll("input")) {
       if (el.type === "checkbox") el.disabled = !n.edit;
       else el.readOnly = !n.edit;
@@ -623,6 +646,7 @@ function view(n) {
         缓存行: c.cache_line + " B",
         每档空闲缓冲上限: c.buffers_per_class + " 个",
         "UDP 中继批量上限": c.udp_relay_batch + " 个包",
+        "AES-256-GCM": c.aes256gcm === "1" ? "可用" : "本机不支持",
       }) + hint("根据本机可用指令集和缓存容量自动选择。")
     );
   }
@@ -686,7 +710,12 @@ function paint() {
   hidden("layout", false);
   hidden("gate", true);
   navigation();
-  const create = ["session", "limits"].includes(page) && model.sessions;
+  const tunnel = page === "tunnel";
+  const plain = ["session", "limits"].includes(page) && model.sessions;
+  const create = tunnel || plain;
+  if (tunnel) tunnels.paint();
+  hidden("tunnel-form", !tunnel);
+  hidden("create-tunnel", !tunnel);
   hidden("basic", page === "limits");
   hidden("limits", page !== "limits");
   const info = page === "hardware";
@@ -694,26 +723,29 @@ function paint() {
   const path =
     active && page === "paths" && (n.paths.find((p) => p.id === currentId) || n.paths[0]);
   put("scope", model.demo ? "本机回环演示" : "本机控制台");
-  const heading = create
-    ? page === "limits"
-      ? "转发连接的超时与限制"
-      : "端口转发的基本选项"
-    : page === "session"
-      ? "管理本机进程"
-      : info
-        ? views[page]
-        : `${nodeTitle(n)}的${views[page]}`;
+  const heading = tunnel
+    ? "隧道的基本选项"
+    : create
+      ? page === "limits"
+        ? "转发连接的超时与限制"
+        : "端口转发的基本选项"
+      : page === "session"
+        ? "管理本机进程"
+        : info
+          ? views[page]
+          : `${nodeTitle(n)}的${views[page]}`;
   put("title", heading);
   hidden("process-line", !n || create || info || page === "session");
   if (n && !create && !info && page !== "session") {
     const up = active ? `　已运行 ${duration(n.uptime)}` : "";
     const transport =
       n.transport && n.protocol !== n.transport ? "　外层 " + n.transport.toUpperCase() : "";
-    byId("process-line").innerHTML = `<span>${esc(label(n))}${esc(transport)}</span><span>
+    byId("process-line").innerHTML =
+      `<span>${esc(label(n))}${esc(transport)}${n.cipher ? "　" + badge(cipherLabels[n.cipher], n.cipher === "none" ? "warn" : "") : ""}</span><span>
       ${badge(statusText[n.status], active ? "good" : "warn")}${up}</span>`;
   }
-  hidden("quick", !create);
-  hidden("open", !create);
+  hidden("quick", !plain);
+  hidden("open", !plain);
   hidden("reset", !create && !dirty);
   hidden("view", create);
   hidden("path-form", !path);
@@ -750,7 +782,13 @@ function paint() {
   if (Date.now() >= messageUntil)
     put(
       "status",
-      create ? "固定目标转发，不附加加密" : n?.stamp ? `更新于 ${clock(n.stamp)}` : "就绪",
+      tunnel
+        ? "每个新隧道单独生成密钥"
+        : create
+          ? "固定目标转发，不附加加密"
+          : n?.stamp
+            ? `更新于 ${clock(n.stamp)}`
+            : "就绪",
     );
 }
 let sequence = 0;
@@ -769,7 +807,7 @@ async function refresh(name = selected) {
     }
     const first = !page;
     paint();
-    if (first && model.sessions && !small.matches) quick.elements.port.focus();
+    if (first && model.sessions && !small.matches) byId("t-port").focus();
   } catch (error) {
     if (serial !== sequence) return;
     if (!model || !token) {
@@ -857,7 +895,24 @@ async function perform(action, target = selected) {
       standby: values.has("standby"),
       limit: values.get("limit") || null,
     };
+    if (current.ip_pool) {
+      params.settings.in_pool = values.has("in_pool");
+      params.settings.pinned = values.has("pinned");
+      if (current.partner && values.has("partner")) params.partner = editKey.split("/")[3];
+    }
     const p = current.paths.find((p) => p.id === currentId);
+    if (
+      current.ip_pool &&
+      ((params.settings.pinned && !p.pinned) || (!params.settings.in_pool && p.in_pool)) &&
+      !(await ask(
+        "调整允许使用的 IP？",
+        params.settings.pinned
+          ? "固定后只使用此 IP。该地址不可用时不会自动切换。"
+          : "该线路将停止探测和转发。请确认其他地址可以使用。",
+        "应用",
+      ))
+    )
+      return;
     if (
       params.settings.limit !== null &&
       Number(params.settings.limit) <= p.tx_bytes &&
@@ -909,7 +964,8 @@ async function perform(action, target = selected) {
     )
       return;
   } else if (action === "reset") {
-    if (!quick.hidden) {
+    if (page === "tunnel") tunnels.reset();
+    else if (!quick.hidden) {
       quick.reset();
       saved.selectedIndex = -1;
       profile.value = "";
@@ -1052,7 +1108,7 @@ byId("view").addEventListener("keydown", (e) => {
   }
 });
 document.addEventListener("keydown", (e) => {
-  if (dialog.open || busy || !model) return;
+  if (document.querySelector("dialog[open]") || busy || !model) return;
   if (e.altKey) {
     switch (e.key.toLowerCase()) {
       case "c": {
@@ -1073,7 +1129,8 @@ document.addEventListener("keydown", (e) => {
     e.preventDefault();
   } else if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
     e.preventDefault();
-    if (!quick.hidden) quick.requestSubmit();
+    if (page === "tunnel") byId("tunnel-form").requestSubmit();
+    else if (!quick.hidden) quick.requestSubmit();
     else if (!form.hidden) form.requestSubmit();
   } else if (e.key === "Escape" && dirty) {
     e.preventDefault();
@@ -1088,7 +1145,29 @@ form.addEventListener("submit", (e) => {
   e.preventDefault();
   perform("path");
 });
-form.addEventListener("input", () => {
+byId("path-addresses").onclick = async () => {
+  if (!byId("path-endpoints").hidden) {
+    put("path-endpoints", "");
+    hidden("path-endpoints", true);
+    put("path-addresses", "查看 IP");
+    return;
+  }
+  const key = editKey;
+  try {
+    const result = await api("action", { action: "path-addresses", node: selected });
+    if (key !== editKey || page !== "paths") return;
+    const item = result.addresses[currentId];
+    if (!item) return;
+    put("path-endpoints", "本机 " + item.local + " → 对端 " + item.peer);
+    hidden("path-endpoints", false);
+    put("path-addresses", "隐藏 IP");
+  } catch (e) {
+    report(e.message, true);
+  }
+};
+form.addEventListener("input", (e) => {
+  if (e.target === form.elements.pinned && e.target.checked) form.elements.in_pool.checked = true;
+  if (e.target === form.elements.in_pool && !e.target.checked) form.elements.pinned.checked = false;
   dirty = true;
   byId("apply").disabled = false;
   hidden("reset", false);
@@ -1112,5 +1191,6 @@ quick.noValidate = true;
 setup();
 refresh();
 setInterval(() => {
-  if (!document.hidden && token && !busy && !fetching && !dialog.open) refresh();
+  if (!document.hidden && token && !busy && !fetching && !document.querySelector("dialog[open]"))
+    refresh();
 }, 2000);

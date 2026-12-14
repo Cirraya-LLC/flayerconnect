@@ -1,0 +1,311 @@
+"use strict";
+
+// The editor holds a draft only. No key material is present in the browser.
+const cipherLabels = {
+  "xchacha20-poly1305": "XChaCha20-Poly1305",
+  "xsalsa20-poly1305": "XSalsa20-Poly1305",
+  "aes-256-gcm": "AES-256-GCM",
+  none: "明文，仅认证",
+};
+function tunnelEditor() {
+  const t = (name) => byId("t-" + name);
+  const ip = (name) => byId("ip-" + name);
+  const form = byId("tunnel-form");
+  const editor = byId("address-dialog");
+  const advanced = t("options");
+  const stored = byId("stored-dialog");
+  const list = t("path-list");
+  const fields = ["entry", "exit", "weight", "use", "domain", "port", "entry_port"];
+  const basic = ["listen", "port", "target", "destination", "protocol", "cipher", "policy", "pin"];
+  const blank = (host) => ({
+    entry: host,
+    exit: host,
+    weight: "1",
+    use: "auto",
+    domain: "",
+    port: "",
+    entry_port: "",
+  });
+  const local = (host) => host === "::1" || /^127\./.test(host);
+  const uses = { auto: "自动", standby: "备用", off: "排除" };
+  const defaults = () => ({ sources: "", probe: "250", idle: "10000" });
+  let paths = [blank("127.0.0.1")],
+    options = defaults(),
+    index = 0,
+    savedInfo;
+  const onHost = () =>
+    paths.filter((p) => p.use !== "off").every((p) => local(p.entry) && local(p.exit));
+  const exposed = () =>
+    onHost() &&
+    t("cipher").value !== "none" &&
+    ["listen", "target"].some((id) => t(id).value.trim() && !local(t(id).value.trim()));
+  const scopeNotice = "两端都在本机，跨机传输的应用数据不受隧道加密保护。请检查 IP 池。";
+  function details() {
+    const clear = t("cipher").value === "none";
+    t("protection").classList.toggle("warn", clear);
+    put(
+      "t-protection",
+      clear ? "明文内容可被读取，仍校验报文完整性。" : "加密范围为入口到出口。应用两侧沿用原协议。",
+    );
+    const saving = t("side").value === "save";
+    put("create-tunnel", saving ? "生成配置" : "创建并打开");
+    t("destination-note").classList.toggle("warn", !!exposed());
+    put(
+      "t-destination-note",
+      exposed()
+        ? scopeNotice
+        : onHost()
+          ? "本机回环试用。跨机使用请编辑 IP 池。"
+          : "生成的私有目录包含密钥。每台机器只需自己的子目录。",
+    );
+  }
+  function selected() {
+    const i = Math.max(0, list.selectedIndex);
+    const p = paths[i];
+    const label = `线路 ${i + 1}　${uses[p.use]}　权重 ${p.weight}　${p.entry} → ${p.exit}`;
+    put("t-selected", label);
+    t("selected").classList.toggle("long", p.entry.length + p.exit.length > 30);
+    list.title = label;
+  }
+  list.onchange = selected;
+  function draw(chosen = 0, pin = t("pin").value) {
+    const entries = [["0", "自动选择已启用的 IP"]];
+    const labels = [];
+    paths.forEach((p, i) => {
+      const id = String(i + 1);
+      const label = `${id}.  ${p.entry} → ${p.exit}`;
+      const port = p.port ? `   :${p.port}` : "";
+      labels.push([String(i), `${label}${port}　${uses[p.use]}　权重 ${p.weight}`]);
+      if (p.use !== "off") entries.push([id, "固定到 " + label]);
+    });
+    setOptions(list, labels, String(chosen));
+    setOptions(t("pin"), entries, entries.some(([id]) => id === pin) ? pin : "0");
+    t("add").disabled = paths.length >= 32;
+    t("remove").disabled = paths.length <= 1;
+    selected();
+    details();
+  }
+  function edit(i) {
+    index = i;
+    const existing = paths[i];
+    const row = existing || { ...blank(""), entry: paths.at(-1)?.entry || "" };
+    for (const key of fields) ip(key).value = row[key];
+    const tcp = t("protocol").value === "tcp";
+    ip("entry_port").disabled = tcp;
+    if (tcp) ip("entry_port").value = "";
+    ip("entry_port").placeholder = tcp ? "动态" : "回环可留空";
+    ip("port").placeholder = "回环可留空";
+    put("ip-port-note", tcp ? "TCP 入口使用动态源端口。" : "跨机 UDP 需要两个固定端口。");
+    hidden("ip-error", true);
+    hidden("ip-picker", true);
+    ip("found").replaceChildren();
+    put("address-title", existing ? `编辑线路 ${i + 1}` : "添加 IP 线路");
+    editor.showModal();
+    ip("entry").focus();
+    ip("entry").select();
+  }
+  function fail(message) {
+    hidden("ip-error", false);
+    put("ip-error", message);
+  }
+  for (const close of document.querySelectorAll("button[data-dismiss]"))
+    close.addEventListener("click", () => close.closest("dialog").close());
+  const selectedIndex = () => Math.max(0, list.selectedIndex);
+  t("add").onclick = () => edit(paths.length);
+  t("modify").onclick = () => edit(selectedIndex());
+  list.ondblclick = () => edit(selectedIndex());
+  list.onkeydown = (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      edit(selectedIndex());
+    }
+  };
+  t("remove").onclick = () => {
+    if (paths.length <= 1) return;
+    const i = selectedIndex();
+    let pin = Number(t("pin").value);
+    paths.splice(i, 1);
+    if (pin === i + 1) pin = 0;
+    else if (pin > i + 1) pin--;
+    draw(Math.min(i, paths.length - 1), String(pin));
+  };
+  byId("detect-ips").onclick = async () => {
+    const button = byId("detect-ips");
+    button.disabled = true;
+    try {
+      const response = await api("action", { action: "ips" });
+      if (!editor.open) return;
+      const items = response.addresses.map(
+        (row) => new Option(`${row.device}　${row.ip}${row.loopback ? "（回环）" : ""}`, row.ip),
+      );
+      if (!items.length) return fail("未找到合适的本机 IP，请手工输入。");
+      ip("found").replaceChildren(...items);
+      ip("found").selectedIndex = 0;
+      hidden("ip-picker", false);
+      hidden("ip-error", true);
+      ip("found").focus();
+    } catch (e) {
+      fail(e.message);
+    } finally {
+      button.disabled = false;
+    }
+  };
+  for (const target of ["entry", "exit"]) {
+    byId("use-" + target).onclick = () => {
+      ip(target).value = ip("found").value;
+      ip(target).focus();
+    };
+  }
+  editor.addEventListener("close", () => ip("found").replaceChildren());
+  byId("address-form").onsubmit = (event) => {
+    event.preventDefault();
+    const row = Object.fromEntries(fields.map((k) => [k, ip(k).value.trim()]));
+    if (!row.entry || !row.exit) return fail("请填写两个具体的 IP 地址。");
+    if (row.entry.includes(":") !== row.exit.includes(":"))
+      return fail("每条线路的两端需要同为 IPv4 或同为 IPv6。");
+    const lan = !local(row.entry) || !local(row.exit);
+    if (lan && (!row.port || (!ip("entry_port").disabled && !row.entry_port)))
+      return fail("跨机线路需要指定隧道端口，范围 1 到 65535。");
+    if ([row.port, row.entry_port].some((v) => v && !(Number(v) > 0 && Number(v) <= 65535)))
+      return fail("端口范围为 1 到 65535。");
+    paths[index] = row;
+    if (lan && t("side").value === "both") t("side").value = "save";
+    draw(index);
+    editor.close();
+  };
+  t("more").onclick = () => {
+    for (const key in options) t(key).value = options[key];
+    t("idle").setCustomValidity("");
+    advanced.showModal();
+  };
+  t("options-form").oninput = () => t("idle").setCustomValidity("");
+  t("options-form").onsubmit = (e) => {
+    e.preventDefault();
+    if (+t("idle").value < +t("probe").value) {
+      t("idle").setCustomValidity("空闲间隔应大于或等于探测间隔。");
+      t("idle").reportValidity();
+      return;
+    }
+    for (const key in options) options[key] = t(key).value.trim();
+    advanced.close();
+  };
+  t("side").onchange = details;
+  t("cipher").onchange = details;
+  t("target").oninput = details;
+  t("listen").oninput = details;
+  function showStored(info, open) {
+    savedInfo = info;
+    put("stored-title", info.name);
+    put(
+      "stored-summary",
+      `${info.protocol.toUpperCase()}　${cipherLabels[info.cipher]}　${info.paths} 条线路`,
+    );
+    byId("stored-location").value = info.directory;
+    const choices = [];
+    if (info.sides.length === 2) choices.push(["both", "本机两端"]);
+    if (info.sides.includes("entry")) choices.push(["entry", "仅入口"]);
+    if (info.sides.includes("exit")) choices.push(["exit", "仅出口"]);
+    setOptions(byId("stored-side"), choices, choices[0][0]);
+    hidden("stored-role", !open);
+    hidden("stored-start", !open);
+    stored.showModal();
+    if (!open) byId("stored-location").select();
+  }
+  async function task(fn) {
+    if (busy) return;
+    busy = true;
+    sequence++;
+    fetching = false;
+    document.body.setAttribute("aria-busy", "true");
+    try {
+      await fn();
+    } catch (e) {
+      report(e instanceof TypeError ? "操作未完成，请检查本机连接。" : e.message, true);
+      await refresh();
+    } finally {
+      busy = false;
+      document.body.removeAttribute("aria-busy");
+    }
+  }
+  const permitPlain = () =>
+    ask("确认关闭加密？", "隧道中的明文可被读取。仍会使用配对密钥验证报文完整性。", "使用明文");
+  async function launch(info, side) {
+    const result = await api("action", {
+      action: "tunnel-open",
+      name: info.name,
+      side,
+      plaintext: info.cipher === "none",
+    });
+    page = "paths";
+    expand(true);
+    currentId = 0;
+    report("已打开 " + info.name);
+    await refresh(result.name);
+  }
+  byId("stored-form").onsubmit = (e) => {
+    e.preventDefault();
+    stored.close();
+    task(async () => {
+      if (savedInfo.cipher === "none" && !(await permitPlain())) return;
+      await launch(savedInfo, byId("stored-side").value);
+    });
+  };
+  for (const id of ["open", "show"]) {
+    t(id).onclick = () =>
+      task(async () => {
+        const info = await api("action", { action: "tunnel-info", name: t("saved").value });
+        showStored(info, id === "open");
+      });
+  }
+  form.onsubmit = (event) => {
+    event.preventDefault();
+    task(async () => {
+      const values = { ...options, paths: paths.map((p) => ({ ...p })) };
+      for (const key of basic) values[key] = t(key).value.trim();
+      if (values.cipher === "none" && !(await permitPlain())) return;
+      if (exposed() && !(await ask("仅加密本机回环段？", scopeNotice, "继续创建"))) return;
+      const name = t("name").value.trim() || values.protocol + "-" + values.port;
+      const side = t("side").value;
+      const info = await api("action", {
+        action: "tunnel-create",
+        values,
+        name,
+        plaintext: values.cipher === "none",
+      });
+      await refresh();
+      t("saved").value = info.name;
+      if (side === "save") {
+        report("已创建 " + info.name);
+        showStored(info, false);
+      } else {
+        try {
+          await launch(info, side);
+        } catch (e) {
+          throw new Error("已保存 " + name + "，打开失败。" + e.message);
+        }
+      }
+    });
+  };
+  draw();
+  return {
+    reset() {
+      form.reset();
+      options = defaults();
+      paths = [blank("127.0.0.1")];
+      draw(0, "0");
+      t("port").focus();
+    },
+    paint() {
+      const aes = t("cipher").querySelector('[value="aes-256-gcm"]');
+      aes.disabled = model.hardware.aes256gcm !== "1";
+      aes.textContent = aes.disabled ? "AES-256-GCM（本机不支持）" : "AES-256-GCM";
+      const names = model.tunnels || [];
+      hidden("t-stored", !names.length);
+      setOptions(
+        t("saved"),
+        names.map((n) => [n, n]),
+        names.includes(t("saved").value) ? t("saved").value : names[0] || "",
+      );
+    },
+  };
+}

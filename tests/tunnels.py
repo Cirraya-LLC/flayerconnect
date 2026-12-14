@@ -1,0 +1,267 @@
+"""Paired sessions over the authenticated API, with real traffic and shared edits."""
+
+import contextlib
+import socket
+import sys
+import tempfile
+import time
+from pathlib import Path
+from urllib.parse import quote
+
+from integration import LOCAL, check, ports, udp_roundtrip
+from reconfigure import exchange, pair
+
+from panel import Session
+
+
+def verify(binary, root, protocol):
+    kind = socket.SOCK_STREAM if protocol == "tcp" else socket.SOCK_DGRAM
+    front, service, peer, second, third, first, unused = map(str, ports(kind, 7))
+    name = protocol + "-隧道"
+    params = {
+        "protocol": protocol,
+        "listen": LOCAL,
+        "port": front,
+        "target": LOCAL,
+        "destination": service,
+        "sources": "",
+        "paths": [
+            {
+                "entry": LOCAL,
+                "exit": LOCAL,
+                "port": peer,
+                "entry_port": first,
+                "weight": "4",
+            },
+            {
+                "entry": LOCAL,
+                "exit": LOCAL,
+                "port": second,
+                "entry_port": third,
+                "weight": "1",
+            },
+        ],
+        "probe": "75",
+    }
+    with contextlib.ExitStack() as stack:
+        ui = Session(stack, binary, "--sessions", root)
+        check(not ui.request()["nodes"], "auto-started a stored tunnel")
+        ui.request("/api/action", 401, {"action": "ips"}, Authorization="wrong")
+        listed = ui.command("ips")["addresses"]
+        check(
+            any(item["ip"] == LOCAL and item["loopback"] for item in listed),
+            "missing loopback",
+        )
+
+        def create(expected=409, label=name, **replacements):
+            return ui.command(
+                "tunnel-create",
+                expected=expected,
+                name=label,
+                values={**params, **replacements},
+            )
+
+        create(label="../escape")
+        create(paths=[])
+        create(paths=[{**params["paths"][0], "use": "off"}])
+        create(paths=[{**params["paths"][0], "weight": "0"}])
+        create(paths=[{**params["paths"][0], "domain": "a\ncipher none"}])
+        create(paths=[{**params["paths"][0], "exit": "::1"}])
+        create(cipher="none")
+        create(cipher="unknown")
+        create(pin="3")
+        create(listen="192.0.2.1")
+        create(target=LOCAL, destination=front)
+        check(name not in ui.request()["tunnels"], "bad config published")
+        info = create(200)
+        bundle = root / "tunnels" / name
+        check(
+            Path(info["directory"]) == bundle
+            and info["cipher"] == "xchacha20-poly1305",
+            "default cipher or location",
+        )
+        key = (bundle / "entry" / "tunnel.key").read_bytes()
+        create()
+        check(key == (bundle / "entry" / "tunnel.key").read_bytes(), "overwrote pair")
+        ui.command("tunnel-open", expected=409, side="unknown", name=name)
+        server = stack.enter_context(socket.socket(type=kind))
+        server.bind((LOCAL, int(service)))
+        server.settimeout(4)
+        if protocol == "tcp":
+            server.listen()
+        with socket.socket(type=kind) as occupied:
+            occupied.bind((LOCAL, int(front)))
+            if protocol == "tcp":
+                occupied.listen()
+            ui.command("tunnel-open", expected=409, side="both", name=name)
+        check(not ui.request()["nodes"], "partial tunnel left running")
+        chosen = ui.command("tunnel-open", side="both", name=name)["name"]
+        ui.command("tunnel-open", expected=409, side="entry", name=name)
+
+        def state(node=chosen):
+            ui.command("refresh", node)
+            return ui.request("/api/state?node=" + quote(node))["current"]
+
+        def ready(count):
+            end = time.monotonic() + 5
+            while time.monotonic() < end:
+                result = state()
+                if result["live"] == count:
+                    return result
+                time.sleep(0.04)
+            raise RuntimeError("tunnel did not converge")
+
+        current = ready(2)
+        check(
+            current["edit"]
+            and current["ip_pool"]
+            and current["cipher"] == info["cipher"],
+            "missing tunnel metadata",
+        )
+        ips = ui.command("path-addresses", chosen)["addresses"]
+        check(ips["1"]["peer"] == f"{LOCAL}:{peer}", "wrong IP information")
+        if protocol == "tcp":
+            stream = pair(stack, server, int(front))
+
+            def send():
+                exchange(stream, b"test tunnel" * 1200)
+        else:
+            client = stack.enter_context(socket.socket(type=kind))
+            client.settimeout(4)
+            client.connect((LOCAL, int(front)))
+            mapped = udp_roundtrip(client, server, b"start")
+
+            def send():
+                check(
+                    udp_roundtrip(client, server, b"ping") == mapped, "mapping replaced"
+                )
+
+        send()
+
+        def adjust(current, expected=200, **extra):
+            settings = {
+                "id": 2,
+                "penalty": "1",
+                "weight": "5",
+                "standby": False,
+                "limit": None,
+                "in_pool": True,
+                "pinned": True,
+            }
+            ui.command(
+                "path",
+                chosen,
+                expected,
+                settings={**settings, **extra},
+                revision=current["revision"],
+                partner=current["partner"]["revision"],
+            )
+
+        other = current["partner"]["name"]
+        # The second revision can be stale even when the first is up to date.
+        entry = bundle / "entry" / "flayer.local.conf"
+        exit_file = bundle / "exit" / "flayer.local.conf"
+        original, other_original = entry.read_bytes(), exit_file.read_bytes()
+        exit_file.write_bytes(other_original + b"# outside edit\n")
+        adjust(current, 409)
+        check(entry.read_bytes() == original, "partial edit after stale partner")
+        check(exit_file.read_bytes() != other_original, "overwrote newer partner")
+        exit_file.write_bytes(other_original)
+        send()
+        adjust(current, 409, in_pool=False)
+        adjust(current)
+        adjust(current, 409)
+        changed = ready(1)
+        for n in (changed, state(other)):
+            check(
+                n["paths"][1]["pinned"] and not n["paths"][0]["enabled"],
+                "unsynchronized pin",
+            )
+        send()
+        adjust(changed, pinned=False, in_pool=False)
+        single = ready(1)
+        check(
+            single["paths"][0]["enabled"] and not single["paths"][1]["in_pool"],
+            "wrong pool",
+        )
+        send()
+        adjust(single, 409, id=1, pinned=False, in_pool=False)
+        adjust(single, pinned=False, standby=True)
+        current = ready(2)
+        send()
+        check(current["active"] == 1 and state(other)["active"] == 1, "lost stream")
+        # Detect a cycle made from a plain mapping plus a local pair.
+        ui.command(
+            "open",
+            expected=409,
+            name="loop",
+            values={
+                "listen": LOCAL,
+                "target": LOCAL,
+                "port": service,
+                "destination": front,
+                "sources": "",
+                "protocol": protocol,
+            },
+        )
+        ui.command("stop", chosen)
+        ui.command("stop", other)
+        check(not ui.request()["nodes"], "node not stopped")
+        check(
+            (bundle / "entry" / "tunnel.key").read_bytes() == key,
+            "closing deleted credentials",
+        )
+        duplicate = {**params, "port": unused, "cipher": "none"}
+        ui.command(
+            "tunnel-create", values=duplicate, name=name + "明文", plaintext=True
+        )
+        ui.command("tunnel-open", expected=409, side="both", name=name + "明文")
+        ui.command("tunnel-open", side="both", name=name + "明文", plaintext=True)
+        check(ui.request()["current"]["cipher"] == "none", "missing plaintext warning")
+    with contextlib.ExitStack() as stack:
+        ui = Session(stack, binary, "--sessions", root)
+        check(
+            name in ui.request()["tunnels"] and not ui.request()["nodes"],
+            "missing persistent tunnel",
+        )
+        ui.command("tunnel-open", side="exit", name=name)
+        check(
+            ui.request()["current"]["role"] == "exit"
+            and len(ui.request()["nodes"]) == 1,
+            "started wrong side",
+        )
+        ui.command("stop", other)
+        ui.command("tunnel-open", side="entry", name=name)
+        ui.command("stop", chosen)
+        other_key = bundle / "exit" / "tunnel.key"
+        second_key = (
+            bundle.with_name(name + "明文") / "exit" / "tunnel.key"
+        ).read_bytes()
+        check(key != second_key, "different tunnels share a key")
+        other_key.write_bytes(second_key)
+        ui.command("tunnel-open", expected=409, side="both", name=name)
+        check(not ui.request()["nodes"], "accepted mismatched keys")
+        other_key.write_bytes(key)
+        with contextlib.ExitStack() as one:
+            separate = Session(one, binary, "--bundle", bundle / "exit")
+            current = separate.request()["current"]
+            check(
+                current["role"] == "exit" and current["status"] == "running",
+                "could not run one copied deployment folder",
+            )
+        file = bundle / "exit" / "flayer.local.conf"
+        spare = file.with_suffix(".bak")
+        file.rename(spare)
+        file.symlink_to(spare)
+        ui.command("tunnel-open", expected=409, side="exit", name=name)
+        file.unlink()
+        spare.rename(file)
+        file.write_text(file.read_text() + "carrier-file arbitrary\n")
+        ui.command("tunnel-info", expected=409, name=name)
+    print(protocol, "console, secret handling, dual edit and association checks passed")
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory(prefix="flayer-ui-tunnel-") as d:
+        for proto in ("tcp", "udp"):
+            verify(sys.argv[1], Path(d), proto)

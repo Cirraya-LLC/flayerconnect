@@ -19,6 +19,7 @@ from monitor import Problem
 FILES = {
     "/": (HERE / "index.html", "text/html; charset=utf-8"),
     "/app.js": (HERE / "app.js", "text/javascript; charset=utf-8"),
+    "/tunnels.js": (HERE / "tunnels.js", "text/javascript; charset=utf-8"),
     "/style.css": (HERE / "style.css", "text/css; charset=utf-8"),
     "/icon.svg": (HERE.parent / "assets" / "icon.svg", "image/svg+xml"),
 }
@@ -85,12 +86,16 @@ class Handler(BaseHTTPRequestHandler):
                 self.headers.get("Transfer-Encoding")
                 or len(lengths) != 1
                 or not re.fullmatch("[0-9]{1,5}", lengths[0])
-                or int(lengths[0]) > 4096
+                or int(lengths[0]) > 16384
             ):
                 return self.reject(413, "请求过大")
             if self.headers.get_content_type() != "application/json":
                 return self.reject(415, "需要 JSON 请求")
             body = json.loads(self.rfile.read(int(lengths[0])).decode("utf-8"))
+            if int(lengths[0]) > 4096 and (
+                not isinstance(body, dict) or body.get("action") != "tunnel-create"
+            ):
+                return self.reject(413, "请求过大")
             return self.respond(200, server.console.action(body))
         return self.reject(404, "未知路径")
 
