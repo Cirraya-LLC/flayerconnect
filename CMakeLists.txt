@@ -45,6 +45,11 @@ if(BUILD_TESTING)
     flayer_test(tcp)
     flayer_test(blackhole)
     flayer_test(policy)
+    flayer_test(quota)
+    flayer_test(concurrent)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        flayer_test(users)
+    endif()
     add_test(NAME metered_loopback
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/path_smoke.py"
                 "$<TARGET_FILE:flayer>")

@@ -5,13 +5,16 @@
 #include <set>
 #include <sstream>
 #include <stdexcept>
+#include <type_traits>
 
 namespace flayer {
 namespace {
 using Error = std::runtime_error;
 
-unsigned number(std::string_view text, unsigned low, unsigned high) {
-    unsigned n = 0;
+template <class UInt = unsigned>
+UInt number(std::string_view text, std::type_identity_t<UInt> low,
+            std::type_identity_t<UInt> high) {
+    UInt n = 0;
     const auto [end, ec] = std::from_chars(text.data(), text.data() + text.size(), n);
     if (ec != std::errc{} || end != text.data() + text.size() || n < low || n > high)
         throw Error("integer missing or out of range");
@@ -101,12 +104,15 @@ Config read_config(std::istream& input) {
             const auto count = args.size();
             if (key != "path" && key != "rule" && !fields.insert(key).second)
                 throw Error("repeated option");
-            if (key == "path" && (count == 4 || count == 5)) {
+            if (key == "path" && count >= 4 && count <= 6) {
                 const auto id = static_cast<PathId>(number(args[0], 1, max_paths));
                 if (bit(id) & c.mask())
                     throw Error("duplicate path id");
-                const unsigned cost = count == 5 ? number(args[4], 0, 60000) : 0;
-                c.links.push_back({{id, args[1], cost}, endpoint(args[2]), endpoint(args[3])});
+                const unsigned cost = count >= 5 ? number(args[4], 0, 60000) : 0;
+                Link link{{id, args[1], cost}, endpoint(args[2]), endpoint(args[3])};
+                if (count == 6)
+                    link.tx_limit = number<std::uint64_t>(args[5], 0, UINT64_MAX);
+                c.links.push_back(std::move(link));
             } else if (key == "rule" && count == 3) {
                 c.rules.push_back(make_rule(args[0], args[1], args[2]));
             } else if (count != 1)

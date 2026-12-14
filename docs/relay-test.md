@@ -26,6 +26,12 @@ unprivileged processes. They do not change host routes or firewall rules.
   through the surviving path.
 - `policy` removes the only permitted relay while a second healthy route exists.
   It expects no delivery.
+- `quota` checks the exact transmit counter when a path runs out of credit and
+  verifies that the record that crossed the boundary arrives on the other path.
+- `concurrent` exercises 12 simultaneous TCP streams, including independent
+  half-closes, while one relay disappears.
+- `users` uses three Linux loopback addresses on one entry. It checks independent
+  route sets, default denial, and the surviving client's original target socket.
 - `metered_loopback` runs the small field-test fixture below on the local machine.
   The other tests use the C++ relay.
 

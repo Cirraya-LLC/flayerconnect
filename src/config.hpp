@@ -26,6 +26,7 @@ struct Link {
     Path path;
     Endpoint bind;
     Endpoint peer;
+    std::optional<std::uint64_t> tx_limit = std::nullopt;
 };
 struct Rule {
     std::variant<asio::ip::network_v4, asio::ip::network_v6> source;

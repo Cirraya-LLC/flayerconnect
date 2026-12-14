@@ -99,7 +99,7 @@ left {LOCAL}:{client}
 right {LOCAL}:{server}""",
         )
 
-    def start(self, rules):
+    def start(self, rules, first_budget=None):
         self.a = self.relay(0, "a")
         self.b = self.relay(1, "b")
         base = "key-file test.key\nprobe-ms 75\n"
@@ -110,7 +110,8 @@ right {LOCAL}:{server}""",
             prefix = f"path {i + 1} dc-{i} {LOCAL}:"
             port = 0 if self.protocol == "tcp" else client
             source = 0 if self.protocol == "tcp" else relay
-            entry += f"{prefix}{port} {LOCAL}:{relay} {i * 100}\n"
+            limit = f" {first_budget}" if first_budget is not None and i == 0 else ""
+            entry += f"{prefix}{port} {LOCAL}:{relay} {i * 100}{limit}\n"
             exit_cfg += f"{prefix}{server} {LOCAL}:{source} {i * 100}\n"
         self.exit = self.child("exit", exit_cfg)
         self.entry = self.child("entry", entry)
@@ -267,8 +268,110 @@ def policy_test(lab, target):
     )
 
 
+def quota_test(lab, target):
+    budget = 8192
+    lab.start("rule 127.0.0.1/32 best 1,2", first_budget=budget)
+    with socket.socket(socket.AF_INET, lab.kind) as client:
+        client.settimeout(2)
+        client.connect((LOCAL, lab.app))
+        seen = {udp_roundtrip(client, target, bytes([i]) * 1024) for i in range(16)}
+        check(len(seen) == 1, "flow changed at quota boundary")
+        lab.entry.wait("budget-exhausted id=1")
+        lab.entry.wait("primary=2 secondary=0")
+        lab.exit.wait("path-down id=1")
+        udp_roundtrip(client, target, b"still live")
+        expect_quiet(target)
+    entry, _ = lab.finish()
+    check(
+        entry["unsent"] == 0 and entry["duplicated"] == 0,
+        "traffic lost at quota boundary",
+    )
+    lines = lab.entry.log.read_text().splitlines()
+    cut, final = [
+        int(line.split("tx_bytes=")[1].split()[0])
+        for line in lines
+        if line.startswith(("budget-exhausted id=1 ", "traffic id=1 "))
+    ]
+    check(
+        0 < cut == final <= budget,
+        "budget overflow or further probes after quota exhaustion",
+    )
+    print("First path stopped at", final, "of", budget, "encrypted bytes")
+
+
+def users_test(lab, target):
+    # Linux provides the whole 127/8 block without installing extra aliases.
+    lab.start("rule 127.0.0.1/32 duplicate 1,2\nrule 127.0.0.2/32 best 2")
+    with contextlib.ExitStack() as stack:
+        clients = []
+        for i in range(1, 4):
+            client = stack.enter_context(socket.socket(socket.AF_INET, lab.kind))
+            client.settimeout(2)
+            client.bind((f"127.0.0.{i}", 0))
+            client.connect((LOCAL, lab.app))
+            clients.append(client)
+        first, second, denied = clients
+        a = udp_roundtrip(first, target, b"first")
+        b = udp_roundtrip(second, target, b"second")
+        check(a != b, "client flows were merged")
+        lab.entry.wait("flow=1 primary=1 secondary=2")
+        lab.entry.wait("flow=2 primary=2 secondary=0")
+        denied.send(b"no matching rule")
+        expect_quiet(target)
+        lab.b.stop(crash=True)
+        lab.entry.wait("path-down id=2")
+        second.send(b"only the unavailable path was authorized")
+        expect_quiet(target)
+        check(
+            udp_roundtrip(first, target, b"still allowed") == a,
+            "unrelated client was reset",
+        )
+    entry, exit_stats = lab.finish()
+    check(entry["opened"] == exit_stats["opened"] == 2, "bad source isolation")
+    check(entry["rejected"] == 1 and entry["unsent"] == 1, "denied traffic escaped")
+
+
+def concurrent_test(lab, target):
+    lab.start("rule 127.0.0.1/32 duplicate 1,2")
+    count = 12
+    with contextlib.ExitStack() as stack:
+        pairs = []
+        for i in range(count):
+            client = stack.enter_context(
+                socket.create_connection((LOCAL, lab.app), timeout=6)
+            )
+            origin = stack.enter_context(target.accept()[0])
+            origin.settimeout(6)
+            pairs.append((client, origin))
+        for direction in range(2):
+            for i, pair in enumerate(pairs):
+                pair[direction].sendall(bytes([i + direction * count]) * 32768)
+            if direction == 0:
+                lab.a.stop(crash=True)
+            for i, pair in reversed(list(enumerate(pairs))):
+                check(
+                    read_exact(pair[1 - direction], 32768)
+                    == bytes([i + direction * count]) * 32768,
+                    "data delivered to wrong client",
+                )
+        for client, origin in pairs:
+            client.shutdown(socket.SHUT_WR)
+            origin.shutdown(socket.SHUT_WR)
+        for client, origin in pairs:
+            check(
+                not client.recv(1) and not origin.recv(1),
+                "extra data after concurrent transfers",
+            )
+        expect_quiet(target)
+    entry, exit_stats = lab.finish()
+    check(
+        entry["opened"] == exit_stats["opened"] == count,
+        "bad number of concurrent streams",
+    )
+
+
 def main(scenario):
-    protocol = "tcp" if scenario in ("tcp", "blackhole") else "udp"
+    protocol = "tcp" if scenario in ("tcp", "blackhole", "concurrent") else "udp"
     with tempfile.TemporaryDirectory(prefix="flayer-") as root:
         lab = Lab(root, protocol)
         failed = True
@@ -278,7 +381,14 @@ def main(scenario):
                 target.settimeout(6)
                 if protocol == "tcp":
                     target.listen()
-                    tcp_test(lab, target, scenario == "blackhole")
+                    if scenario == "concurrent":
+                        concurrent_test(lab, target)
+                    else:
+                        tcp_test(lab, target, scenario == "blackhole")
+                elif scenario == "quota":
+                    quota_test(lab, target)
+                elif scenario == "users":
+                    users_test(lab, target)
                 elif scenario == "udp":
                     udp_test(lab, target)
                 elif scenario == "policy":

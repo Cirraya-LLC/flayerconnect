@@ -26,14 +26,40 @@ void Forwarder::down(std::size_t i) {
     health_[i].down(path);
 }
 
+std::size_t Forwarder::wire_bytes(std::size_t size) const {
+    return size + (cfg_.protocol == Protocol::tcp ? 2u : 0u);
+}
+
+// The cap is local to this process and covers encrypted records, including
+// probes and the stream length prefix. It is not an estimate of provider billing.
+bool Forwarder::room(std::size_t i, std::size_t size) {
+    auto& usage = usage_[i];
+    if (usage.exhausted)
+        return false;
+    const auto limit = cfg_.links[i].tx_limit;
+    if (!limit || size <= *limit - usage.tx)
+        return true;
+    usage.exhausted = true;
+    down(i);
+    std::cout << "budget-exhausted id=" << +paths_[i].id << " tx_bytes=" << usage.tx
+              << " limit=" << *limit << '\n';
+    return false;
+}
+
 bool Forwarder::transmit(std::size_t i, const Frame& frame) {
-    return links_[i]->send(codec_.seal(paths_[i].id, frame));
+    const auto size = wire_bytes(overhead + frame.body.size());
+    if (!room(i, size) || !links_[i]->send(codec_.seal(paths_[i].id, frame)))
+        return false;
+    usage_[i].tx += size;
+    return true;
 }
 
 void Forwarder::heartbeat() {
     const auto now = Clock::now();
     ++ping_;
     for (std::size_t i = 0; i < paths_.size(); ++i) {
+        if (!room(i, wire_bytes(overhead)))
+            continue;
         links_[i]->maintain(now);
         auto& path = paths_[i];
         const bool was_live = path.live;
@@ -52,6 +78,7 @@ void Forwarder::heartbeat() {
 
 bool Forwarder::incoming(std::size_t i, std::span<const Byte> packet) {
     auto& path = paths_[i];
+    usage_[i].rx += wire_bytes(packet.size());
     auto f = codec_.open(path.id, packet);
     if (!f || (f->kind != Kind::ping && f->destination != local_) ||
         (remote_ && *remote_ != f->source)) {
@@ -63,6 +90,8 @@ bool Forwarder::incoming(std::size_t i, std::span<const Byte> packet) {
         return true;
     }
     if (f->kind == Kind::pong) {
+        if (usage_[i].exhausted)
+            return true;
         const bool live = path.live;
         if (health_[i].reply(path, Clock::now(), f->serial)) {
             remote_ = f->source;
@@ -91,8 +120,22 @@ bool Forwarder::select(Route& flow, Time now) {
     return true;
 }
 
-void Forwarder::send(const Route& route, Kind kind, std::uint64_t serial, const Bytes& data) {
-    const auto mask = route.choice.mask();
+void Forwarder::send(Route& route, Kind kind, std::uint64_t serial, const Bytes& data) {
+    // Preflight all copies. Each failed check removes a path from consideration
+    // so the datagram crossing a budget boundary can still use another route.
+    auto mask = route.choice.mask();
+    for (;;) {
+        bool reselect = false;
+        for (std::size_t i = 0; i < paths_.size(); ++i) {
+            if ((bit(paths_[i].id) & mask) &&
+                (!paths_[i].live || !room(i, wire_bytes(overhead + data.size()))))
+                reselect = true;
+        }
+        if (!reselect)
+            break;
+        select(route, Clock::now());
+        mask = route.choice.mask();
+    }
     if (!remote_ || !mask) {
         ++failed_;
         return;
@@ -111,6 +154,9 @@ void Forwarder::send(const Route& route, Kind kind, std::uint64_t serial, const 
 }
 
 void Forwarder::report() const {
+    for (std::size_t i = 0; i < paths_.size(); ++i)
+        std::cout << "traffic id=" << +paths_[i].id << " tx_bytes=" << usage_[i].tx
+                  << " rx_bytes=" << usage_[i].rx << " exhausted=" << usage_[i].exhausted << '\n';
     std::cout << "summary opened=" << opened_ << " delivered=" << delivered_
               << " duplicates=" << duplicates_ << " packets=" << packets_
               << " duplicated=" << copies_ << " retries=" << retries_ << " unsent=" << failed_
