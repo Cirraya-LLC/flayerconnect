@@ -11,11 +11,14 @@ constexpr auto tag_size = crypto_aead_xchacha20poly1305_ietf_ABYTES;
 static_assert(nonce_size == 24 && tag_size == 16 &&
               crypto_aead_xchacha20poly1305_ietf_KEYBYTES == 32);
 
-std::array<Byte, 7> context(Protocol protocol, Role sender, PathId id) {
+// Numbered services keep the same envelope size. Use a separate authenticated
+// version so an older exit cannot mistake a numbered flow for its only service.
+constexpr std::uint64_t flow_mask = (std::uint64_t{1} << 48) - 1;
+std::array<Byte, 7> context(Protocol protocol, Role sender, PathId id, bool numbered) {
     return {'F',
             'L',
             'Y',
-            1,
+            static_cast<Byte>(numbered ? 2 : 1),
             static_cast<Byte>(protocol),
             static_cast<Byte>(sender == Role::entry ? 1 : 2),
             id};
@@ -33,12 +36,14 @@ template <class T> T get(std::span<const Byte>& in) {
     return value;
 }
 
-bool valid(const Frame& f, Protocol p, PathId path) {
+bool valid(const Frame& f, Protocol p, PathId path, bool numbered) {
     if (!bit(path) || f.source == Epoch{})
         return false;
     if (f.kind == Kind::ping || f.kind == Kind::pong)
         return !f.flow && f.serial && f.policy == Policy{} && f.body.empty() &&
                (f.kind == Kind::ping) == (f.destination == Epoch{});
+    if (numbered != (f.policy.service != 0) || (numbered && f.flow > flow_mask))
+        return false;
     if (!f.flow || f.destination == Epoch{} || !(f.policy.allowed & bit(path)) ||
         f.policy.mode < Mode::best || f.policy.mode > Mode::adaptive)
         return false;
@@ -76,8 +81,8 @@ Epoch random_epoch() {
     return epoch;
 }
 
-Codec::Codec(const std::filesystem::path& path, Protocol protocol, Role role)
-    : protocol_(protocol), role_(role) {
+Codec::Codec(const std::filesystem::path& path, Protocol protocol, Role role, bool numbered)
+    : protocol_(protocol), role_(role), numbered_(numbered) {
     if (role == Role::relay)
         throw Error("a relay cannot open the service key");
     read_key(path, key_.bytes);
@@ -93,7 +98,7 @@ std::string Codec::service_id() const {
 }
 
 Bytes Codec::seal(PathId id, const Frame& frame) const {
-    if (!valid(frame, protocol_, id))
+    if (!valid(frame, protocol_, id, numbered_))
         throw Error("invalid outgoing frame");
     Bytes plain(overhead - nonce_size - tag_size + frame.body.size());
     std::span<Byte> cursor(plain);
@@ -102,12 +107,12 @@ Bytes Codec::seal(PathId id, const Frame& frame) const {
         std::copy(epoch->begin(), epoch->end(), cursor.begin());
         cursor = cursor.subspan(epoch->size());
     }
-    put(cursor, frame.flow);
+    put(cursor, frame.flow | (std::uint64_t{frame.policy.service} << 48));
     put(cursor, frame.serial);
     put(cursor, static_cast<Byte>(frame.policy.mode));
     put(cursor, frame.policy.allowed);
     std::copy(frame.body.begin(), frame.body.end(), cursor.begin());
-    const auto ad = context(protocol_, role_, id);
+    const auto ad = context(protocol_, role_, id, numbered_);
     Bytes out(nonce_size + plain.size() + tag_size);
     randombytes_buf(out.data(), nonce_size);
     if (crypto_aead_xchacha20poly1305_ietf_encrypt(out.data() + nonce_size, nullptr, plain.data(),
@@ -121,7 +126,7 @@ std::optional<Frame> Codec::open(PathId id, std::span<const Byte> packet) const 
     if (packet.size() < overhead || packet.size() > max_wire(protocol_))
         return {};
     const auto sender = role_ == Role::entry ? Role::exit : Role::entry;
-    const auto ad = context(protocol_, sender, id);
+    const auto ad = context(protocol_, sender, id, numbered_);
     Bytes plain(packet.size() - nonce_size - tag_size);
     if (crypto_aead_xchacha20poly1305_ietf_decrypt(
             plain.data(), nullptr, nullptr, packet.data() + nonce_size, packet.size() - nonce_size,
@@ -135,11 +140,15 @@ std::optional<Frame> Codec::open(PathId id, std::span<const Byte> packet) const 
         bytes = bytes.subspan(epoch->size());
     }
     f.flow = get<std::uint64_t>(bytes);
+    if (numbered_) {
+        f.policy.service = static_cast<ServiceId>(f.flow >> 48);
+        f.flow &= flow_mask;
+    }
     f.serial = get<std::uint64_t>(bytes);
     f.policy.mode = static_cast<Mode>(get<Byte>(bytes));
     f.policy.allowed = get<Mask>(bytes);
     f.body.assign(bytes.begin(), bytes.end());
-    if (!valid(f, protocol_, id))
+    if (!valid(f, protocol_, id, numbered_))
         return {};
     return f;
 }

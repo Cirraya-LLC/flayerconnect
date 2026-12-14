@@ -55,7 +55,7 @@ int main(int argc, char** argv) {
         const auto cfg = load_config(argv[2]);
         if (action == "check") {
             if (cfg.role != Role::relay) {
-                Codec validation(cfg.key, cfg.protocol, cfg.role);
+                Codec validation(cfg.key, cfg.protocol, cfg.role, cfg.numbered());
                 if (cfg.permit)
                     verify_permit(*cfg.permit, validation.service_id(), cfg.mask(), 0,
                                   PermitUse::check);

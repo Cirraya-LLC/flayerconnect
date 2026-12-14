@@ -27,7 +27,7 @@ target_compile_definitions(flayer_core PUBLIC ASIO_STANDALONE ASIO_NO_DEPRECATED
 target_link_libraries(flayer_core PUBLIC Threads::Threads PkgConfig::SODIUM)
 target_compile_options(flayer_core PRIVATE -Wall -Wextra -Wpedantic -Wconversion -Wshadow)
 
-add_executable(flayer src/main.cpp src/transport.cpp src/forward.cpp src/udp.cpp src/tcp.cpp)
+add_executable(flayer src/main.cpp src/transport.cpp src/listeners.cpp src/forward.cpp src/udp.cpp src/tcp.cpp)
 target_link_libraries(flayer PRIVATE flayer_core)
 target_compile_options(flayer PRIVATE -Wall -Wextra -Wpedantic -Wconversion -Wshadow)
 
@@ -55,6 +55,12 @@ if(BUILD_TESTING)
     flayer_test(permit)
     flayer_test(expiry)
     flayer_test(concurrent)
+    foreach(protocol IN ITEMS tcp udp)
+        add_test(NAME services_${protocol}
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/services.py"
+                    "$<TARGET_FILE:flayer>" "${protocol}")
+        set_tests_properties(services_${protocol} PROPERTIES TIMEOUT 45 RUN_SERIAL TRUE)
+    endforeach()
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         flayer_test(users)
     endif()

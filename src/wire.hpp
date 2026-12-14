@@ -35,7 +35,7 @@ Epoch random_epoch();
 
 class Codec {
 public:
-    Codec(const std::filesystem::path& file, Protocol protocol, Role role);
+    Codec(const std::filesystem::path& file, Protocol protocol, Role role, bool numbered = false);
     std::string service_id() const;
     Codec(const Codec&) = delete;
     Codec& operator=(const Codec&) = delete;
@@ -47,5 +47,6 @@ private:
     Secret<32> key_;
     Protocol protocol_;
     Role role_;
+    bool numbered_;
 };
 } // namespace flayer

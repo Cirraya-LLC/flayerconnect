@@ -1,4 +1,5 @@
 #include "forward.hpp"
+#include "listeners.hpp"
 
 #include <asio/write.hpp>
 
@@ -46,29 +47,28 @@ class TcpForwarder final : public Forwarder {
 public:
     TcpForwarder(Loop& io, const Config& c) : Forwarder(io, c) {
         if (entry()) {
-            listener_ = Tcp::acceptor(io, tcp_endpoint(c.service));
-            accept();
+            for (const auto& [id, address] : c.services) {
+                auto socket = std::make_shared<TcpListener>(io, address);
+                socket->start([this, id](Tcp::socket client, const Address& source) {
+                    accept(id, std::move(client), source);
+                });
+                listeners_.emplace(id, std::move(socket));
+            }
         }
     }
 
 private:
     bool has_flows() const override { return !flows_.empty(); }
 
-    void accept() {
-        listener_.async_accept([this](Error ec, Tcp::socket socket) {
-            if (!ec) {
-                const auto remote = socket.remote_endpoint(ec);
-                const auto policy = cfg_.policy_for(remote.address());
-                if (!ec && policy && allowed(*policy) && flows_.size() < capacity) {
-                    auto f = std::make_shared<Stream>(std::move(socket), Route{++opened_, *policy});
-                    flows_.emplace(f->route.id, f);
-                    enqueue(f, Kind::open, {});
-                } else
-                    ++rejected_;
-            }
-            if (ec != asio::error::operation_aborted)
-                accept();
-        });
+    void accept(ServiceId id, Tcp::socket socket, const Address& source) {
+        const auto policy = cfg_.policy_for(source, id);
+        if (!policy || !allowed(*policy) || flows_.size() >= capacity) {
+            ++rejected_;
+            return;
+        }
+        auto f = std::make_shared<Stream>(std::move(socket), Route{++opened_, *policy});
+        flows_.emplace(f->route.id, f);
+        enqueue(f, Kind::open, {});
     }
 
     void start_target(const Frame& message) {
@@ -77,7 +77,8 @@ private:
             return;
         }
         Route route{message.flow, message.policy};
-        if (flows_.size() >= capacity) {
+        const auto target = cfg_.services.find(message.policy.service);
+        if (target == cfg_.services.end() || flows_.size() >= capacity) {
             ++rejected_;
             select(route, Clock::now());
             send(route, Kind::reset, 0);
@@ -86,7 +87,7 @@ private:
         auto f = std::make_shared<Stream>(Tcp::socket(io_), route);
         ++opened_;
         flows_.emplace(message.flow, f);
-        f->socket.async_connect(tcp_endpoint(cfg_.service), [this, f](Error ec) {
+        f->socket.async_connect(tcp_endpoint(target->second), [this, f](Error ec) {
             if (f->closed)
                 return;
             if (ec)
@@ -280,7 +281,7 @@ private:
         }
     }
 
-    Tcp::acceptor listener_{io_};
+    std::map<ServiceId, std::shared_ptr<TcpListener>> listeners_;
     ReplayWindow opened_ids_;
     std::map<std::uint64_t, Ptr> flows_;
     std::map<std::uint64_t, Closed> closed_;

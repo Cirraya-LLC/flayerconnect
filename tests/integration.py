@@ -87,12 +87,14 @@ class Child:
 
 
 class Lab:
-    def __init__(self, root, protocol, binary):
+    def __init__(self, root, protocol, binary, extra=0):
         self.binary = Path(binary).resolve()
         self.root = Path(root)
         self.protocol = protocol
         self.kind = socket.SOCK_DGRAM if protocol == "udp" else socket.SOCK_STREAM
-        self.app, self.origin, *self.links = ports(self.kind, 8)
+        reserved = ports(self.kind, 8 + extra)
+        self.app, self.origin, *self.links = reserved[:8]
+        self.extra = reserved[8:]
         self.children = []
         subprocess.run([self.binary, "keygen", str(self.root / "test.key")], check=True)
 
@@ -124,6 +126,8 @@ right {LOCAL}:{server}""",
         issuer=None,
         idle=None,
         standby=None,
+        entry_services=None,
+        exit_services=None,
     ):
         if not external_a:
             self.a = self.relay(0, "a")
@@ -135,8 +139,10 @@ right {LOCAL}:{server}""",
             base += f"standby {standby}\n"
         if issuer:
             base += f"permit {issuer} test.permit\n"
-        entry = f"role entry\nservice {LOCAL}:{self.app}\n{base}{rules}\n"
-        exit_cfg = f"role exit\nservice {LOCAL}:{self.origin}\n{base}"
+        entry_services = entry_services or f"service {LOCAL}:{self.app}"
+        exit_services = exit_services or f"service {LOCAL}:{self.origin}"
+        entry = f"role entry\n{entry_services}\n{base}{rules}\n"
+        exit_cfg = f"role exit\n{exit_services}\n{base}"
         for i in range(2):
             client, relay, server = self.links[3 * i : 3 * i + 3]
             prefix = f"path {i + 1} dc-{i} {LOCAL}:"

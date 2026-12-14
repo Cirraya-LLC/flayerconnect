@@ -59,7 +59,8 @@ at the cost of a detection window. UDP packets sent during that window can
 be lost. Each endpoint can also limit encrypted bytes sent per path and
 probe less often when no flows are open.
 
-Entry rules select a pool and mode by source CIDR. Optional signed permits
+Numbered ports can share one set of encrypted paths and one probe schedule.
+Entry rules select a pool and mode by service ID and source CIDR. Optional signed permits
 let a locally trusted issuer narrow or revoke access to paths without an
 online lookup. Both the peer list and the initial trust configuration are
 local. The [guide](docs/guide.zh-CN.md) covers configuration, counter semantics,

@@ -1,4 +1,5 @@
 #include "forward.hpp"
+#include "listeners.hpp"
 
 #include <map>
 
@@ -23,42 +24,43 @@ class UdpForwarder final : public Forwarder {
 public:
     UdpForwarder(Loop& io, const Config& c) : Forwarder(io, c) {
         if (entry()) {
-            listener_ = Udp::socket(io, udp_endpoint(c.service));
-            listener_.non_blocking(true);
-            read_client();
+            for (const auto& [id, address] : c.services) {
+                auto socket = std::make_shared<UdpListener>(io, address, udp_payload);
+                socket->start([this, id](const Udp::endpoint& client, std::span<const Byte> bytes) {
+                    read_client(id, client, bytes);
+                });
+                listeners_.emplace(id, std::move(socket));
+            }
         }
     }
 
 private:
     bool has_flows() const override { return !flows_.empty(); }
 
-    void read_client() {
-        listener_.async_receive_from(
-            asio::buffer(buffer_), client_, [this](Error ec, std::size_t n) {
-                const auto policy = cfg_.policy_for(client_.address());
-                if (!ec && n <= udp_payload && policy && allowed(*policy)) {
-                    if (auto it = clients_.find(client_); it != clients_.end()) {
-                        forward(*it->second, buffer_, n);
-                    } else if (flows_.size() < capacity) {
-                        auto f = std::make_shared<DatagramFlow>(io_);
-                        f->client = client_;
-                        f->route = {++opened_, *policy};
-                        clients_.emplace(client_, f);
-                        flows_.emplace(f->route.id, f);
-                        forward(*f, buffer_, n);
-                    } else
-                        ++rejected_;
-                } else
-                    ++rejected_;
-                if (ec != asio::error::operation_aborted)
-                    read_client();
-            });
+    void read_client(ServiceId id, const Udp::endpoint& client, std::span<const Byte> bytes) {
+        const auto policy = cfg_.policy_for(client.address(), id);
+        if (bytes.size() > udp_payload || !policy || !allowed(*policy)) {
+            ++rejected_;
+            return;
+        }
+        const auto key = std::make_pair(id, client);
+        if (auto it = clients_.find(key); it != clients_.end()) {
+            forward(*it->second, bytes);
+        } else if (flows_.size() < capacity) {
+            auto f = std::make_shared<DatagramFlow>(io_);
+            f->client = client;
+            f->route = {++opened_, *policy};
+            clients_.emplace(key, f);
+            flows_.emplace(f->route.id, f);
+            forward(*f, bytes);
+        } else
+            ++rejected_;
     }
 
-    void forward(DatagramFlow& f, const Buffer& buf, std::size_t n) {
+    void forward(DatagramFlow& f, std::span<const Byte> bytes) {
         f.last = Clock::now();
         select(f.route, f.last);
-        send(f.route, Kind::datagram, ++serial_, Bytes(buf.data(), buf.data() + n));
+        send(f.route, Kind::datagram, ++serial_, Bytes(bytes.begin(), bytes.end()));
     }
 
     void read_target(const Ptr& f) {
@@ -66,7 +68,7 @@ private:
             if (!f->upstream.is_open())
                 return;
             if (!ec && n <= udp_payload)
-                forward(*f, f->input, n);
+                forward(*f, std::span(f->input).first(n));
             else
                 ++rejected_;
             if (ec != asio::error::operation_aborted)
@@ -75,15 +77,16 @@ private:
     }
 
     Ptr target(const Frame& message) {
-        if (flows_.size() >= capacity)
+        const auto dest = cfg_.services.find(message.policy.service);
+        if (dest == cfg_.services.end() || flows_.size() >= capacity)
             return {};
         auto f = std::make_shared<DatagramFlow>(io_);
         f->route = {message.flow, message.policy};
-        auto dest = udp_endpoint(cfg_.service);
+        auto address = udp_endpoint(dest->second);
         Error ec;
-        f->upstream.open(dest.protocol(), ec);
+        f->upstream.open(address.protocol(), ec);
         if (!ec)
-            f->upstream.connect(dest, ec);
+            f->upstream.connect(address, ec);
         if (!ec)
             f->upstream.non_blocking(true, ec);
         if (ec)
@@ -107,12 +110,15 @@ private:
             return;
         }
         f->last = Clock::now();
-        Error ec;
-        if (entry())
-            listener_.send_to(asio::buffer(message.body), f->client, 0, ec);
-        else
-            f->upstream.send(asio::buffer(message.body), 0, ec);
-        if (!ec)
+        bool sent;
+        if (entry()) {
+            sent = listeners_.at(f->route.policy.service)->send(f->client, message.body);
+        } else {
+            Error ec;
+            sent =
+                f->upstream.send(asio::buffer(message.body), 0, ec) == message.body.size() && !ec;
+        }
+        if (sent)
             ++delivered_;
         else
             ++rejected_;
@@ -130,7 +136,7 @@ private:
                 Error ec;
                 f.upstream.close(ec);
             } else
-                clients_.erase(f.client);
+                clients_.erase({f.route.policy.service, f.client});
             it = flows_.erase(it);
         }
     }
@@ -138,10 +144,8 @@ private:
     ReplayWindow window_;
     std::uint64_t serial_ = 0;
     std::map<std::uint64_t, Ptr> flows_;
-    std::map<Udp::endpoint, Ptr> clients_;
-    Udp::socket listener_{io_};
-    Udp::endpoint client_;
-    Buffer buffer_{};
+    std::map<std::pair<ServiceId, Udp::endpoint>, Ptr> clients_;
+    std::map<ServiceId, std::shared_ptr<UdpListener>> listeners_;
 };
 } // namespace
 

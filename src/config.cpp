@@ -85,10 +85,12 @@ bool Rule::matches(const Address& ip) const {
            asio::ip::network_v6(ip.to_v6(), net.prefix_length()).network() == net.network();
 }
 
-std::optional<Policy> Config::policy_for(const Address& source) const {
+std::optional<Policy> Config::policy_for(const Address& source, ServiceId service) const {
+    if (!services.contains(service))
+        return {};
     for (const auto& rule : rules) {
-        if (rule.matches(source))
-            return rule.policy;
+        if ((!rule.policy.service || rule.policy.service == service) && rule.matches(source))
+            return Policy{rule.policy.mode, rule.policy.allowed, service};
     }
     return {};
 }
@@ -116,7 +118,7 @@ Config read_config(std::istream& input) {
             args.push_back(s);
         try {
             const auto count = args.size();
-            if (key != "path" && key != "rule" && !fields.insert(key).second)
+            if (key != "path" && key != "rule" && key != "service" && !fields.insert(key).second)
                 throw Error("repeated option");
             if (key == "path" && count >= 4 && count <= 6) {
                 const auto id = static_cast<PathId>(number(args[0], 1, max_paths));
@@ -127,8 +129,19 @@ Config read_config(std::istream& input) {
                 if (count == 6)
                     link.tx_limit = number<std::uint64_t>(args[5], 0, UINT64_MAX);
                 c.links.push_back(std::move(link));
-            } else if (key == "rule" && count == 3) {
-                c.rules.push_back(make_rule(args[0], args[1], args[2]));
+            } else if (key == "service" && (count == 1 || count == 2)) {
+                const ServiceId id = count == 1 ? 0 : number<ServiceId>(args[0], 1, 65535);
+                const auto address = endpoint(args.back());
+                if (!address.port || address.address.is_unspecified())
+                    throw Error("expected a specific service address and port");
+                if (!c.services.emplace(id, address).second)
+                    throw Error("repeated service id");
+            } else if (key == "rule" && (count == 3 || count == 4)) {
+                const auto start = count - 3;
+                auto rule = make_rule(args[start], args[start + 1], args[start + 2]);
+                if (start)
+                    rule.policy.service = number<ServiceId>(args[0], 1, 65535);
+                c.rules.push_back(rule);
             } else if (key == "permit" && count == 2) {
                 c.permit = PermitFile{args[0], args[1], {}};
             } else if (count != 1)
@@ -145,8 +158,6 @@ Config read_config(std::istream& input) {
                 c.protocol = Protocol::udp;
             else if (key == "key-file")
                 c.key = args[0];
-            else if (key == "service")
-                c.service = endpoint(args[0]);
             else if (key == "listen")
                 c.listen = endpoint(args[0]);
             else if (key == "left")
@@ -173,7 +184,7 @@ Config read_config(std::istream& input) {
         throw Error("idle-probe-ms must be at least probe-ms");
     const bool tcp = c.protocol == Protocol::tcp;
     if (c.role == Role::relay) {
-        if (!c.links.empty() || !c.rules.empty() || fields.size() != 5 ||
+        if (!c.services.empty() || !c.links.empty() || !c.rules.empty() || fields.size() != 5 ||
             !fields.contains("left") || !c.listen.port || !c.right.port ||
             c.left.address.is_unspecified() || c.right.address.is_unspecified() ||
             c.listen.address.is_v4() != c.left.address.is_v4() ||
@@ -186,18 +197,27 @@ Config read_config(std::istream& input) {
         return c;
     }
     if (fields.contains("listen") || fields.contains("left") || fields.contains("right") ||
-        !c.service.port || c.service.address.is_unspecified() || c.links.empty() || c.key.empty())
+        c.services.empty() || c.links.empty() || c.key.empty())
         throw Error("endpoint requires a specific service address and port, key-file and paths");
+    if (c.services.contains(0) && c.services.size() != 1)
+        throw Error("use either one unnumbered service or consistently numbered services");
+    const bool entry = c.role == Role::entry;
+    std::set<Endpoint> listeners;
+    for (const auto& [id, address] : c.services) {
+        if (entry && !listeners.insert(address).second)
+            throw Error("services cannot share an entry listener");
+        for (const auto& l : c.links)
+            if (points_to_self(l.bind, address) || (entry && points_to_self(address, l.peer)))
+                throw Error("a path conflicts with a service");
+    }
     if ((c.role == Role::entry && c.rules.empty()) || (c.role == Role::exit && !c.rules.empty()))
         throw Error("rules are required on entry and forbidden on exit");
     if (standby & ~c.mask())
         throw Error("standby refers to an unknown path");
     for (auto& l : c.links) {
         l.path.standby = (standby & bit(l.path.id)) != 0;
-        const bool entry = c.role == Role::entry;
-        if (points_to_self(l.bind, l.peer) || points_to_self(l.bind, c.service) ||
-            (entry && points_to_self(c.service, l.peer)))
-            throw Error("a path conflicts with the local service or points to itself");
+        if (points_to_self(l.bind, l.peer))
+            throw Error("a path points to itself");
         for (const auto& other : c.links)
             if (l.path.id != other.path.id && l.bind.port && l.bind.port == other.bind.port &&
                 l.bind.address.is_v4() == other.bind.address.is_v4() &&
@@ -209,6 +229,8 @@ Config read_config(std::istream& input) {
                         "ports are fixed");
     }
     for (const auto& r : c.rules) {
+        if (r.policy.service && !c.services.contains(r.policy.service))
+            throw Error("rule refers to an unknown service");
         if (r.policy.allowed & ~c.mask())
             throw Error("rule refers to an unknown path");
     }

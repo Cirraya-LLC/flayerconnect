@@ -182,6 +182,26 @@ void configs() {
         rejects([&] { parse(entry + "service " + bad); });
 }
 
+void service_config() {
+    const std::string base = "role entry\nprotocol tcp\nkey-file k\n"
+                             "path 1 a 127.0.0.1:0 127.0.0.1:5000\n"
+                             "path 2 b 127.0.0.1:0 127.0.0.1:5001\n"
+                             "service 1 127.0.0.1:8080\nservice 65535 127.0.0.1:8081\n"
+                             "rule 1 127.0.0.1/32 duplicate 1,2\n"
+                             "rule 127.0.0.1/32 best 2\n";
+    const auto config = parse(base);
+    const auto ip = asio::ip::make_address("127.0.0.1");
+    CHECK(config.numbered() && config.services.size() == 2);
+    CHECK(config.policy_for(ip, 1) == Policy{Mode::duplicate, 3, 1});
+    CHECK(config.policy_for(ip, 65535) == Policy{Mode::best, 2, 65535});
+    CHECK(!config.policy_for(ip, 2) && !config.policy_for(ip));
+    for (const std::string extra :
+         {"service 0 127.0.0.1:8082", "service 1 127.0.0.1:8082", "service 2 127.0.0.1:8080",
+          "service 65536 127.0.0.1:8082", "service 2 127.0.0.1:5000", "service 127.0.0.1:8082",
+          "rule 3 127.0.0.1/32 best 1", "rule 0 127.0.0.1/32 best 1"})
+        rejects([&] { parse(base + extra); });
+}
+
 void codec(const fs::path& temp) {
     const auto key = temp / "secret.key";
     generate_key(key);
@@ -193,6 +213,24 @@ void codec(const fs::path& temp) {
             {Mode::duplicate, 3}, {0, 3, 0, 5, 255}};
     auto wire = entry.seal(1, f);
     CHECK(wire.size() == overhead + f.body.size());
+    Codec numbered_entry(key, Protocol::udp, Role::entry, true);
+    Codec numbered_exit(key, Protocol::udp, Role::exit, true);
+    CHECK(!numbered_exit.open(1, wire));
+    rejects([&] { numbered_entry.seal(1, f); });
+    auto numbered = f;
+    numbered.policy.service = 65535;
+    numbered.flow = (std::uint64_t{1} << 48) - 1;
+    const auto record = numbered_entry.seal(1, numbered);
+    CHECK(record.size() == wire.size());
+    CHECK(numbered_exit.open(1, record) == numbered);
+    CHECK(!exit.open(1, record));
+    rejects([&] { entry.seal(1, numbered); });
+    ++numbered.flow;
+    rejects([&] { numbered_entry.seal(1, numbered); });
+    const Frame ping{Kind::ping, random_epoch(), {}, 0, 12, {}, {}};
+    const auto probe = numbered_entry.seal(1, ping);
+    CHECK(numbered_exit.open(1, probe) == ping);
+    CHECK(!exit.open(1, probe));
     CHECK(exit.open(1, wire) == f);
     CHECK(entry.seal(1, f) != wire);
     CHECK(!entry.open(1, wire) && !exit.open(2, wire) && !tcp.open(1, wire) &&
@@ -231,6 +269,7 @@ int main() {
         routing();
         health();
         configs();
+        service_config();
         codec(dir);
         std::cout << "Replay, route selection, probes, configuration and frame checks passed\n";
     } catch (const std::exception& e) {

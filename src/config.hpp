@@ -8,7 +8,9 @@
 
 #include <filesystem>
 #include <istream>
+#include <map>
 #include <string_view>
+#include <tuple>
 #include <variant>
 #include <vector>
 
@@ -18,6 +20,9 @@ struct Endpoint {
     Address address;
     unsigned short port{};
     bool operator==(const Endpoint&) const = default;
+    bool operator<(const Endpoint& other) const {
+        return std::tie(address, port) < std::tie(other.address, other.port);
+    }
 };
 
 enum class Role { entry, exit, relay };
@@ -41,7 +46,8 @@ struct PermitFile {
 struct Config {
     Role role{};
     Protocol protocol{};
-    Endpoint service{};
+    // Service 0 is reserved for the original, unnumbered single-port format.
+    std::map<ServiceId, Endpoint> services;
     std::filesystem::path key;
     std::optional<PermitFile> permit;
     Millis interval{250};
@@ -49,7 +55,8 @@ struct Config {
     std::vector<Link> links;
     std::vector<Rule> rules;
     Endpoint listen{}, left{}, right{};
-    std::optional<Policy> policy_for(const Address& source) const;
+    std::optional<Policy> policy_for(const Address& source, ServiceId service = 0) const;
+    bool numbered() const { return !services.empty() && !services.contains(0); }
     Mask mask() const;
 };
 

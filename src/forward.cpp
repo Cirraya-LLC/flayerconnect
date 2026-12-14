@@ -4,7 +4,7 @@
 
 namespace flayer {
 Forwarder::Forwarder(Loop& io, const Config& cfg)
-    : io_(io), cfg_(cfg), codec_(cfg.key, cfg.protocol, cfg.role), timer_(io) {
+    : io_(io), cfg_(cfg), codec_(cfg.key, cfg.protocol, cfg.role, cfg.numbered()), timer_(io) {
     for (const auto& l : cfg_.links) {
         const auto i = paths_.size();
         paths_.push_back(l.path);
@@ -189,7 +189,10 @@ bool Forwarder::select(Route& flow, Time now) {
         return false;
     flow.choice = next;
     std::cout << "route flow=" << flow.id << " primary=" << +next.primary
-              << " secondary=" << +next.backup << '\n';
+              << " secondary=" << +next.backup;
+    if (flow.policy.service)
+        std::cout << " service=" << flow.policy.service;
+    std::cout << '\n';
     return true;
 }
 

@@ -14,6 +14,7 @@ using Time = Clock::time_point;
 using Millis = std::chrono::milliseconds;
 using Mask = std::uint32_t;
 using PathId = std::uint8_t;
+using ServiceId = std::uint16_t;
 inline constexpr unsigned max_paths = 32;
 constexpr Mask bit(PathId id) {
     return id >= 1 && id <= max_paths ? Mask{1} << (id - 1) : 0;
@@ -23,6 +24,7 @@ enum class Mode : std::uint8_t { best = 1, duplicate, adaptive };
 struct Policy {
     Mode mode = Mode::best;
     Mask allowed = 0;
+    ServiceId service = 0;
     bool operator==(const Policy&) const = default;
 };
 
