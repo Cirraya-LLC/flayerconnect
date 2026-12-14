@@ -214,6 +214,7 @@ def hardware(report):
     print(
         f"L2 缓存 {report['l2_kib']} KiB   缓存行 {report['cache_line']} B   每档缓存 {report['buffers_per_class']} 块"
     )
+    print(f"固定 UDP 中继每批最多 {report['udp_relay_batch']} 个包")
 
 
 def services(n):
@@ -277,6 +278,8 @@ def traffic(n):
         "errors": "错误",
         "registrations": "登记",
         "relayed": "中继帧数",
+        "batches": "接收批数",
+        "batch_peak": "最大批量",
     }
     print("   ".join(f"{label} {s[key]}" for key, label in labels.items() if key in s))
     if b := n.get("buffers"):

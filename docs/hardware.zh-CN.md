@@ -76,3 +76,20 @@ cmake --build build/zen3
 
 `tests/fast.c` 对每个本机可运行的内核做标量差分验证，检查非对齐访问、高位路径、掩码、乱序、窗口边界与序号跳变。
 对未暴露的 CPU 能力只做分派逻辑测试。
+
+## Linux 固定 UDP 中继
+
+Linux 默认使用 [recvmmsg](https://manpages.debian.org/trixie/manpages-dev/recvmmsg.2.en.html)
+和 [sendmmsg](https://man7.org/linux/man-pages/man2/sendmmsg.2.html) 在单次系统调用中收发已就绪的数据报。
+收到一个就能立即转发，无需等满一批。每批按本机缓存取 4 到 32 个包，处理完让出事件循环。
+各包独立检查来源地址、端口、长度和截断标志。只移动描述符，发送部分成功时只单发剩余的包。
+系统不支持时退回逐包收发。可通过 `-DFLAYER_BATCH_UDP=OFF` 构建逐包版本。
+`flayer hardware` 的 `udp_relay_batch` 是编译版本在本机的批量上限，逐包时为 1。
+实际批次数、峰值包数和发送错误见中继快照的 `batches`、`batch_peak` 和 `errors`。
+端点和带身份登记的中继不使用这个批量实现。
+
+用 `python3 tests/relay_bench.py 逐包版路径 批量版路径` 可在回环上分别发单包和连续 32 包，
+每包 256 字节，核对全部返回数据。各三轮取中位数，CPU 值包含子进程启停。
+一次 Debian 13 arm64 本机虚拟机测试中，连续发 32 包时每包中继 CPU 时间从 1677 降至 1174 纳秒，
+每批平均实收 2.76 个包。发一个等一个时从 8037 增至 8742 纳秒。
+以稀疏交互为主的部署可以实测逐包版本。虚拟机回环数据不能预测物理网卡吞吐。

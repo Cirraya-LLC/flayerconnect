@@ -50,7 +50,8 @@ class Child:
     def wait(self, pattern, count=1, timeout=6):
         deadline = time.monotonic() + timeout
         while self.process.poll() is None and time.monotonic() < deadline:
-            if self.log.read_text().count(pattern) >= count:
+            # The child flushes after each field. Only a newline commits a row.
+            if self.log.read_text().rpartition("\n")[0].count(pattern) >= count:
                 return
             time.sleep(0.015)
         raise AssertionError(f"{self.name}: missing {pattern} x{count}")

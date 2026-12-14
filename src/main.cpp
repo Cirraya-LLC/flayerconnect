@@ -4,6 +4,7 @@
 #include "protect.hpp"
 #include "rendezvous.hpp"
 #include "transport.hpp"
+#include "udp_batch.h"
 
 #include <asio/signal_set.hpp>
 #include <sodium.h>
@@ -65,7 +66,8 @@ int main(int argc, char** argv) {
             std::cout << "profile=" << tuning.name << " family=" << cpu.family
                       << " model=" << cpu.model << " cache_line=" << cpu.cache_line
                       << " l2_kib=" << cpu.l2_kib << " rank=" << fc_isa_name(tuning.isa)
-                      << " buffers_per_class=" << tuning.buffers << " sse2=" << cpu.has_sse2
+                      << " buffers_per_class=" << tuning.buffers
+                      << " udp_relay_batch=" << fc_udp_capacity() << " sse2=" << cpu.has_sse2
                       << " avx2=" << cpu.has_avx2 << " avx512f=" << cpu.has_avx512
                       << " neon=" << cpu.has_neon << '\n';
             return 0;

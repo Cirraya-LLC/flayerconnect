@@ -36,7 +36,14 @@ class Console:
         )
         for part in report.stdout.split():
             k, _, v = part.partition("=")
-            if k in ("profile", "rank", "l2_kib", "cache_line", "buffers_per_class"):
+            if k in (
+                "profile",
+                "rank",
+                "l2_kib",
+                "cache_line",
+                "buffers_per_class",
+                "udp_relay_batch",
+            ):
                 self.hardware[k] = v
 
     def start(self):

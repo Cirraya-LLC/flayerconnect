@@ -606,6 +606,8 @@ function traffic(n) {
       控制接收字节: n.mesh?.control_rx_bytes,
       双向中继字节: s.bytes ?? s.relay_bytes,
       转发帧: s.relayed,
+      接收批数: s.batches,
+      最大批量: s.batch_peak,
       地址应答: s.answers,
     })
   );
@@ -620,6 +622,7 @@ function view(n) {
         "L2 缓存": Number(c.l2_kib) ? format(c.l2_kib) + " KiB" : "未知",
         缓存行: c.cache_line + " B",
         每档空闲缓冲上限: c.buffers_per_class + " 个",
+        "UDP 中继批量上限": c.udp_relay_batch + " 个包",
       }) + hint("根据本机可用指令集和缓存容量自动选择。")
     );
   }

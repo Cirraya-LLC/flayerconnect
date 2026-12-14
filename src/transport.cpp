@@ -1,7 +1,9 @@
 #include "transport.hpp"
 #include "mesh.hpp"
 #include "rendezvous.hpp"
+#include "udp_batch.h"
 
+#include <asio/post.hpp>
 #include <asio/read.hpp>
 #include <asio/write.hpp>
 #include <deque>
@@ -252,29 +254,60 @@ public:
         receive();
     }
     void report() const override {
-        std::cout << "summary relayed=" << relayed_ << " rejected=" << rejected_
-                  << " bytes=" << bytes_ << '\n';
+        std::cout << "summary relayed=" << stats_.packets << " rejected=" << stats_.rejected
+                  << " bytes=" << stats_.bytes << " errors=" << stats_.failed
+                  << " batches=" << stats_.batches << " batch_peak=" << stats_.peak << '\n';
     }
     void configure(const Leg& leg) override {
         enabled_ = leg.active;
         left_ = udp_endpoint(leg.left);
         right_ = udp_endpoint(leg.right);
     }
-    std::uint64_t forwarded_bytes() const override { return bytes_; }
+    std::uint64_t forwarded_bytes() const override { return stats_.bytes; }
 
 private:
+#if defined(FLAYER_BATCH_UDP)
+    void pump() {
+        switch (fc_udp_pump(batch_.get(), socket_.native_handle(), enabled_, left_.data(),
+                            right_.data(), &stats_)) {
+        case FC_UDP_MORE:
+            asio::post(socket_.get_executor(), [this] { pump(); });
+            return;
+        case FC_UDP_FALLBACK:
+            batch_.reset();
+            break;
+        case FC_UDP_WAIT:
+            break;
+        }
+        receive();
+    }
+    std::unique_ptr<fc_udp_batch, decltype(&fc_udp_destroy)> batch_{
+        fc_udp_prepare(overhead, max_wire(Protocol::udp)), fc_udp_destroy};
+#endif
     void receive() {
+#if defined(FLAYER_BATCH_UDP)
+        if (batch_) {
+            socket_.async_wait(Udp::socket::wait_read, [this](Error ec) {
+                if (!ec)
+                    pump();
+                else if (ec != asio::error::operation_aborted)
+                    receive();
+            });
+            return;
+        }
+#endif
         socket_.async_receive_from(asio::buffer(buf_), from_, [this](Error ec, std::size_t n) {
             if (enabled_ && !ec && (from_ == left_ || from_ == right_) && n >= overhead &&
                 n < buf_.size()) {
                 socket_.send_to(asio::buffer(buf_.data(), n), from_ == left_ ? right_ : left_, 0,
                                 ec);
                 if (!ec) {
-                    ++relayed_;
-                    bytes_ += n;
-                }
+                    ++stats_.packets;
+                    stats_.bytes += n;
+                } else
+                    ++stats_.failed;
             } else
-                ++rejected_;
+                ++stats_.rejected;
             if (ec != asio::error::operation_aborted)
                 receive();
         });
@@ -282,8 +315,7 @@ private:
     Udp::socket socket_;
     Udp::endpoint left_, right_, from_;
     std::array<Byte, max_wire(Protocol::udp) + 1> buf_{};
-    std::uint64_t relayed_ = 0, rejected_ = 0;
-    std::uint64_t bytes_ = 0;
+    fc_udp_stats stats_{};
     bool enabled_ = true;
 };
 

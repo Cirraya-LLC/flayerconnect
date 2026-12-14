@@ -52,6 +52,11 @@ add_library(flayer_core
 target_include_directories(flayer_core PUBLIC src)
 target_include_directories(flayer_core SYSTEM PUBLIC "${ASIO_INCLUDE_DIR}")
 target_compile_definitions(flayer_core PUBLIC ASIO_STANDALONE ASIO_NO_DEPRECATED)
+option(FLAYER_BATCH_UDP "Batch Linux fixed-peer UDP relay datagrams" ON)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND FLAYER_BATCH_UDP)
+    target_sources(flayer_core PRIVATE src/udp_batch.c)
+    target_compile_definitions(flayer_core PUBLIC FLAYER_BATCH_UDP=1)
+endif()
 target_link_libraries(flayer_core PUBLIC Threads::Threads PkgConfig::SODIUM)
 target_compile_options(flayer_core PRIVATE -Wall -Wextra -Wpedantic -Wconversion -Wshadow)
 
@@ -97,7 +102,7 @@ if(BUILD_TESTING)
             set_tests_properties(${scenario}_${protocol} PROPERTIES TIMEOUT 45 RUN_SERIAL TRUE)
         endforeach()
     endforeach()
-    foreach(scenario IN ITEMS direct via panel menu)
+    foreach(scenario IN ITEMS direct via panel menu relay)
         add_test(NAME ${scenario}
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/${scenario}.py"
                     "$<TARGET_FILE:flayer>")
