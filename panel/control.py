@@ -15,6 +15,7 @@ from pathlib import Path
 import budget
 from demo import Demo
 from monitor import NAME, Node, Problem
+from network import Network
 from sessions import Sessions
 from tunnels import (
     SIDES,
@@ -43,6 +44,7 @@ class Console:
         self.closing = threading.Event()
         self.poller = threading.Thread(target=self.sample, daemon=True)
         self.hardware = {}
+        self.network = Network(binary)
         report = subprocess.run(
             [binary, "hardware"], capture_output=True, text=True, check=True, timeout=5
         )
@@ -97,13 +99,13 @@ class Console:
             for node in reversed(list(self.nodes.values())):
                 node.stop()
 
-    def state(self, selected):
+    def state(self, selected, network=False):
         with self.mutex:
             current = self.nodes.get(selected) or next(iter(self.nodes.values()), None)
             detail = current.describe(True) if current else None
             if current and (other := self.partner(current)):
                 detail["partner"] = {"name": other.name, "revision": other.revision}
-            return {
+            result = {
                 "nodes": [node.describe() for node in self.nodes.values()],
                 "current": detail,
                 "hardware": self.hardware,
@@ -113,6 +115,12 @@ class Console:
                 "subscriptions": self.subscriptions(),
                 "bundle": self.bundle,
             }
+            if network:
+                try:
+                    result["network"] = self.network.read()
+                except Problem as exc:
+                    result["network_error"] = str(exc)
+            return result
 
     def partner(self, node):
         if (

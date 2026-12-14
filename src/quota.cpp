@@ -1,6 +1,7 @@
 #include "quota.hpp"
 
 #include "keys.hpp"
+#include "network.hpp"
 
 #include <fcntl.h>
 #include <net/if.h>
@@ -8,17 +9,12 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
-#ifdef __APPLE__
-#include <net/route.h>
-#include <sys/sysctl.h>
-#endif
 
 #include <algorithm>
 #include <atomic>
 #include <charconv>
 #include <cstring>
 #include <ctime>
-#include <fstream>
 #include <iostream>
 #include <set>
 #include <sstream>
@@ -54,9 +50,7 @@ constexpr Bytes tag(Bytes revision) {
 }
 constexpr Bytes magic = 0x3141544f55514346; // Local binary state, version 1.
 constexpr unsigned out = 1, in = 2, both = 3;
-struct Counters {
-    Bytes tx = 0, rx = 0, boot = 0;
-};
+using Counters = InterfaceUsage;
 struct Profile {
     Bytes limit = 0, reserve = 0;
     std::int64_t next = 0;
@@ -95,61 +89,6 @@ void validate(const Profile& p) {
         p.device[sizeof(p.device) - 1] || !valid_device(p.device) ||
         (p.day ? (p.next <= 0) : p.next != 0))
         throw Error("invalid quota (require 0 <= reserve < limit, day 0..31, UTC -12:00..+14:00)");
-}
-
-std::optional<Counters> sample(const char* device) {
-#ifdef __APPLE__
-    const auto index = if_nametoindex(device);
-    if (!index)
-        return {};
-    int mib[] = {CTL_NET, PF_ROUTE, 0, 0, NET_RT_IFLIST2, static_cast<int>(index)};
-    size_t size = 0;
-    if (sysctl(mib, 6, nullptr, &size, nullptr, 0) != 0)
-        return {};
-    std::vector<unsigned char> data(size);
-    if (sysctl(mib, 6, data.data(), &size, nullptr, 0) != 0)
-        return {};
-    int boot_mib[] = {CTL_KERN, KERN_BOOTTIME};
-    timeval boot{};
-    size_t len = sizeof(boot);
-    if (sysctl(boot_mib, 2, &boot, &len, nullptr, 0) != 0)
-        return {};
-    for (size_t pos = 0; pos + 4 <= size;) {
-        if_msghdr2 msg{};
-        std::memcpy(&msg, data.data() + pos, std::min(sizeof(msg), size - pos));
-        if (msg.ifm_msglen < 4 || msg.ifm_msglen > size - pos)
-            return {};
-        if (msg.ifm_type == RTM_IFINFO2 && msg.ifm_msglen >= sizeof(msg) && msg.ifm_index == index)
-            return Counters{msg.ifm_data.ifi_obytes, msg.ifm_data.ifi_ibytes,
-                            (static_cast<Bytes>(boot.tv_sec) << 32) | index};
-        pos += msg.ifm_msglen;
-    }
-#elif defined(__linux__)
-    const auto index = if_nametoindex(device);
-    if (!index)
-        return {};
-    std::ifstream net("/proc/net/dev");
-    for (std::string line; std::getline(net, line);) {
-        const auto sep = line.rfind(':');
-        if (sep == std::string::npos)
-            continue;
-        const auto pos = line.find_first_not_of(" \t");
-        if (pos >= sep || line.substr(pos, sep - pos) != device)
-            continue;
-        std::istringstream fields(line.substr(sep + 1));
-        std::array<Bytes, 9> values{};
-        for (auto& v : values)
-            if (!(fields >> v))
-                return {};
-        std::ifstream stats("/proc/stat");
-        for (std::string item; std::getline(stats, item);) {
-            Bytes boot = 0;
-            if (item.starts_with("btime ") && (std::istringstream(item.substr(6)) >> boot))
-                return Counters{values[8], values[0], (boot << 32) | index};
-        }
-    }
-#endif
-    return {};
 }
 
 Bytes add(Bytes a, Bytes b) {
@@ -236,7 +175,7 @@ Bytes flags(const Profile& profile, Bytes used) {
 Counters initial(const Profile& p) {
     if (!*p.device)
         return {};
-    const auto reading = sample(p.device);
+    const auto reading = interface_usage(p.device);
     if (!reading)
         throw Error("cannot read quota interface counters");
     return *reading;
@@ -304,7 +243,7 @@ struct Quota::Impl {
         Counters reading{};
         bool missing = false;
         if (*p.device) {
-            const auto current = sample(p.device);
+            const auto current = interface_usage(p.device);
             if (current)
                 reading = *current;
             else

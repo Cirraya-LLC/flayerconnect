@@ -80,8 +80,13 @@ class Handler(BaseHTTPRequestHandler):
         if url.scheme or url.netloc or url.fragment:
             return self.reject(400)
         if not post and url.path == "/api/state":
-            params = parse_qs(url.query, max_num_fields=1)
-            return self.respond(200, server.console.state(params.get("node", [""])[0]))
+            params = parse_qs(url.query, max_num_fields=2)
+            return self.respond(
+                200,
+                server.console.state(
+                    params.get("node", [""])[0], network=params.get("network") == ["1"]
+                ),
+            )
         if post and self.path == "/api/action":
             lengths = self.headers.get_all("Content-Length") or []
             if (

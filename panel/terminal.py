@@ -869,6 +869,38 @@ def select_node(state):
     return state["nodes"][i - 1]["name"] if i else state["current"]["name"]
 
 
+def watch_network(console):
+    while True:
+        rows = console.network.read()
+        if sys.stdout.isatty() and os.environ.get("TERM") not in (None, "dumb"):
+            print("\033[2J\033[H", end="")
+        print("本机网络    网卡计入所有程序，回环、虚拟和物理接口可能重复计数。")
+        print(
+            "网卡             状态   MTU      发送/秒    接收/秒    累计发送    累计接收"
+        )
+        for row in rows:
+            status = "回环" if row["loopback"] else "运行"
+            if not row["up"] or not row["running"]:
+                status = "停用" if not row["up"] else "未就绪"
+            rate = row["history"][-1] if row["history"] else {}
+            counts = [
+                rate.get("tx"),
+                rate.get("rx"),
+                row.get("tx_bytes"),
+                row.get("rx_bytes"),
+            ]
+            print(
+                f"{row['name']:<16} {status} {row['mtu'] or '—':>6} "
+                + " ".join(f"{amount(v) if v is not None else '—':>10}" for v in counts)
+            )
+            if row.get("errors") or row.get("drops"):
+                print(f"  本轮新增收发错误 {row['errors']}，接收丢弃 {row['drops']}。")
+        print("每 2 秒更新，按回车返回。", flush=True)
+        if select.select([sys.stdin], [], [], 2)[0]:
+            input()
+            return
+
+
 def watch(console, name):
     while True:
         state = console.state(name)
@@ -921,6 +953,7 @@ def manage(console, standalone=False, current=""):
         actions.update(
             {
                 "d": "运行诊断与预演",
+                "n": "本机网络",
                 "h": "硬件信息",
                 "w": "实时观察",
                 "r": "刷新",
@@ -941,7 +974,7 @@ def manage(console, standalone=False, current=""):
             + ("b 流量包    " if "b" in actions else "")
             + ("p 订阅与分段质量    " if "p" in actions else "")
             + ("u 检查更新    " if "u" in actions else "")
-            + "d 运行诊断与预演    h 硬件信息    w 实时观察    回车刷新    0 "
+            + "d 运行诊断与预演    n 本机网络    h 硬件信息    w 实时观察    回车刷新    0 "
             + actions["0"]
         )
         key = None
@@ -991,6 +1024,8 @@ def manage(console, standalone=False, current=""):
                 )
             elif key == "h":
                 hardware(state["hardware"])
+            elif key == "n":
+                watch_network(console)
             elif key == "p":
                 segment_info(n)
             elif key == "u":
@@ -1608,9 +1643,10 @@ def home(console):
         print("1 新建端口转发（普通） 2 已保存的会话")
         print("3 管理运行中的进程     4 双线路故障演示")
         print("5 创建双线路网关       6 配置与诊断")
-        print("7 处理器和缓存         p 节点池订阅与发布    0 退出")
+        print("7 处理器和缓存         p 节点池订阅与发布")
+        print("n 本机网络             0 退出")
         try:
-            key = choice("选择", list("1234567890p"), "3" if count else "8")
+            key = choice("选择", list("1234567890pn"), "3" if count else "8")
         except Cancel:
             key = "0"
         try:
@@ -1637,6 +1673,8 @@ def home(console):
                 saved_tunnel(console)
             elif key == "p":
                 pool_menu(console)
+            elif key == "n":
+                watch_network(console)
         except Cancel:
             print("已取消。")
         except (Problem, OSError, subprocess.SubprocessError) as exc:

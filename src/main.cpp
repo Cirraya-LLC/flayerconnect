@@ -3,6 +3,7 @@
 #include "drill.hpp"
 #include "kernel.hpp"
 #include "mesh.hpp"
+#include "network.hpp"
 #include "permit.hpp"
 #include "pool.hpp"
 #include "protect.hpp"
@@ -41,7 +42,7 @@ constexpr auto usage =
     "       flayer pair MANIFEST NEW_DIRECTORY\n"
     "       flayer protect MANIFEST NEW_DIRECTORY\n"
     "       flayer hardware | kernel\n"
-    "       flayer ips\n"
+    "       flayer ips | net [--sample-ms MILLISECONDS]\n"
     "       flayer --cpu N COMMAND ... (Linux)\n"
     "       flayer signer PRIVATE_KEY\n"
     "       flayer grant PRIVATE_KEY SERVICE_ID REVISION EXPIRY_UNIX IDS|none\n";
@@ -80,6 +81,8 @@ int main(int argc, char** argv) {
             return pool_command(argc, argv);
         if (action == "menu" || action == "gui")
             launch_console(action == "gui", argc, argv);
+        if (action == "net")
+            return network_command(argc, argv);
         if (action == "ips" && argc == 2) {
             for (const auto& item : local_addresses())
                 std::cout << "interface=" << item.device << " address=" << item.address.to_string()

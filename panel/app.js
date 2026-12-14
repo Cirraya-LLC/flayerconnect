@@ -173,7 +173,7 @@ let model,
 let busy = false,
   fetching = false,
   messageUntil = 0;
-let tunnels;
+let tunnels, networkIndex;
 const views = {
   tunnel: "隧道",
   session: "会话",
@@ -185,6 +185,7 @@ const views = {
   traffic: "流量统计",
   diagnosis: "运行诊断",
   events: "事件记录",
+  network: "本机网络",
   hardware: "硬件信息",
 };
 const connectionViews = ["limits", "paths", "services", "graph", "traffic", "diagnosis"];
@@ -235,6 +236,7 @@ function setup() {
     <i aria-hidden="true">−</i><span>连接</span><div role="group">${connectionViews.map(item).join("")}</div>
     </div>` +
     item("events") +
+    item("network") +
     item("hardware");
   byId("category").innerHTML = Object.entries(views)
     .map(([key, text]) => `<option value="${key}">${text}</option>`)
@@ -762,7 +764,70 @@ function diagnosis(n) {
   );
 }
 
+function networkView() {
+  if (model.network_error) return empty(model.network_error);
+  if (!model.network) return empty("正在读取本机网卡…");
+  const rows = model.network;
+  if (!rows.length) return empty("未检测到网卡。");
+  const nic = rows.find((r) => r.index === networkIndex) || rows[0];
+  networkIndex = nic.index;
+  const count = (v) => (v == null ? "—" : bytes(v));
+  const health = (r) => (!r.up ? "停用" : !r.running ? "未就绪" : r.loopback ? "回环" : "运行");
+  const detail =
+    nic.tx_bytes == null
+      ? hint("系统没有提供这张网卡的收发计数。")
+      : chart(nic) +
+        hint(
+          "收发错误 " +
+            format(nic.tx_errors + nic.rx_errors) +
+            "　接收丢弃 " +
+            format(nic.rx_drops) +
+            (nic.errors || nic.drops
+              ? "　最近新增错误 " + format(nic.errors) + "、丢弃 " + format(nic.drops)
+              : ""),
+        );
+  return (
+    table(
+      "系统网卡",
+      ["网卡", "状态", "发送/秒", "接收/秒", "累计发送", "累计接收"],
+      rows.map((r) => {
+        const speed = r.history.at(-1);
+        return [
+          esc(r.name),
+          health(r),
+          count(speed?.tx),
+          count(speed?.rx),
+          count(r.tx_bytes),
+          count(r.rx_bytes),
+        ];
+      }),
+      "",
+      "medium",
+      (i) =>
+        'data-interface="' +
+        rows[i].index +
+        '" aria-selected="' +
+        (rows[i] === nic) +
+        '" tabindex="' +
+        (rows[i] === nic ? 0 : -1) +
+        '"',
+    ) +
+    hint(
+      nic.name +
+        "　MTU " +
+        (nic.mtu || "—") +
+        "　IPv4 地址 " +
+        nic.ipv4 +
+        " 个　IPv6 地址 " +
+        nic.ipv6 +
+        " 个",
+    ) +
+    detail +
+    hint("包含本机所有程序。回环、虚拟网卡和物理网卡可能重复计量，请单独看计费网卡。")
+  );
+}
 function view(n) {
+  if (page === "network") return networkView();
   if (page === "diagnosis") return diagnosis(n);
   if (page === "pools") return subscriptionView(n);
   if (page === "hardware") {
@@ -817,7 +882,7 @@ function refreshView(n) {
   const focus = document.activeElement;
   const key =
     el.contains(focus) &&
-    ["id", "route", "node", "subscription", "command"].find((k) => focus.dataset[k]);
+    ["id", "route", "node", "interface", "subscription", "command"].find((k) => focus.dataset[k]);
   const scrolling = ".scroll,.diagram";
   const old = [...el.querySelectorAll(scrolling)].map((c) => [
     c.scrollLeft,
@@ -852,7 +917,7 @@ function paint() {
   hidden("create-tunnel", !tunnel);
   hidden("basic", page === "limits");
   hidden("limits", page !== "limits");
-  const info = page === "hardware" || (page === "pools" && !n?.subscribed);
+  const info = ["hardware", "network"].includes(page) || (page === "pools" && !n?.subscribed);
   const active = n && running(n);
   const path =
     active && page === "paths" && (n.paths.find((p) => p.id === currentId) || n.paths[0]);
@@ -931,7 +996,9 @@ async function refresh(name = selected) {
   fetching = true;
   try {
     if (!token) throw new Error("请从终端打开带访问令牌的完整本机链接。");
-    const next = await api("state?node=" + encodeURIComponent(name));
+    const next = await api(
+      "state?node=" + encodeURIComponent(name) + (page === "network" ? "&network=1" : ""),
+    );
     if (serial !== sequence) return;
     if (model && model.current?.name !== next.current?.name) currentId = 0;
     model = next;
@@ -980,6 +1047,7 @@ async function switchPage(key, id = 0) {
     report();
     messageUntil = 0;
     paint();
+    if (page === "network") await refresh();
   }
 }
 async function choose(name, show = false) {
@@ -1218,8 +1286,16 @@ document.addEventListener("click", async (e) => {
     if (button.dataset.view) switchPage(button.dataset.view);
     return;
   }
-  const row = e.target.closest("[data-id],[data-route],[data-node]");
+  const row = e.target.closest("[data-id],[data-route],[data-node],[data-interface]");
   if (!row) return;
+  if (row.dataset.interface) {
+    networkIndex = Number(row.dataset.interface);
+    refreshView(model.current);
+    byId("view")
+      .querySelector('[data-interface][aria-selected="true"]')
+      ?.focus({ preventScroll: true });
+    return;
+  }
   if (row.dataset.node) return choose(row.dataset.node);
   const id = Number(row.dataset.route || row.dataset.id);
   await switchPage(row.dataset.route ? "paths" : page, id);
@@ -1230,11 +1306,12 @@ byId("view").addEventListener("dblclick", (e) => {
   if (row) choose(row.dataset.node, true);
 });
 byId("view").addEventListener("keydown", (e) => {
-  const row = e.target.closest("[data-id],[data-node],[data-route]");
+  const row = e.target.closest("[data-id],[data-node],[data-route],[data-interface]");
   if (!row || busy) return;
   if (["Enter", " "].includes(e.key)) {
     e.preventDefault();
-    if (row.dataset.node) choose(row.dataset.node, true);
+    if (row.dataset.interface) row.click();
+    else if (row.dataset.node) choose(row.dataset.node, true);
     else if (row.dataset.route || page === "graph")
       switchPage("paths", Number(row.dataset.route || row.dataset.id));
     else if (!form.hidden) form.elements.penalty.focus();

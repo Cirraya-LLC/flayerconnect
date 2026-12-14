@@ -452,6 +452,7 @@ tbody tr + tr td {
   border-top: 1px solid #f2f2f2;
 }
 tr[data-id],
+tr[data-interface],
 tr[data-node] {
   cursor: default;
 }
@@ -469,6 +470,9 @@ tr[aria-selected="false"]:hover td {
 tr:focus {
   outline: 1px dotted var(--focus);
   outline-offset: -1px;
+}
+tr[data-interface] {
+  scroll-margin-top: 34px;
 }
 .facts {
   display: grid;

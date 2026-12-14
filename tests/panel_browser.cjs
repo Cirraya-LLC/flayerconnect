@@ -87,6 +87,19 @@ async function verify(demo, root) {
       await page.waitForFunction((k) => document.querySelector("#category").value === k, key);
     };
     const ready = async () => page.waitForFunction(() => !document.body.hasAttribute("aria-busy"));
+    await view("network");
+    await visible("系统网卡");
+    const local = page.locator("tr[data-interface]").filter({ hasText: "回环" }).first();
+    await local.click();
+    assert.equal(await local.getAttribute("aria-selected"), "true");
+    await page.locator("#view .graph").waitFor();
+    await visible("接收丢弃");
+    for (const width of widths) {
+      await checkWidth(width);
+      if (!demo && (width === 390 || width === 1120)) await capture("network-" + width);
+    }
+    await checkWidth(1440);
+    await view(demo ? "paths" : "tunnel");
     if (demo) {
       const live = async (count) =>
         page.waitForFunction(
