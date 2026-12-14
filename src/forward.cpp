@@ -59,14 +59,26 @@ void Forwarder::reconfigure(Config&& next) {
         auto& original = cfg_.links[i];
         auto match = std::ranges::find_if(
             next.links, [&](const Link& link) { return link.path.id == original.path.id; });
-        if (match == next.links.end() || match->peer != original.peer ||
-            match->bind != original.bind || match->path.domain != original.path.domain)
-            throw std::runtime_error("path addresses and failure domains require a restart");
+        if (match == next.links.end() || match->bind != original.bind)
+            throw std::runtime_error("path IDs and local binds require a restart");
+        if (cfg_.permit &&
+            (match->peer != original.peer || match->path.domain != original.path.domain))
+            throw std::runtime_error("cannot replace a permitted path during reload");
         std::iter_swap(next.links.begin() + static_cast<std::ptrdiff_t>(i), match);
     }
     remap(next);
     for (std::size_t i = 0; i < paths_.size(); ++i) {
         const auto& link = next.links[i];
+        if (link.peer != cfg_.links[i].peer) {
+            // The local port, path ID and accumulated traffic stay put. Only
+            // a fresh response from the new peer can put this link back in use.
+            down(i);
+            links_[i]->set_peer(link.peer);
+            paths_[i].loss = paths_[i].rtt_ms = 0;
+            warmup_probes_ = 4;
+            std::cout << "path-replaced id=" << +link.path.id << '\n';
+        }
+        paths_[i].domain = link.path.domain;
         paths_[i].penalty_ms = link.path.penalty_ms;
         paths_[i].standby = link.path.standby;
         const auto old = cfg_.links[i].tx_limit;

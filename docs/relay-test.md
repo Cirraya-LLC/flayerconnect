@@ -47,7 +47,9 @@ unprivileged processes. They do not change host routes or firewall rules.
 - `services_tcp` and `services_udp` check port isolation, source rules and
   different path choices while several services use the same tunnel.
 - `reconfigure_tcp` and `reconfigure_udp` change live services, rules, standby
-  flags and budgets. They check rollback after a failed bind or key change.
+  flags and budgets. They check rollback after a failed bind or key change,
+  then redirect one path to a new relay port. The original session must still
+  work after both original relays have stopped.
 - `restart_tcp` and `restart_udp` kill and restart one endpoint at a time.
   The surviving process must recover for new sessions. The TCP case combines a
   direct path with a relay. A local UDP fixture replays old probes and data

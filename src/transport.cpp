@@ -12,26 +12,31 @@ using namespace std::chrono_literals;
 class UdpLink final : public Transport {
 public:
     UdpLink(Loop& io, const Link& link, Receiver receiver)
-        : socket_(io, udp_endpoint(link.bind)), receiver_(std::move(receiver)) {
-        socket_.connect(udp_endpoint(link.peer));
+        : socket_(io, udp_endpoint(link.bind)), peer_(udp_endpoint(link.peer)),
+          receiver_(std::move(receiver)) {
         socket_.non_blocking(true);
         receive();
     }
+    void set_peer(const Endpoint& peer) override { peer_ = udp_endpoint(peer); }
     bool send(Bytes packet) override {
         Error ec;
-        return socket_.send(asio::buffer(packet), 0, ec) == packet.size() && !ec;
+        return socket_.send_to(asio::buffer(packet), peer_, 0, ec) == packet.size() && !ec;
     }
 
 private:
     void receive() {
-        socket_.async_receive(asio::buffer(buffer_), [this](Error ec, std::size_t size) {
-            if (!ec)
-                receiver_.incoming(std::span(buffer_).first(size));
-            if (ec != asio::error::operation_aborted)
-                receive();
-        });
+        // Check the current tuple on completion. An old relay's packet can
+        // already be queued when the operator replaces its address.
+        socket_.async_receive_from(asio::buffer(buffer_), from_,
+                                   [this](Error ec, std::size_t size) {
+                                       if (!ec && from_ == peer_)
+                                           receiver_.incoming(std::span(buffer_).first(size));
+                                       if (ec != asio::error::operation_aborted)
+                                           receive();
+                                   });
     }
     Udp::socket socket_;
+    Udp::endpoint peer_, from_;
     Receiver receiver_;
     std::array<Byte, max_wire(Protocol::udp) + 1> buffer_{};
 };
@@ -65,6 +70,12 @@ public:
         if (!enabled_ && pipe_)
             close(pipe_);
     }
+    void set_peer(const Endpoint& peer) override {
+        link_.peer = peer;
+        if (pipe_)
+            close(pipe_);
+        retry_ = {};
+    }
     void maintain(Time now) override {
         if (!enabled_)
             return;
@@ -76,8 +87,21 @@ public:
             return;
         Tcp::socket s(io_);
         const auto local = tcp_endpoint(link_.bind);
-        s.open(local.protocol());
-        s.bind(local);
+        Error bind_error;
+        s.open(local.protocol(), bind_error);
+        if (!bind_error)
+            s.bind(local, bind_error);
+        if (bind_error) {
+            // A temporarily unavailable local interface must not take down
+            // the other paths or the application sockets.
+            if (!bind_failed_)
+                std::cerr << "path-bind-failed id=" << +link_.path.id
+                          << " error=" << bind_error.message() << '\n';
+            bind_failed_ = true;
+            retry_ = now + 1s;
+            return;
+        }
+        bind_failed_ = false;
         pipe_ = std::make_shared<Pipe>(std::move(s));
         pipe_->socket.async_connect(tcp_endpoint(link_.peer), [this, p = pipe_](Error ec) {
             if (pipe_ != p)
@@ -168,6 +192,7 @@ private:
     Receiver receiver_;
     Millis timeout_;
     bool enabled_ = true;
+    bool bind_failed_ = false;
     Time retry_{};
     Time last_probe_{};
     Tcp::acceptor acceptor_{io_};

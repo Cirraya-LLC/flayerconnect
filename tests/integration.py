@@ -659,6 +659,13 @@ def permit_test(lab, target):
                 )
 
             exchange(b"two available")
+            config = lab.entry.path.read_text()
+            lab.entry.replace_config(
+                config.replace(f"{LOCAL}:{lab.links[1]}", f"{LOCAL}:{lab.links[4]}"),
+                "reload-rejected cannot replace a permitted path",
+            )
+            lab.entry.replace_config(config)
+            exchange(b"permitted paths still pinned")
             valid = grants.sign(2, "2")
             corrupt = valid[:-1] + ("0" if valid[-1] != "0" else "1")
             grants.publish(corrupt, "reload-rejected invalid permit signature")

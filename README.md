@@ -81,7 +81,8 @@ probe less often when no flows are open.
 Numbered ports can share one set of encrypted paths and one probe schedule.
 Entry rules select a pool and mode by service ID and source CIDR. Send `SIGUSR2`
 to reload port mappings, source rules and path costs on a running endpoint.
-Unaffected connections stay open. Optional signed permits
+Without a permit, you can also replace a relay address while the other path
+carries the existing flows. Optional signed permits
 let a locally trusted issuer narrow or revoke access to paths without an
 online lookup. Both the peer list and the initial trust configuration are
 local. The [guide](docs/guide.zh-CN.md) covers configuration, counter semantics,

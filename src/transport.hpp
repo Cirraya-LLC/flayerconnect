@@ -32,6 +32,7 @@ class Transport {
 public:
     virtual ~Transport() = default;
     virtual bool send(Bytes packet) = 0;
+    virtual void set_peer(const Endpoint&) = 0;
     virtual void maintain(Time) {}
     virtual void enable(bool) {}
 };

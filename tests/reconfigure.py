@@ -37,16 +37,84 @@ def adjust_limit(original, limit):
     )
 
 
+def switch_relay(lab, original_flow, conflict):
+    tcp = lab.protocol == "tcp"
+    client, old, server = lab.links[:3]
+    port = lab.extra[-1]
+    entry, out = lab.entry, lab.exit
+    old_peer = f"{LOCAL}:{old}"
+    peer = f"{LOCAL}:{port}"
+
+    def updated(child):
+        return (
+            child.path.read_text()
+            .replace(old_peer, peer)
+            .replace("path 1 dc-0", "path 1 replacement")
+        )
+
+    new_entry, new_exit = updated(entry), updated(out)
+    entry.replace_config(
+        new_entry.replace("replacement 127.0.0.1:", "replacement 0.0.0.0:"),
+        "reload-rejected path IDs and local binds",
+    )
+    # An invalid port update must not change any path's destination either.
+    entry.replace_config(
+        new_entry + f"service 33 {LOCAL}:{conflict}\n",
+        "reload-rejected cannot bind service",
+    )
+    check("path-replaced" not in entry.log.read_text(), "partial path change")
+    original_flow()
+    previous = entry.traffic(1)
+    up = "path-up id=1 "
+    counts = [child.log.read_text().count(up) for child in (entry, out)]
+    # The old relay is still running. Traffic must use the other path during
+    # the cut, even before a replacement process starts listening.
+    entry.replace_config(new_entry)
+    entry.wait("path-replaced id=1")
+    original_flow()
+    out.replace_config(new_exit)
+    if not tcp:
+        out.wait("path-replaced id=1")
+    original_flow()
+    check(
+        entry.traffic(1)["tx_flow_bytes"] == previous["tx_flow_bytes"],
+        "data sent to an unverified relay or accounting reset",
+    )
+    lab.child(
+        "replacement",
+        f"role relay\nlisten {peer}\nleft {LOCAL}:{0 if tcp else client}\n"
+        f"right {LOCAL}:{server}",
+    )
+    for child, count in zip((entry, out), counts):
+        child.wait(up, count + 1)
+    lab.a.stop()
+    if not tcp:
+        # Packets from the old address must be dropped before decoding.
+        # Lab.finish checks the endpoint's invalid-frame counters.
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as retired:
+            retired.bind((LOCAL, old))
+            for destination in (client, server):
+                retired.sendto(b"x" * 128, (LOCAL, destination))
+    lab.b.stop(crash=True)
+    for child in (entry, out):
+        child.wait("path-down id=2")
+    original_flow()
+    check(
+        entry.traffic(1)["tx_flow_bytes"] > previous["tx_flow_bytes"],
+        "new relay did not carry the existing flow",
+    )
+
+
 def main(binary, protocol):
     with (
         tempfile.TemporaryDirectory(prefix="flayer-reload-") as root,
         contextlib.ExitStack() as stack,
     ):
-        lab = Lab(root, protocol, binary, extra=4)
+        lab = Lab(root, protocol, binary, extra=5)
         failed = True
         try:
             tcp = protocol == "tcp"
-            second, port, alternate, conflict = lab.extra
+            second, port, alternate, conflict, _ = lab.extra
             one, two, three, _ = [
                 backend(stack, lab, p) for p in (lab.origin, port, alternate, conflict)
             ]
@@ -164,6 +232,7 @@ def main(binary, protocol):
             )
             entry.replace_config(initial)
             original_flow()
+            switch_relay(lab, original_flow, conflict)
             expect_quiet(one)
             lab.finish()
             failed = False
