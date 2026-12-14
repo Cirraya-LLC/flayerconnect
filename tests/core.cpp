@@ -253,6 +253,39 @@ void economy() {
     auto risks = shared_domains(p);
     std::ranges::sort(risks);
     CHECK((risks == std::vector<Mask>{3, 5}));
+
+    // The egress is common to every regular route. The cheapest alternative
+    // shares the failed ingress too, while routes 7 and 32 avoid it.
+    std::array<Path, 5> layers{Path{1, "a", 0, true, 30}, Path{3, "a", 0, true, 31},
+                               Path{7, "b", 0, true, 80}, Path{32, "c", 0, true, 60},
+                               Path{9, "d", 0, true, 32}};
+    layers[0].domains = {"a", "m", "z"};
+    layers[1].domains = {"a", "n", "z"};
+    layers[2].domains = {"b", "n", "z", "z"};
+    layers[3].domains = {"c", "z"};
+    layers[4].standby = true;
+    CHECK(layers[0].shared_count(layers[1]) == 2);
+    CHECK(layers[2].shared_count(layers[0]) == 1);
+    const auto ids = bit(1) | bit(3) | bit(7) | bit(32) | bit(9);
+    const Policy all{Mode::economy, ids};
+    table.configure(layers);
+    table.rank(layers);
+    Selector partial;
+    auto normal = partial.select(table, all, t);
+    CHECK(normal.primary == 1 && normal.reserve == 32 && normal.mask() == bit(1));
+    CHECK(!Selector{}.select(table, {Mode::duplicate, ids}, t).backup);
+    CHECK(Selector{}.select(table, {Mode::economy, ids & ~bit(32)}, t).reserve == 7);
+    CHECK(Selector{}.select(table, all, t, bit(7) | bit(32)).reserve == 3);
+    partial.bypass(1, t, Millis{1000});
+    auto switched = partial.select(table, all, t);
+    CHECK(switched.primary == 32 && switched.reserve == 3);
+    auto subset = std::span(layers).subspan(1, 1);
+    table.configure(subset);
+    table.rank(subset);
+    CHECK(partial.select(table, all, t).primary == 3);
+    layers[4].standby = false;
+    CHECK(Selector{}.select(layers, all, t).reserve == 9);
+    CHECK(Selector{}.select(layers, {Mode::duplicate, ids}, t).backup == 9);
 }
 
 Config parse(const std::string& content) {

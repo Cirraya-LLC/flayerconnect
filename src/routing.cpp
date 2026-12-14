@@ -69,27 +69,34 @@ void Health::down(Path& path) {
     pending_ = {};
 }
 
-bool Path::independent(const Path& other) const {
-    if (domain == other.domain)
-        return false;
-    for (const auto& label : domains)
-        if (std::ranges::find(other.domains, label) != other.domains.end())
-            return false;
-    return true;
+unsigned Path::shared_count(const Path& other) const {
+    // A site can appear at several hops. Count its failure only once.
+    auto shared = [&](const std::string& name) {
+        return name == other.domain ||
+               std::ranges::find(other.domains, name) != other.domains.end();
+    };
+    unsigned count = shared(domain);
+    for (auto it = domains.begin(); it != domains.end(); ++it)
+        if (*it != domain && std::find(domains.begin(), it, *it) == it && shared(*it))
+            ++count;
+    return count;
 }
 
 void RouteTable::configure(std::span<const Path> paths) {
     Mask used = 0;
-    independent_.fill(0);
+    overlap_.fill({});
     for (unsigned i = 0; i < paths.size(); ++i) {
         const auto& path = paths[i];
         if (!bit(path.id) || (bit(path.id) & used))
             throw std::invalid_argument("invalid or repeated path ID");
         used |= bit(path.id);
         indices_[path.id - 1] = i;
-        for (const auto& peer : paths)
-            if (path.independent(peer))
-                independent_[path.id - 1] |= bit(peer.id);
+        for (const auto& peer : paths) {
+            if (peer.id == path.id)
+                continue;
+            const auto common = std::min(max_relay_hops, path.shared_count(peer));
+            overlap_[path.id - 1][common] |= bit(peer.id);
+        }
     }
 }
 
@@ -123,6 +130,21 @@ PathId RouteTable::best(Mask allowed) const {
     return first ? static_cast<PathId>(std::countr_zero(first) + 1) : PathId{0};
 }
 
+Mask RouteTable::least_shared(PathId source, Mask candidates) const {
+    // The caller has already enforced policy, quota, standby and health.
+    // Reuse the normal ranking within the first usable overlap class.
+    if (!bit(source))
+        return candidates;
+    candidates &= ~bit(source);
+    if (!candidates)
+        return 0;
+    for (const auto group : overlap_[source - 1])
+        if (const auto common = group & candidates)
+            return common;
+    // A topology update can remove the source during a flow's cooldown.
+    return candidates;
+}
+
 void Selector::bypass(PathId id, Time now, Millis initial) {
     if (!bit(id))
         return;
@@ -140,6 +162,7 @@ void Selector::bypass(PathId id, Time now, Millis initial) {
 Choice Selector::select(const RouteTable& table, Policy policy, Time now, Mask overdue) {
     const Mask regular = policy.allowed & table.regular_;
     Mask pool = regular ? regular : (policy.allowed & table.live_);
+    Mask alternatives = pool;
     if (policy.mode == Mode::economy) {
         const bool bypass = bypass_ && now < bypass_until_ && (pool & ~bit(bypass_));
         if (bypass)
@@ -148,11 +171,11 @@ Choice Selector::select(const RouteTable& table, Policy policy, Time now, Mask o
         // or rule out the last available path on a single slow heartbeat.
         if (pool & ~bit(primary_) & ~overdue)
             pool &= ~overdue | bit(primary_);
-        if (bypass) {
-            const auto separate = pool & table.independent_[bypass_ - 1];
-            if (separate)
-                pool = separate;
-        }
+        // Prefer diversity for this handover without dropping unrelated
+        // fallback options for a second failure during the cooldown.
+        alternatives = pool;
+        if (bypass)
+            pool = table.least_shared(bypass_, pool);
     }
     auto best = table.best(pool);
     if (!best)
@@ -171,17 +194,13 @@ Choice Selector::select(const RouteTable& table, Policy policy, Time now, Mask o
     }
     if (table.loss_[best - 1] >= 0.05)
         protect_until_ = now + Millis{1000};
-    if (policy.mode == Mode::economy) {
-        auto other = table.best(pool & table.independent_[primary_ - 1]);
-        if (!other)
-            other = table.best(pool & ~bit(primary_));
-        return {primary_, 0, 0, other};
-    }
+    if (policy.mode == Mode::economy)
+        return {primary_, 0, 0, table.best(table.least_shared(primary_, alternatives))};
     if (policy.mode == Mode::stripe)
         return {primary_, 0, pool};
     if (policy.mode == Mode::best || (policy.mode == Mode::adaptive && now >= protect_until_))
         return {primary_, 0};
-    return {primary_, table.best(pool & table.independent_[primary_ - 1])};
+    return {primary_, table.best(pool & table.overlap_[primary_ - 1][0])};
 }
 
 PathId Selector::stripe(std::span<const Path> paths, Mask pool, std::size_t bytes) {

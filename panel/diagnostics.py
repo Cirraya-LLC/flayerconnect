@@ -316,11 +316,20 @@ def diagnose(node, now=None):
             "故障预演",
             "逐项模拟停用，当前已选路的会话均有接替线路。",
         )
-    if any(s.get("independent") == 0 for s in sessions):
+    shared = max(
+        sessions,
+        key=lambda s: s.get("shared_domains", int(s.get("independent") == 0)),
+        default={},
+    )
+    if shared.get("independent") == 0:
+        overlap = shared.get("shared_domains")
+        description = "补发候选和主路共用故障域。"
+        if overlap:
+            description = f"主路 {shared['main_path']} 和补发候选 {shared['reserve_path']} 共用 {overlap} 个故障域。"
         add(
             "warn",
             "故障域",
-            "补发候选和主路共用故障域。同一机房或同一中继失效时，可能一起离线。",
+            description + "同一机房或同一中继失效时，可能一起离线。",
         )
     if any(s["mode"] == "economy" for s in sessions):
         repair = sum(p["repair_bytes"] for p in paths)

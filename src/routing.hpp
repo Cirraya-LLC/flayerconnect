@@ -19,6 +19,7 @@ using Mask = std::uint32_t;
 using PathId = std::uint8_t;
 using ServiceId = std::uint16_t;
 inline constexpr unsigned max_paths = 32;
+inline constexpr unsigned max_relay_hops = 6;
 constexpr Mask bit(PathId id) {
     return id >= 1 && id <= max_paths ? Mask{1} << (id - 1) : 0;
 }
@@ -70,7 +71,8 @@ struct Path {
     double segment_penalty_ms = 0;
     double segment_loss = 0;
     double kernel_penalty_ms = 0;
-    bool independent(const Path& other) const;
+    unsigned shared_count(const Path& other) const;
+    bool independent(const Path& other) const { return shared_count(other) == 0; }
     double score() const {
         return rtt_ms + (loss > segment_loss ? loss : segment_loss) * 500.0 + penalty_ms +
                preference_ms + segment_penalty_ms + kernel_penalty_ms;
@@ -121,8 +123,9 @@ public:
 private:
     friend class Selector;
     PathId best(Mask allowed) const;
+    Mask least_shared(PathId source, Mask candidates) const;
     alignas(128) std::array<Mask, max_paths> order_{};
-    std::array<Mask, max_paths> independent_{};
+    std::array<std::array<Mask, max_relay_hops + 1>, max_paths> overlap_{};
     std::array<double, max_paths> score_{}, loss_{};
     std::array<unsigned, max_paths> indices_{};
     Mask live_ = 0, regular_ = 0;

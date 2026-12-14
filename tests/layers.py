@@ -56,7 +56,9 @@ def run(lab, stack, roaming=False, mode="best"):
             if replace and i % 2 == 0:
                 name = "next" + name
                 pos = 6 + i // 2
-            text += f"member {1 + i // 2} {1 + i % 2} {name} {LOCAL}:{nodes[pos]} dc-{name} {15 * (i % 2)}\n"
+            # Keep all regular paths on one egress for the recovery test.
+            reserve_only = " standby" if mode == "economy" and name == "outB" else ""
+            text += f"member {1 + i // 2} {1 + i % 2} {name} {LOCAL}:{nodes[pos]} dc-{name} {15 * (i % 2)}{reserve_only}\n"
         return text
 
     file = lab.root / "network.mesh"
@@ -159,6 +161,18 @@ def run(lab, stack, roaming=False, mode="best"):
     verify(1)
     for ch in ends:
         verify_segments(ch)
+    if mode == "economy":
+        latest = lab.entry.log.read_text().split("summary ")[-2]
+        check(
+            any(
+                "main_path=1 " in row
+                and "reserve_path=7 " in row
+                and "independent=0 shared_domains=1" in row
+                for row in latest.splitlines()
+                if row.startswith("session ")
+            ),
+            "preferred reserve should avoid shared ingress and middle without activating standby",
+        )
     for name, previous, path in [("midA", 1, 3), ("inA", 3, 7), ("outA", 7, 8)]:
         members[name].stop(crash=True)
         for ch in ends:

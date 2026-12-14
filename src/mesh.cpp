@@ -274,13 +274,13 @@ Mesh parse_mesh(std::istream& file) {
             continue;
         try {
             auto& k = words.front();
-            if (k == "layers" && words.size() >= 2 && words.size() <= 7) {
+            if (k == "layers" && words.size() >= 2 && words.size() <= max_relay_hops + 1) {
                 if (!m.layers.empty())
                     throw Error("duplicate layer definition");
                 for (std::size_t i = 1; i < words.size(); ++i)
                     m.layers.push_back(decimal(words[i], 1, max_paths));
             } else if (k == "member" && words.size() >= 6 && words.size() <= 8) {
-                const auto level = decimal(words[1], 1, 6);
+                const auto level = decimal(words[1], 1, max_relay_hops);
                 const auto position = decimal(words[2], 1, max_paths);
                 const bool standby = words.back() == "standby";
                 if (words.size() == 8 && !standby)
@@ -309,7 +309,7 @@ Mesh parse_mesh(std::istream& file) {
                 if (k == "slots")
                     m.slots = decimal(words[1], 1, max_paths);
                 if (k == "max-relays")
-                    m.max_relays = decimal(words[1], 0, 6);
+                    m.max_relays = decimal(words[1], 0, max_relay_hops);
                 if (k == "discovery-ms")
                     m.discovery_interval = Millis{decimal(words[1], 250, 60000)};
             } else

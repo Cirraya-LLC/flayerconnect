@@ -985,10 +985,11 @@ void Forwarder::report_route(const Route& r, const Address& client) const {
         if (auto remaining = r.selector.cooldown(Clock::now()); remaining.count() > 0)
             std::cout << " deferred_path=" << +r.selector.deferred()
                       << " cooldown_ms=" << remaining.count();
-        if (r.choice.reserve)
-            std::cout << " independent="
-                      << paths_[table_.index(r.choice.primary)].independent(
-                             paths_[table_.index(r.choice.reserve)]);
+        if (r.choice.reserve) {
+            const auto shared = paths_[table_.index(r.choice.primary)].shared_count(
+                paths_[table_.index(r.choice.reserve)]);
+            std::cout << " independent=" << (shared == 0) << " shared_domains=" << shared;
+        }
     }
     if (entry())
         std::cout << " carrier=" << cfg_.carrier_for(client);
