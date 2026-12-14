@@ -168,6 +168,18 @@ void configs() {
     rejects([] {
         parse("role exit\nprotocol tcp\nservice 0.0.0.0:80\nkey-file k\npath 1 a [::1]:22 [::1]:0");
     });
+    const std::string entry = "role entry\nprotocol tcp\nkey-file k\n"
+                              "path 1 a 127.0.0.1:0 127.0.0.1:5500\n"
+                              "rule 192.0.2.0/24 best 1\n";
+    const auto host = parse(entry + "service 192.0.2.10:18080");
+    CHECK(host.policy_for(asio::ip::make_address("192.0.2.11")));
+    CHECK(!host.policy_for(asio::ip::make_address("198.51.100.1")));
+    CHECK(parse("role exit\nprotocol udp\nservice [2001:db8::2]:8080\nkey-file k\n"
+                "path 1 a 127.0.0.1:5600 127.0.0.1:5700")
+              .role == Role::exit);
+    for (const std::string bad : {"[::]:8080", "0.0.0.0:8080", "192.0.2.2:0", "224.0.0.1:80",
+                                  "[ff02::1]:80", "[::ffff:127.0.0.1]:80"})
+        rejects([&] { parse(entry + "service " + bad); });
 }
 
 void codec(const fs::path& temp) {

@@ -186,8 +186,8 @@ Config read_config(std::istream& input) {
         return c;
     }
     if (fields.contains("listen") || fields.contains("left") || fields.contains("right") ||
-        !c.service.port || !c.service.address.is_loopback() || c.links.empty() || c.key.empty())
-        throw Error("endpoint requires loopback service, key-file and paths");
+        !c.service.port || c.service.address.is_unspecified() || c.links.empty() || c.key.empty())
+        throw Error("endpoint requires a specific service address and port, key-file and paths");
     if ((c.role == Role::entry && c.rules.empty()) || (c.role == Role::exit && !c.rules.empty()))
         throw Error("rules are required on entry and forbidden on exit");
     if (standby & ~c.mask())
