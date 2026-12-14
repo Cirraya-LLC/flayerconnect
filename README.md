@@ -2,13 +2,17 @@
 
 # FlayerConnect
 
-[纯终端入门](docs/terminal.zh-CN.md) · [图形控制台](docs/panel.zh-CN.md) · [多 IP 自动选路](docs/ip-pool.zh-CN.md) · [服务器流量包](docs/traffic.zh-CN.md) · [配置与运行](docs/guide.zh-CN.md) · [自动组网与多跳](docs/mesh.zh-CN.md) · [NAT 与中继](docs/nat.zh-CN.md) · [Relay outage experiment](docs/relay-test.md)
+[纯终端入门](docs/terminal.zh-CN.md) · [图形控制台](docs/panel.zh-CN.md) · [客户订阅与逐段选路](docs/pool.zh-CN.md) · [省流与恢复](docs/economy.zh-CN.md) · [本机网络与故障预演](docs/diagnostics.zh-CN.md) · [Linux eBPF 与 XDP](docs/kernel.zh-CN.md) · [多 IP 自动选路](docs/ip-pool.zh-CN.md) · [服务器流量包](docs/traffic.zh-CN.md) · [配置与运行](docs/guide.zh-CN.md) · [自动组网与多跳](docs/mesh.zh-CN.md) · [NAT 与中继](docs/nat.zh-CN.md) · [Relay outage experiment](docs/relay-test.md)
 
-FlayerConnect forwards TCP or UDP ports over a pool of paths. Tunnels use
+FlayerConnect builds private networks, measures individual hops and routes TCP or UDP
+services over a pool of paths. Local monitoring and failure drills also work
+without opening a forwarded port. Tunnels use
 [XChaCha20-Poly1305 by default](docs/guide.zh-CN.md#流量保护).
 An entry and an exit keep the application sockets open while relays fail, recover
-or trade places. Each endpoint measures and selects paths locally. A relay has
-two fixed peers and no service key. No online controller is required.
+or trade places. Each endpoint measures and selects paths locally. A fixed relay
+has two peers and no service key. Clients behind NAT can register at a pool of
+first hops. Relays and clients can follow signed changes to the ingress,
+intermediate and egress pools without a central controller in the forwarding loop.
 
 Planning began around September 2026. The first prototype entered version
 control on 14 December 2026.
@@ -39,8 +43,17 @@ Run `./build/flayer hardware` to inspect the selected CPU profile, SIMD path sel
 and cache-dependent packet pool. See the [hardware guide](docs/hardware.zh-CN.md)
 for Xeon and EPYC builds, optional Linux CPU affinity and local benchmarks.
 
-All CTest scenarios use loopback. For an instrumented debug build, use a new
-build directory with `-DCMAKE_BUILD_TYPE=Debug -DFLAYER_SANITIZE=ON`.
+For HTTPS updates, use libcurl 7.61+ (on Debian, `libcurl4-openssl-dev`).
+`flayer hardware` reports `pool_https=1` on capable builds. Linux builds can
+also embed optional eBPF programs when libbpf 1.1+ and a Clang with the BPF
+target are available. Check `flayer kernel` and the [Linux guide](docs/kernel.zh-CN.md).
+These features are opt-in at runtime. A portable build can explicitly set
+`-DFLAYER_BPF=OFF -DFLAYER_HTTPS=OFF`.
+
+Tests use loopback or isolated Linux network namespaces. Kernel tests that
+need additional privileges have dedicated opt-in checks described in the
+Linux guide. For a sanitizer build, use a new build directory with
+`-DCMAKE_BUILD_TYPE=Debug -DFLAYER_SANITIZE=ON`.
 
 ## Start in a terminal or a browser
 
@@ -68,6 +81,39 @@ Keep the browser URL private. Ctrl+C stops the managed processes.
 
 Use `cmake --install build --prefix "$HOME/.local"` to install the executable
 and its matching `share/flayer` resources.
+
+## Check a network before sending traffic
+
+`flayer net` lists local interface counters, flags, MTUs and address counts.
+Use `flayer net --sample-ms 2000` for deltas and byte rates, press `n` in
+the menu or choose **本机网络** in the console for a live view. The monitor
+uses local OS counters for all applications and sends no external probes.
+
+Run `flayer drill CONFIG SOURCE_IP [SERVICE_ID]` to see what would happen
+if a path, a shared failure domain or a transfer allowance went away. This
+offline check assumes healthy paths and available credit. During a session
+use `d` or **运行诊断** for a [diagnosis and failure drill](docs/diagnostics.zh-CN.md)
+based on observed paths, trends, active sessions and remaining allowances.
+
+## Keep the same client port as the pool changes
+
+Use the [pool walkthrough](docs/pool.zh-CN.md) or press `p` in the terminal.
+An owner creates per-node directories, deploys the new relays, then publishes
+a signed topology at a stable HTTPS URL. Keep the signing key private. Only
+`public/latest.pool` goes to the update site.
+
+```sh
+./build/flayer pool install ./entry home
+./build/flayer menu
+```
+
+Install the private `entry` directory from a trusted owner once. You can also
+install it with `p`, then `1` in the menu, or **节点池订阅 → 安装订阅** in the
+graphical console. Open the installed profile with `p`, then `2`, or **打开**. Applications
+connect to the configured loopback port. Each running process checks for
+updates every five minutes by default. It keeps the last verified topology
+until it expires. Keep both socket endpoints running and at least one
+authorized path reachable during a staged change.
 
 ## Forward a port on one machine
 
@@ -109,16 +155,19 @@ replacement steps and the failure boundaries of the two persistent processes.
 
 | Mode | Behavior |
 | --- | --- |
+| `economy` | Send once, repair recent gaps and switch on missing feedback. The default for new tunnel, gateway and pool wizards. |
 | `best` | Pick one healthy path using smoothed probe RTT, probe loss and a configured penalty. |
 | `duplicate` | Send two copies when two eligible failure domains are available. Deduplicate at the receiver. |
 | `adaptive` | Add a copy for the first second after selection or a primary change, and while probe loss is elevated. |
 | `stripe` | Split one flow over healthy paths by byte weight. Use `weight 1 3` and `weight 2 1` on each endpoint for a 3:1 target. |
 
-Try `--mode adaptive` or `--standby 2` with the demo. A standby path carries
-only probes while any permitted ordinary path is healthy. This saves traffic
-at the cost of a detection window. UDP packets sent during that window can
-be lost. Each endpoint can also limit encrypted bytes sent per path and
-probe less often when no flows are open.
+Try `--mode economy` on two ordinary paths. Both endpoints must support
+[selective recovery](docs/economy.zh-CN.md). Existing configurations keep
+their selected policy. Add `--standby 2` when the second path must carry no
+application traffic while an ordinary path remains eligible. This can delay
+handover beyond the UDP repair window. Control traffic still counts. Each
+endpoint can limit encrypted bytes sent per path and probe less often
+when idle, including quiet open sessions in economy mode.
 
 [Persistent transfer allowances](docs/traffic.zh-CN.md) can group paths and
 processes on one machine, stop an entire group at a threshold and resume it
