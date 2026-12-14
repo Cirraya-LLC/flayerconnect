@@ -530,6 +530,28 @@ tr[data-interface] {
 .diagram .offline {
   stroke-dasharray: 4 3;
 }
+.layered .links {
+  stroke: #a4aeb6;
+  stroke-width: 1.3;
+}
+#view .layered.vertical svg {
+  margin: auto;
+  min-width: 0;
+  max-width: 315px;
+}
+.layered .unavailable {
+  stroke: var(--bad);
+  stroke-dasharray: 2 3;
+}
+.layered .reserve {
+  stroke: #1657a0;
+  stroke-width: 2;
+  stroke-dasharray: 5 3;
+}
+.layered .carrying {
+  stroke: var(--good);
+  stroke-width: 2.6;
+}
 .diagram .device {
   fill: #f4f6f8;
   stroke: #566572;

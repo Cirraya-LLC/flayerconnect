@@ -15,7 +15,7 @@ import time
 from collections import deque
 from pathlib import Path
 
-from diagnostics import Trends, diagnose, explain_event, simulate
+from diagnostics import Trends, diagnose, explain_event, simulate, topology, usable
 
 
 class Problem(RuntimeError):
@@ -636,7 +636,9 @@ class Node:
                 if row["id"] in paths:
                     paths[row["id"]].update(row)
             up = self.status == "running"
-            live = sum(bool(p.get("live")) for p in paths.values()) if up else 0
+            for path in paths.values():
+                path["usable"] = up and bool(usable(path))
+            live = sum(path["usable"] for path in paths.values())
             info = {
                 "name": self.name,
                 "role": self.meta["role"],
@@ -689,6 +691,7 @@ class Node:
                 s = self.snapshot.get("summary", {})
                 info["active"] = s.get("tcp", 0) + s.get("udp", 0)
             if detail:
+                info["layers"] = topology(info) if up else []
                 info["drills"] = simulate(info) if up else []
                 info["diagnostics"] = diagnose(info)
             return info

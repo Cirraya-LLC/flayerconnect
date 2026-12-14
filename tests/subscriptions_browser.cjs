@@ -10,10 +10,10 @@ const [binary, root] = process.argv.slice(2);
 const owner = path.join(root, "owner");
 const widths = [2560, 1280, 1120, 1024, 840, 781, 768, 680, 430, 390, 360, 320];
 
-async function verify(browser, installed) {
+async function verify(browser, installed, layered = false) {
   const args = installed
     ? ["--sessions", path.join(root, "saved")]
-    : ["--bundle", path.join(owner, "v1")];
+    : ["--bundle", path.join(layered ? path.join(root, "layered") : owner, "v1")];
   const app = spawn(binary, ["gui", "--no-open", ...args], {
     stdio: ["ignore", "pipe", "inherit"],
   });
@@ -39,8 +39,19 @@ async function verify(browser, installed) {
     const panel = page.locator("#view");
     const see = (text) => panel.getByText(text).first().waitFor({ state: "visible" });
     const view = (key) => page.locator('#tree [data-view="' + key + '"]').click();
-    await view("pools");
-    if (installed) {
+    await view(layered ? "graph" : "pools");
+    if (layered) {
+      await panel.locator('[data-member="inA"] .state').filter({ hasText: "4 / 4" }).waitFor();
+      assert.equal(await panel.locator("[data-member]").count(), 8);
+      assert.equal(await panel.locator(".links path").count(), 12);
+      const toggle = panel.locator('[data-command="toggle-topology"]');
+      await toggle.focus();
+      await page.keyboard.press("Enter");
+      await panel.locator('[data-route="8"]').waitFor();
+      assert.equal(await panel.locator("[data-route] .connection").count(), 8);
+      await page.keyboard.press("Enter");
+      await panel.locator('[data-member="inB"]').waitFor();
+    } else if (installed) {
       const add = page.locator('[data-command="subscription-add"]');
       const modal = page.locator("#subscription-dialog");
       const source = modal.locator("#subscription-source");
@@ -86,6 +97,15 @@ async function verify(browser, installed) {
       await page.waitForFunction(
         () => document.documentElement.scrollWidth <= window.innerWidth + 1,
       );
+      if (layered && width <= 680)
+        await page.waitForFunction(() => {
+          const graph = document.querySelector("#view .layered.vertical");
+          return (
+            graph &&
+            graph.scrollWidth <= graph.clientWidth &&
+            graph.scrollHeight <= graph.clientHeight
+          );
+        });
       const offscreen = await page.evaluate(() =>
         [...document.querySelectorAll("button")]
           .filter(
@@ -101,10 +121,19 @@ async function verify(browser, installed) {
         await page.locator("#window").screenshot({
           path: path.join(
             process.env.SNAPSHOTS,
-            (installed ? "client" : "subscription") + "-" + width + ".png",
+            (layered ? "layered" : installed ? "client" : "subscription") + "-" + width + ".png",
           ),
         });
       }
+    }
+    if (layered) {
+      assert.deepEqual(failures, []);
+      console.log(
+        "OK grouped and per-route topology",
+        widths.length,
+        "widths, no external requests",
+      );
+      return;
     }
     await page.setViewportSize({ width: 1280, height: 920 });
     await view("diagnosis");
@@ -148,6 +177,7 @@ async function main() {
   const browser = await chromium.launch({ headless: true, args: ["--no-proxy-server"] });
   try {
     for (const installed of [false, true]) await verify(browser, installed);
+    await verify(browser, false, true);
   } finally {
     await browser.close();
   }

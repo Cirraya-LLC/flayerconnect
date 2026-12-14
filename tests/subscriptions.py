@@ -160,6 +160,53 @@ def bundle(root, app, target):
         menu.finish()
 
 
+def layered(root, app, service):
+    """Verify actual paths through each member, including a shared ingress failure."""
+    owner = root / "layered"
+    conf = root / "grid.conf"
+    conf.write_text(f"""protocol tcp
+group grid
+service {LOCAL}:{app} {LOCAL}:{service}
+rule {LOCAL}/32 economy all
+probe-ms 75
+pool-source local
+""")
+    src, dst, *ports = reserve(8, 8, [app, service])
+    main = f"client 0.0.0.0:{src}\nexit {LOCAL}:{dst}\nlayers 2 2 2\n"
+    for i, name in enumerate(("inA", "inB", "midA", "midB", "outA", "outB")):
+        main += f"member {i // 2 + 1} {i % 2 + 1} {name} {LOCAL}:{ports[i]} dc-{name}\n"
+    mesh = root / "grid.mesh"
+    mesh.write_text(main)
+    subprocess.run(
+        [BINARY, "pool", "init", conf, mesh, owner],
+        capture_output=True,
+        timeout=8,
+        check=True,
+    )
+    with ExitStack() as stack:
+        ui = Session(stack, BINARY, "--bundle", owner / "v1")
+        before = sample(ui, "entry", lambda p: p["live"] == 8)
+        check(
+            before["layers"][0][0] == {"name": "inA", "paths": [1, 2, 3, 4], "live": 4},
+            "wrong ingress",
+        )
+        ui.command("stop", "node-inA")
+        after = sample(ui, "entry", lambda p: p["live"] == 4)
+        counts = [[item["live"] for item in layer] for layer in after["layers"]]
+        check(counts == [[0, 4], [2, 2], [2, 2]], "incorrect downstream counts")
+        check(
+            [p["id"] for p in after["paths"] if p["usable"]] == [5, 6, 7, 8],
+            "stale paths",
+        )
+    with ExitStack() as stack:
+        menu = Menu(stack, BINARY, "--bundle", owner / "v1")
+        menu.send("", "r")
+        menu.wait("按节点汇总")
+        menu.wait("第 3 层  outA")
+        menu.send(0)
+        menu.finish()
+
+
 def customer(root, source, app, service):
     conf = root / "https.conf"
     conf.write_text(f"""protocol tcp
@@ -256,6 +303,7 @@ def run():
         wizard(root, app, service, src, dst, gate)
         late_registration(root)
         bundle(root, app, target)
+        layered(root, app, service)
         if "pool_https=1" not in subprocess.check_output(
             [BINARY, "hardware"], text=True
         ):

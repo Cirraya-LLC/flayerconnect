@@ -91,14 +91,45 @@ class Trends:
         self.windows = fresh
 
 
+def usable(path):
+    return (
+        path["enabled"]
+        and path["available"]
+        and path["live"]
+        and not (path["exhausted"] or path["quota_blocked"] or path["peer_blocked"])
+    )
+
+
+def topology(node):
+    """Group only configured layers. A dead route alone cannot identify a dead hop."""
+    mesh = node.get("mesh")
+    count = mesh.get("layers", 0) if isinstance(mesh, dict) else 0
+    if not 2 <= count <= 6:
+        return []
+    layers = [{} for _ in range(count)]
+    routes = 0
+    for path in node["paths"]:
+        if not path.get("chain"):
+            continue
+        names = path["chain"].split(">")
+        if len(names) != count + 2 or names[0] != "entry" or names[-1] != "exit":
+            return []
+        routes += 1
+        for layer, name in zip(layers, names[1:-1], strict=True):
+            group = layer.setdefault(name, {"name": name, "paths": [], "live": 0})
+            group["paths"].append(path["id"])
+            group["live"] += int(usable(path))
+    if routes < 3:
+        return []
+    return [list(layer.values()) for layer in layers]
+
+
 def simulate(node):
     """Remove one cause at a time. Never rank paths that a flow cannot use."""
     live = spare = 0
     cases = []
     for p in node["paths"]:
-        if not (p["enabled"] and p["available"] and p["live"]):
-            continue
-        if p["exhausted"] or p["quota_blocked"] or p["peer_blocked"]:
+        if not usable(p):
             continue
         bit = 1 << (p["id"] - 1)
         live |= bit

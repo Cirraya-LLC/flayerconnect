@@ -166,6 +166,7 @@ const saved = byId("saved"),
   dialog = byId("dialog");
 let model,
   page = "",
+  byRoute = false,
   selected = "",
   currentId = 0,
   editKey = "",
@@ -465,6 +466,8 @@ function hops(n, p) {
 function diagram(n, compact = false) {
   const paths = n.mesh ? n.paths.filter((p) => p.chain) : n.paths;
   if (!paths.length) return empty("暂无候选线路");
+  const layered = !compact && n.layers?.length;
+  if (layered && !byRoute) return layeredDiagram(n, paths);
   let shown = paths;
   if (compact && paths.length > 2) {
     const other =
@@ -487,7 +490,7 @@ function diagram(n, compact = false) {
     .map((p, i) => {
       const y = i * step + step / 2 + 4;
       const [state, color] = selectedAs(n, p);
-      const available = p.enabled && p.live && !p.exhausted;
+      const available = p.usable;
       const full = hops(n, p);
       const labels = compact && full.length > 2 ? [full[0], "…", full.at(-1)] : full;
       const positions = labels
@@ -521,7 +524,8 @@ function diagram(n, compact = false) {
     "路径拓扑",
     figure +
       `<div class="figure-caption">${more}
-    ${compact ? '<button data-view="graph">完整拓扑</button>' : "　选择路径可查看设置"}</div>`,
+    ${compact ? '<button data-view="graph">完整拓扑</button>' : "　选择路径可查看设置"}
+    ${layered ? '<button type="button" data-command="toggle-topology">按节点显示</button>' : ""}</div>`,
   );
 }
 function pathList(n) {
@@ -1126,6 +1130,10 @@ function submitted() {
 }
 async function perform(action, target = selected, argument = "") {
   if (busy || !model || dialog.open) return;
+  if (action === "toggle-topology") {
+    byRoute = !byRoute;
+    return refreshView(model.current);
+  }
   if (action === "subscription-add") return byId("subscription-dialog").showModal();
   const current = model.current;
   const params = { node: target, action };

@@ -128,7 +128,7 @@ public:
         std::cout << "mesh node=" << cfg_.self << " routes=" << cfg_.mesh->routes.size()
                   << " slots=" << cfg_.mesh->slots << " learned=" << locations_.size()
                   << " control_tx_bytes=" << tx_ << " control_rx_bytes=" << rx_
-                  << " refused=" << rejected_ << '\n';
+                  << " refused=" << rejected_ << " layers=" << cfg_.mesh->layers.size() << '\n';
         if (tunnel_) {
             tunnel_->report();
             return;

@@ -280,6 +280,14 @@ def topology(state):
         print(f"{n['protocol'].upper()} 业务，外层 {n['transport'].upper()} 承载")
     if n["paths"]:
         print(f"可用线路 {n['live']}/{n['total']}    活跃会话 {n['active']}")
+        if n.get("layers"):
+            print("按节点汇总    可用线路 / 经过该节点的线路")
+            for i, layer in enumerate(n["layers"], 1):
+                members = "    ".join(
+                    f"{safe(group['name'])} {group['live']}/{len(group['paths'])}"
+                    for group in layer
+                )
+                print(f"  第 {i} 层  {members}")
         protected = state["bundle"] and n["name"] in {"access", "origin"}
         for p in n["paths"]:
             line = p["id"]

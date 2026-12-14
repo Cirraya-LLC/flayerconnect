@@ -23,6 +23,69 @@ function hopName(n, name) {
   return name === "entry" ? (n.roaming ? "客户" : "接入") : name === "exit" ? "业务端" : name;
 }
 
+function layeredDiagram(n, paths) {
+  const ids = paths.map((p) => p.id);
+  const end = (key) => [{ name: hopName(n, key), live: n.live, paths: ids }];
+  const columns = [end("entry"), ...n.layers, end("exit")];
+  const largest = Math.max(...n.layers.map((layer) => layer.length));
+  const vertical = small.matches && largest <= 3;
+  const height = vertical ? columns.length * 64 - 8 : largest * 62 + 34;
+  const width = vertical ? (largest === 3 ? 312 : 288) : 116 * columns.length - 16;
+  let active = 0,
+    backup = 0;
+  for (const s of n.session || []) {
+    active |= s.selected_mask;
+    if (s.reserve_path) backup |= 1 << (s.reserve_path - 1);
+  }
+  const live = new Set(paths.filter((p) => p.usable).map((p) => p.id));
+  const points = columns.map((layer, i) =>
+    layer.map((node, j) => ({
+      ...node,
+      x: vertical ? 48 + ((width - 52) * (j + 0.5)) / layer.length : i * 116 + 50,
+      y: vertical ? i * 64 + 28 : 22 + ((height - 22) * (j + 0.5)) / layer.length,
+    })),
+  );
+  const edges = ["", "", "", ""];
+  const labels = [];
+  for (const [i, layer] of points.entries()) {
+    if (i && i < points.length - 1) {
+      const x = vertical ? 24 : layer[0].x;
+      const y = vertical ? layer[0].y + 4 : 18;
+      labels.push(`<text x="${x}" y="${y}">第 ${i} 层</text>`);
+    }
+    for (const a of layer) {
+      for (const b of points[i + 1] || []) {
+        const link = a.paths.filter((id) => b.paths.includes(id));
+        if (!link.length) continue;
+        const mask = link.reduce((m, id) => (live.has(id) ? m | (1 << (id - 1)) : m), 0);
+        const rank = mask & active ? 3 : mask & backup ? 2 : mask ? 1 : 0;
+        const d = vertical
+          ? `M${a.x} ${a.y + 21}L${b.x} ${b.y - 21}`
+          : `M${a.x + 39} ${a.y}L${b.x - 39} ${b.y}`;
+        edges[rank] += `<path d="${d}"><title>线路 ${link.join("、")}</title></path>`;
+      }
+      const pathsLabel = `${a.live} / ${a.paths.length}`;
+      const name = a.name.length > 9 ? a.name.slice(0, 8) + "…" : a.name;
+      labels.push(`<g data-member="${esc(a.name)}" transform="translate(${a.x},${a.y})">
+        <title>${esc(a.name)} · 线路 ${a.paths.join("、")} · 可用 ${pathsLabel}</title>
+        <rect class="device" x="-39" y="-21" width="78" height="42" rx="2" />
+        <text y="-3">${esc(name)}</text>
+        <text y="14" class="state ${a.live ? "good" : "bad"}">${pathsLabel}</text></g>`);
+    }
+  }
+  const types = ["unavailable", "ready", "reserve", "carrying"];
+  const lines = edges.map((group, i) => `<g class="links ${types[i]}">${group}</g>`).join("");
+  return box(
+    "路径拓扑",
+    `<div class="diagram layered ${vertical ? "vertical" : columns.length > 5 ? "wide-graph" : ""}">
+    <svg viewBox="0 0 ${width} ${height}" text-anchor="middle" aria-label="分层拓扑，各节点的可用线路数和经过线路数" role="group">
+    ${lines}${labels.join("")}</svg></div>
+    <div class="figure-caption">可用 / 经过　<span class="good">━ 在用</span>
+    <span class="info">┄ 补发候选</span><span>─ 就绪</span><span class="bad">┄ 暂不可用</span>
+    <button type="button" data-command="toggle-topology">逐条显示</button></div>`,
+  );
+}
+
 function segmentTable(n, path = 0) {
   const samples = (n.segment || []).filter((s) => !path || path === s.id);
   if (!samples.length) return "";
