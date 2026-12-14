@@ -22,6 +22,7 @@ struct Segment {
 struct Stream {
     Stream(Tcp::socket s, Route r) : socket(std::move(s)), route(r) {}
     Tcp::socket socket;
+    Address source;
     Route route;
     bool connected = false, closed = false, reading = false, writing = false;
     bool sent_fin = false, received_fin = false;
@@ -45,19 +46,29 @@ class TcpForwarder final : public Forwarder {
     };
 
 public:
-    TcpForwarder(Loop& io, const Config& c) : Forwarder(io, c) {
-        if (entry()) {
-            for (const auto& [id, address] : c.services) {
-                auto socket = std::make_shared<TcpListener>(io, address);
-                socket->start([this, id](Tcp::socket client, const Address& source) {
-                    accept(id, std::move(client), source);
+    TcpForwarder(Loop& io, const Config& c) : Forwarder(io, c) { remap(c); }
+
+private:
+    void remap(const Config& next) override {
+        if (entry())
+            replace_listeners(
+                listeners_, cfg_, next,
+                [this](const auto& address) { return std::make_shared<TcpListener>(io_, address); },
+                [this](ServiceId id) {
+                    return [this, id](Tcp::socket client, const Address& source) {
+                        accept(id, std::move(client), source);
+                    };
                 });
-                listeners_.emplace(id, std::move(socket));
-            }
+        for (auto it = flows_.begin(); it != flows_.end();) {
+            auto f = (it++)->second;
+            const auto& policy = f->route.policy;
+            if (!next.services.contains(policy.service) ||
+                (entry() && (next.services.at(policy.service) != cfg_.services.at(policy.service) ||
+                             next.policy_for(f->source, policy.service) != policy)))
+                abort(f);
         }
     }
 
-private:
     bool has_flows() const override { return !flows_.empty(); }
 
     void accept(ServiceId id, Tcp::socket socket, const Address& source) {
@@ -66,7 +77,8 @@ private:
             ++rejected_;
             return;
         }
-        auto f = std::make_shared<Stream>(std::move(socket), Route{++opened_, *policy});
+        auto f = std::make_shared<Stream>(std::move(socket), Route{opened(id), *policy});
+        f->source = source;
         flows_.emplace(f->route.id, f);
         enqueue(f, Kind::open, {});
     }
@@ -85,7 +97,7 @@ private:
             return;
         }
         auto f = std::make_shared<Stream>(Tcp::socket(io_), route);
-        ++opened_;
+        opened(message.policy.service);
         flows_.emplace(message.flow, f);
         f->socket.async_connect(tcp_endpoint(target->second), [this, f](Error ec) {
             if (f->closed)
@@ -115,6 +127,7 @@ private:
             }
             if (ec)
                 return abort(f);
+            sent(f->route.policy.service, n);
             enqueue(f, Kind::data, Bytes(f->input.data(), f->input.data() + n));
             read(f);
         });
@@ -174,14 +187,14 @@ private:
         }
         f->writing = true;
         asio::async_write(f->socket, asio::buffer(next->second.data),
-                          [this, f](Error ec, std::size_t) {
+                          [this, f](Error ec, std::size_t n) {
                               if (f->closed)
                                   return;
                               if (ec)
                                   return abort(f);
                               f->writing = false;
                               f->waiting.erase(++f->rx);
-                              ++delivered_;
+                              delivered(f->route.policy.service, n);
                               acknowledge(f);
                               drain(f);
                           });
@@ -244,6 +257,7 @@ private:
             close(f, true);
     }
     void close(const Ptr& f, bool complete) {
+        closed(f->route.policy.service);
         f->closed = true;
         Error ignored;
         f->socket.close(ignored);

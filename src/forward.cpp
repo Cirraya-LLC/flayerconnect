@@ -1,5 +1,6 @@
 #include "forward.hpp"
 
+#include <algorithm>
 #include <iostream>
 
 namespace flayer {
@@ -13,6 +14,8 @@ Forwarder::Forwarder(Loop& io, const Config& cfg)
             io, cfg, l, {[this, i](auto b) { return incoming(i, b); }, [this, i] { down(i); }}));
     }
     enabled_ = cfg_.mask();
+    for (const auto& [id, address] : cfg_.services)
+        ports_.try_emplace(id);
     if (cfg_.permit)
         reload();
     timer_.expires_after(Millis{1});
@@ -20,6 +23,66 @@ Forwarder::Forwarder(Loop& io, const Config& cfg)
         if (!ec)
             heartbeat();
     });
+}
+
+std::uint64_t Forwarder::opened(ServiceId id) {
+    auto& stats = ports_.at(id);
+    ++stats.opened;
+    ++stats.active;
+    return ++opened_;
+}
+
+void Forwarder::closed(ServiceId id) {
+    --ports_.at(id).active;
+}
+
+void Forwarder::delivered(ServiceId id, std::size_t bytes) {
+    ++delivered_;
+    ports_.at(id).delivered += bytes;
+}
+
+void Forwarder::sent(ServiceId id, std::size_t bytes) {
+    ports_.at(id).sent += bytes;
+}
+
+void Forwarder::reconfigure(Config&& next) {
+    if (cfg_.role != next.role || cfg_.protocol != next.protocol ||
+        cfg_.numbered() != next.numbered() || cfg_.interval != next.interval ||
+        cfg_.key != next.key || cfg_.permit != next.permit || cfg_.mask() != next.mask())
+        throw std::runtime_error("tunnel identity, probe-ms and path IDs require a restart");
+    if (Codec(next.key, next.protocol, next.role, next.numbered()).service_id() !=
+        codec_.service_id())
+        throw std::runtime_error("service key changed");
+    // Index-based timers, health and budget history belong to the original
+    // logical path. Reordering config lines must never transfer those counters.
+    for (std::size_t i = 0; i < cfg_.links.size(); ++i) {
+        auto& original = cfg_.links[i];
+        auto match = std::ranges::find_if(
+            next.links, [&](const Link& link) { return link.path.id == original.path.id; });
+        if (match == next.links.end() || match->peer != original.peer ||
+            match->bind != original.bind || match->path.domain != original.path.domain)
+            throw std::runtime_error("path addresses and failure domains require a restart");
+        std::iter_swap(next.links.begin() + static_cast<std::ptrdiff_t>(i), match);
+    }
+    remap(next);
+    for (std::size_t i = 0; i < paths_.size(); ++i) {
+        const auto& link = next.links[i];
+        paths_[i].penalty_ms = link.path.penalty_ms;
+        paths_[i].standby = link.path.standby;
+        const auto old = cfg_.links[i].tx_limit;
+        if (usage_[i].exhausted && (!link.tx_limit || (old && *link.tx_limit > *old))) {
+            usage_[i].exhausted = false;
+            warmup_probes_ = 4;
+        }
+    }
+    cfg_ = std::move(next);
+    std::erase_if(ports_, [this](const auto& port) { return !cfg_.services.contains(port.first); });
+    for (const auto& [id, address] : cfg_.services)
+        ports_.try_emplace(id);
+    for (std::size_t i = 0; i < paths_.size(); ++i)
+        room(i, wire_bytes(overhead));
+    next_probe_ = {};
+    tick(Clock::now());
 }
 
 void Forwarder::apply(Mask enabled) {
@@ -83,7 +146,7 @@ bool Forwarder::room(std::size_t i, std::size_t size) {
     if (usage.exhausted)
         return false;
     const auto limit = cfg_.links[i].tx_limit;
-    if (!limit || size <= *limit - usage.tx)
+    if (!limit || (usage.tx <= *limit && size <= *limit - usage.tx))
         return true;
     usage.exhausted = true;
     down(i);
@@ -230,6 +293,10 @@ void Forwarder::send(Route& route, Kind kind, std::uint64_t serial, const Bytes&
 }
 
 void Forwarder::report() const {
+    for (const auto& [id, stats] : ports_)
+        std::cout << "service id=" << id << " active=" << stats.active << " opened=" << stats.opened
+                  << " input_bytes=" << stats.sent << " delivered_bytes=" << stats.delivered
+                  << '\n';
     for (std::size_t i = 0; i < paths_.size(); ++i) {
         const auto& path = paths_[i];
         const auto& usage = usage_[i];

@@ -57,6 +57,7 @@ struct PermitFile {
     std::string issuer;
     std::filesystem::path file;
     std::filesystem::path state;
+    bool operator==(const PermitFile&) const = default;
 };
 struct Config {
     Role role{};

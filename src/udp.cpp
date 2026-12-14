@@ -22,19 +22,31 @@ class UdpForwarder final : public Forwarder {
     using Ptr = std::shared_ptr<DatagramFlow>;
 
 public:
-    UdpForwarder(Loop& io, const Config& c) : Forwarder(io, c) {
-        if (entry()) {
-            for (const auto& [id, address] : c.services) {
-                auto socket = std::make_shared<UdpListener>(io, address, udp_payload);
-                socket->start([this, id](const Udp::endpoint& client, std::span<const Byte> bytes) {
-                    read_client(id, client, bytes);
+    UdpForwarder(Loop& io, const Config& c) : Forwarder(io, c) { remap(c); }
+
+private:
+    void remap(const Config& next) override {
+        if (entry())
+            replace_listeners(
+                listeners_, cfg_, next,
+                [this](const auto& address) {
+                    return std::make_shared<UdpListener>(io_, address, udp_payload);
+                },
+                [this](ServiceId id) {
+                    return [this, id](const Udp::endpoint& client, std::span<const Byte> bytes) {
+                        read_client(id, client, bytes);
+                    };
                 });
-                listeners_.emplace(id, std::move(socket));
-            }
+        for (auto it = flows_.begin(); it != flows_.end();) {
+            auto f = (it++)->second;
+            const auto& policy = f->route.policy;
+            if (!next.services.contains(policy.service) ||
+                next.services.at(policy.service) != cfg_.services.at(policy.service) ||
+                (entry() && next.policy_for(f->client.address(), policy.service) != policy))
+                close(*f);
         }
     }
 
-private:
     bool has_flows() const override { return !flows_.empty(); }
 
     void read_client(ServiceId id, const Udp::endpoint& client, std::span<const Byte> bytes) {
@@ -49,7 +61,7 @@ private:
         } else if (flows_.size() < capacity) {
             auto f = std::make_shared<DatagramFlow>(io_);
             f->client = client;
-            f->route = {++opened_, *policy};
+            f->route = {opened(id), *policy};
             clients_.emplace(key, f);
             flows_.emplace(f->route.id, f);
             forward(*f, bytes);
@@ -60,6 +72,7 @@ private:
     void forward(DatagramFlow& f, std::span<const Byte> bytes) {
         f.last = Clock::now();
         select(f.route, f.last);
+        sent(f.route.policy.service, bytes.size());
         send(f.route, Kind::datagram, ++serial_, Bytes(bytes.begin(), bytes.end()));
     }
 
@@ -91,7 +104,7 @@ private:
             f->upstream.non_blocking(true, ec);
         if (ec)
             return {};
-        ++opened_;
+        opened(message.policy.service);
         flows_.emplace(message.flow, f);
         read_target(f);
         return f;
@@ -110,34 +123,37 @@ private:
             return;
         }
         f->last = Clock::now();
-        bool sent;
+        bool success;
         if (entry()) {
-            sent = listeners_.at(f->route.policy.service)->send(f->client, message.body);
+            success = listeners_.at(f->route.policy.service)->send(f->client, message.body);
         } else {
             Error ec;
-            sent =
+            success =
                 f->upstream.send(asio::buffer(message.body), 0, ec) == message.body.size() && !ec;
         }
-        if (sent)
-            ++delivered_;
+        if (success)
+            delivered(f->route.policy.service, message.body.size());
         else
             ++rejected_;
     }
 
+    void close(DatagramFlow& f) {
+        closed(f.route.policy.service);
+        if (f.upstream.is_open()) {
+            Error ec;
+            f.upstream.close(ec);
+        } else
+            clients_.erase({f.route.policy.service, f.client});
+        flows_.erase(f.route.id);
+    }
+
     void tick(Time now) override {
         for (auto it = flows_.begin(); it != flows_.end();) {
-            auto& f = *it->second;
-            if (allowed(f.route.policy) && now - f.last < 60s) {
-                select(f.route, now);
-                ++it;
-                continue;
-            }
-            if (f.upstream.is_open()) {
-                Error ec;
-                f.upstream.close(ec);
-            } else
-                clients_.erase({f.route.policy.service, f.client});
-            it = flows_.erase(it);
+            auto f = (it++)->second;
+            if (allowed(f->route.policy) && now - f->last < 60s)
+                select(f->route, now);
+            else
+                close(*f);
         }
     }
 

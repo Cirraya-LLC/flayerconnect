@@ -55,11 +55,13 @@ if(BUILD_TESTING)
     flayer_test(permit)
     flayer_test(expiry)
     flayer_test(concurrent)
-    foreach(protocol IN ITEMS tcp udp)
-        add_test(NAME services_${protocol}
-            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/services.py"
-                    "$<TARGET_FILE:flayer>" "${protocol}")
-        set_tests_properties(services_${protocol} PROPERTIES TIMEOUT 45 RUN_SERIAL TRUE)
+    foreach(scenario IN ITEMS services reconfigure)
+        foreach(protocol IN ITEMS tcp udp)
+            add_test(NAME ${scenario}_${protocol}
+                COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/${scenario}.py"
+                        "$<TARGET_FILE:flayer>" "${protocol}")
+            set_tests_properties(${scenario}_${protocol} PROPERTIES TIMEOUT 45 RUN_SERIAL TRUE)
+        endforeach()
     endforeach()
     add_test(NAME direct
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/direct.py"

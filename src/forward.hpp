@@ -18,11 +18,17 @@ public:
     Forwarder(Loop& io, const Config& config);
     void report() const override;
     void reload() override;
+    void reconfigure(Config&&) override;
 
 protected:
     virtual void receive(Frame) = 0;
     virtual void tick(Time) = 0;
     virtual bool has_flows() const = 0;
+    virtual void remap(const Config&) = 0;
+    std::uint64_t opened(ServiceId);
+    void closed(ServiceId);
+    void delivered(ServiceId, std::size_t bytes);
+    void sent(ServiceId, std::size_t bytes);
     bool select(Route& flow, Time now);
     bool allowed(const Policy& policy) {
         check_expiry();
@@ -32,8 +38,8 @@ protected:
     bool entry() const { return cfg_.role == Role::entry; }
 
     Loop& io_;
-    const Config cfg_;
-    std::uint64_t opened_ = 0, delivered_ = 0, duplicates_ = 0, rejected_ = 0, retries_ = 0;
+    Config cfg_;
+    std::uint64_t duplicates_ = 0, rejected_ = 0, retries_ = 0;
 
 private:
     void apply(Mask);
@@ -49,6 +55,9 @@ private:
         std::uint64_t tx = 0, rx = 0, probes = 0;
         bool exhausted = false;
     };
+    struct PortUsage {
+        std::uint64_t opened = 0, active = 0, sent = 0, delivered = 0;
+    };
 
     Codec codec_;
     std::optional<Permit> permit_;
@@ -58,6 +67,8 @@ private:
     std::vector<Path> paths_;
     std::vector<Health> health_;
     std::array<Usage, max_paths> usage_{};
+    std::map<ServiceId, PortUsage> ports_;
+    std::uint64_t opened_ = 0, delivered_ = 0;
     std::vector<std::unique_ptr<Transport>> links_;
     asio::steady_timer timer_;
     unsigned warmup_probes_ = 4;
