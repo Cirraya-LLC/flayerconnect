@@ -322,7 +322,8 @@ def report(row):
     return (
         f"{row['protocol'].upper()} · {MODES[row['mode']]}　"
         f"稳定往返 {row['rtt_ms']:.1f} 毫秒　备路 {row['backup_bytes']:,} 字节 / {row['steady_seconds']:.2f} 秒\n"
-        f"  单包到达 {gap}　断路最长间隔 {row['gap_ms']:.1f} 毫秒　"
+        f"  客户回显最长间隔 {row['reply_gap_ms']:.1f} 毫秒　目标收包最长间隔 {row['gap_ms']:.1f} 毫秒\n"
+        f"  单包到达 {gap}　"
         f"仅慢线往返 {row['slow_rtt_ms']:.1f} 毫秒　恢复后 {row['restored_ms']:.1f} 毫秒\n"
         f"  发出 {row['sent']} 条　目标缺 {row['up_missing']} 条　未回显 {row['echo_missing']} 条"
     )
@@ -333,13 +334,13 @@ def comparison(rows):
         return ""
     economy, duplicate = rows
     ratio = economy["backup_bytes"] / duplicate["backup_bytes"] * 100
-    diff = economy["gap_ms"] - duplicate["gap_ms"]
+    diff = economy["reply_gap_ms"] - duplicate["reply_gap_ms"]
     gap = (
         f"{'多' if diff > 0 else '少'} {abs(diff):.1f} 毫秒"
         if abs(diff) >= 0.05
         else "相同"
     )
-    return f"本次省流补发的备路用量为持续双发的 {ratio:.2f}%，断路最长间隔{gap}。"
+    return f"本次省流补发的备路用量为持续双发的 {ratio:.2f}%，断路时客户回显最长间隔{gap}。"
 
 
 def run_interactive(binary, protocol, mode="compare", as_json=False, stop=None):
@@ -360,7 +361,7 @@ def run_interactive(binary, protocol, mode="compare", as_json=False, stop=None):
         if summary := comparison(rows):
             print(summary)
         print(
-            "备路统计稳定期收到的双向封装字节，含探测。断路间隔取目标端相邻记录，结果只代表本机。"
+            "备路用量含探测。最长间隔取断路前后相邻记录的到达时间差，客户回显还要走回程。结果只代表本机。"
         )
 
 

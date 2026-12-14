@@ -900,7 +900,9 @@ def watch_experiment(console):
         if not lab["running"]:
             if lab["summary"]:
                 print(lab["summary"])
-                print("备路用量含探测。断路最长间隔取目标端相邻记录，结果只代表本机。")
+                print(
+                    "备路用量含探测。最长间隔取断路前后相邻记录的到达时间差，客户回显还要走回程。结果只代表本机。"
+                )
             return
         if select.select([sys.stdin], [], [], 0.1)[0]:
             input()

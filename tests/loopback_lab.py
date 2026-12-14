@@ -51,6 +51,10 @@ def test(root):
         0 < row["backup_bytes"] < row["steady_payload"] // 10, "unexpected backup cost"
     )
     check(row["slow_rtt_ms"] > 240 and row["rtt_ms"] < 100, "delays were not applied")
+    check(
+        row["reply_gap_ms"] > 0 and row["gap_ms"] > 0,
+        "missing client or target interval",
+    )
 
     def active():
         return any(root.glob("flayer-lab-*/entry.conf"))

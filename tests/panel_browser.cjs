@@ -118,7 +118,9 @@ async function verify(demo, root) {
         null,
         { timeout: 42000 },
       );
-      assert.equal(await page.locator(".experiment-bar").count(), 4);
+      assert.equal(await page.locator(".experiment-bar").count(), 6);
+      await visible("客户回显最长间隔");
+      await visible("目标收包最长间隔");
       await visible("本次省流补发的备路用量");
       await visible("未回显");
       for (const width of widths) {
