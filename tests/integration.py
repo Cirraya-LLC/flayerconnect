@@ -2,6 +2,8 @@
 
 import contextlib
 import hashlib
+import heapq
+import itertools
 import os
 import select
 import signal
@@ -9,6 +11,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -99,10 +102,13 @@ left {LOCAL}:{client}
 right {LOCAL}:{server}""",
         )
 
-    def start(self, rules, first_budget=None):
-        self.a = self.relay(0, "a")
+    def start(self, rules, first_budget=None, external_a=False, issuer=None):
+        if not external_a:
+            self.a = self.relay(0, "a")
         self.b = self.relay(1, "b")
         base = "key-file test.key\nprobe-ms 75\n"
+        if issuer:
+            base += f"permit {issuer} test.permit\n"
         entry = f"role entry\nservice {LOCAL}:{self.app}\n{base}{rules}\n"
         exit_cfg = f"role exit\nservice {LOCAL}:{self.origin}\n{base}"
         for i in range(2):
@@ -370,8 +376,245 @@ def concurrent_test(lab, target):
     )
 
 
+@contextlib.contextmanager
+def delayed_path(lab):
+    """Keep the first path available, but vary the delay of each direction."""
+    client, port, server = lab.links[:3]
+    destinations = {(LOCAL, client): (LOCAL, server), (LOCAL, server): (LOCAL, client)}
+    slow = threading.Event()
+    done = threading.Event()
+    errors = []
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.bind((LOCAL, port))
+
+        def forward():
+            pending = []
+            try:
+                while not done.is_set():
+                    now = time.monotonic()
+                    while pending and pending[0][0] <= now:
+                        _, data, peer = heapq.heappop(pending)
+                        sock.sendto(data, peer)
+                    wait = min(0.02, pending[0][0] - now) if pending else 0.02
+                    if select.select([sock], [], [], wait)[0]:
+                        data, addr = sock.recvfrom(2048)
+                        if addr in destinations:
+                            # The maximum added round-trip delay stays below the
+                            # heartbeat failure threshold so this is not an outage.
+                            due = time.monotonic() + (0.085 if slow.is_set() else 0)
+                            heapq.heappush(pending, (due, data, destinations[addr]))
+            except OSError as exc:
+                errors.append(exc)
+
+        worker = threading.Thread(target=forward)
+        worker.start()
+        try:
+            yield slow
+        finally:
+            done.set()
+            worker.join(timeout=1)
+            check(
+                not worker.is_alive() and not errors, f"delay fixture failed {errors}"
+            )
+
+
+def latency_test(lab, target):
+    with delayed_path(lab) as slow, socket.socket(socket.AF_INET, lab.kind) as client:
+        lab.start("rule 127.0.0.1/32 adaptive 1,2", external_a=True)
+        client.settimeout(2)
+        client.connect((LOCAL, lab.app))
+        peer = udp_roundtrip(client, target, b"initial")
+        lab.entry.wait("primary=1 secondary=2")
+        lab.entry.wait("primary=1 secondary=0")
+        slow.set()
+        for endpoint in (lab.entry, lab.exit):
+            endpoint.wait("primary=2 secondary=1")
+        check(
+            udp_roundtrip(client, target, b"degraded") == peer,
+            "changed target while shifting paths",
+        )
+        lab.entry.wait("primary=2 secondary=0")
+        slow.clear()
+        for endpoint in (lab.entry, lab.exit):
+            endpoint.wait("primary=1 secondary=2", 2)
+        check(
+            udp_roundtrip(client, target, b"recovered") == peer,
+            "changed target on recovery",
+        )
+        lab.entry.wait("primary=1 secondary=0", 2)
+        expect_quiet(target)
+        expect_quiet(client)
+    lab.finish()
+    for endpoint in (lab.entry, lab.exit):
+        log = endpoint.log.read_text()
+        check(
+            "path-down" not in log,
+            "test triggered path failure instead of live re-evaluation",
+        )
+        primaries = [
+            int(line.split("primary=")[1].split()[0])
+            for line in log.splitlines()
+            if line.startswith("route ")
+        ]
+        check(
+            [k for k, _ in itertools.groupby(primaries)] == [1, 2, 1],
+            f"flapping {primaries}",
+        )
+
+
+class Permits:
+    def __init__(self, lab):
+        self.lab = lab
+        self.signer = lab.root / "signer.key"
+        self.pub = self.command("signer", self.signer)
+        self.service = self.command("id", lab.root / "test.key")
+        self.file = lab.root / "test.permit"
+        self.initial = self.sign(1, "1,2")
+        self.file.write_text(self.initial)
+        lab.start("rule 127.0.0.1/32 best 1,2", issuer=self.pub)
+
+    @staticmethod
+    def command(*args):
+        return subprocess.check_output([BIN, *map(str, args)], text=True).strip()
+
+    def sign(self, revision, ids, seconds=90):
+        return self.command(
+            "grant",
+            self.signer,
+            self.service,
+            revision,
+            int(time.time()) + seconds,
+            ids,
+        )
+
+    def publish(self, record, expected):
+        temp = self.file.with_suffix(".new")
+        temp.write_text(record)
+        temp.replace(self.file)
+        for child in (self.lab.entry, self.lab.exit):
+            child.process.send_signal(signal.SIGHUP)
+        for child in (self.lab.entry, self.lab.exit):
+            child.wait(expected)
+
+
+def permit_test(lab, target):
+    grants = Permits(lab)
+    with socket.create_connection((LOCAL, lab.app), timeout=4) as client:
+        sock, _ = target.accept()
+        with sock:
+            sock.settimeout(4)
+
+            def exchange(message):
+                client.sendall(message)
+                check(
+                    read_exact(sock, len(message)) == message,
+                    "grant change broke application flow",
+                )
+                sock.sendall(message)
+                check(
+                    read_exact(client, len(message)) == message,
+                    "grant change broke reverse flow",
+                )
+
+            exchange(b"two available")
+            valid = grants.sign(2, "2")
+            corrupt = valid[:-1] + ("0" if valid[-1] != "0" else "1")
+            grants.publish(corrupt, "reload-rejected invalid permit signature")
+            exchange(b"bad signature had no effect")
+            other = lab.root / "other.key"
+            grants.command("keygen", other)
+            wrong = grants.command(
+                "grant",
+                grants.signer,
+                grants.command("id", other),
+                2,
+                int(time.time()) + 60,
+                "none",
+            )
+            grants.publish(wrong, "reload-rejected permit for another service")
+            grants.publish(valid, "permit revision=2 mask=2")
+            lab.entry.wait("primary=2 secondary=0")
+            lab.exit.wait("primary=2 secondary=0")
+            exchange(b"only the second path remains")
+            grants.publish(grants.initial, "reload-rejected stale permit revision")
+            exchange(b"old grant had no effect")
+            grants.publish(grants.sign(3, "none"), "permit revision=3 mask=0")
+            check(
+                not client.recv(1) and not sock.recv(1), "fully revoked stream survived"
+            )
+        expect_quiet(target)
+    entry, exit_stats = lab.finish()
+    check(
+        entry["opened"] == exit_stats["opened"] == 1,
+        "permission change reopened the origin",
+    )
+    config = lab.root / "entry.conf"
+    state = lab.root / "entry.conf.permit-state"
+    last = state.read_text()
+    grants.command("check", config)
+    for record, reason in (
+        (grants.initial, "stale permit revision on disk"),
+        (grants.sign(3, "1"), "conflicting permit at same revision"),
+    ):
+        grants.file.write_text(record)
+        attempt = subprocess.run(
+            [BIN, "run", str(config)],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=3,
+        )
+        check(
+            attempt.returncode != 0 and reason in attempt.stderr,
+            f"restart: {attempt.stderr}",
+        )
+        check(state.read_text() == last, "bad replacement changed local state")
+    grants.file.write_text(last)
+    grants.command("check", config)
+    state.write_text("broken")
+    attempt = subprocess.run(
+        [BIN, "check", str(config)], capture_output=True, text=True, check=False
+    )
+    check(attempt.returncode != 0, "ignored a damaged state record")
+
+
+def expiry_test(lab, target):
+    grants = Permits(lab)
+    with socket.socket(socket.AF_INET, lab.kind) as client:
+        client.settimeout(2)
+        client.connect((LOCAL, lab.app))
+        udp_roundtrip(client, target, b"before expiry")
+        grants.publish(grants.sign(2, "1", seconds=2), "permit revision=2 mask=1")
+        for child in (lab.entry, lab.exit):
+            child.wait("permit-expired revision=2")
+        client.send(b"expired")
+        expect_quiet(target)
+        old = subprocess.run(
+            [BIN, "check", str(lab.root / "entry.conf")],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        check(
+            old.returncode != 0 and "expired" in old.stderr,
+            "accepted expired permit on startup",
+        )
+        grants.publish(grants.sign(3, "1,2"), "permit revision=3 mask=3")
+        for child in (lab.entry, lab.exit):
+            child.wait("path-up id=1 ", 2)
+            child.wait("path-up id=2 ", 2)
+        udp_roundtrip(client, target, b"renewed")
+    entry, _ = lab.finish()
+    check(
+        entry["opened"] == 2 and entry["rejected"] == 1,
+        "expired permission was not enforced",
+    )
+
+
 def main(scenario):
-    protocol = "tcp" if scenario in ("tcp", "blackhole", "concurrent") else "udp"
+    protocol = (
+        "tcp" if scenario in ("tcp", "blackhole", "concurrent", "permit") else "udp"
+    )
     with tempfile.TemporaryDirectory(prefix="flayer-") as root:
         lab = Lab(root, protocol)
         failed = True
@@ -381,10 +624,16 @@ def main(scenario):
                 target.settimeout(6)
                 if protocol == "tcp":
                     target.listen()
-                    if scenario == "concurrent":
+                    if scenario == "permit":
+                        permit_test(lab, target)
+                    elif scenario == "concurrent":
                         concurrent_test(lab, target)
                     else:
                         tcp_test(lab, target, scenario == "blackhole")
+                elif scenario == "expiry":
+                    expiry_test(lab, target)
+                elif scenario == "latency":
+                    latency_test(lab, target)
                 elif scenario == "quota":
                     quota_test(lab, target)
                 elif scenario == "users":

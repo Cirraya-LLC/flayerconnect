@@ -3,6 +3,9 @@
 CMakeUserPresets.json
 compile_commands.json
 *.key
+*.permit
+*.permit-state
+*.permit-state.*
 *.local.conf
 __pycache__/
 .DS_Store

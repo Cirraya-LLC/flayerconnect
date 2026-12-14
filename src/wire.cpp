@@ -1,14 +1,7 @@
 #include "wire.hpp"
 
-#include <fcntl.h>
-#include <sodium.h>
-#include <sys/stat.h>
-#include <unistd.h>
-
 #include <algorithm>
-#include <cerrno>
 #include <stdexcept>
-#include <system_error>
 
 namespace flayer {
 namespace {
@@ -17,18 +10,6 @@ constexpr auto nonce_size = crypto_aead_xchacha20poly1305_ietf_NPUBBYTES;
 constexpr auto tag_size = crypto_aead_xchacha20poly1305_ietf_ABYTES;
 static_assert(nonce_size == 24 && tag_size == 16 &&
               crypto_aead_xchacha20poly1305_ietf_KEYBYTES == 32);
-
-struct File {
-    int fd;
-    ~File() {
-        if (fd >= 0)
-            ::close(fd);
-    }
-};
-struct Secret {
-    std::array<Byte, 32> bytes;
-    ~Secret() { sodium_memzero(bytes.data(), bytes.size()); }
-};
 
 std::array<Byte, 7> context(Protocol protocol, Role sender, PathId id) {
     return {'F',
@@ -82,17 +63,9 @@ bool valid(const Frame& f, Protocol p, PathId path) {
 } // namespace
 
 void generate_key(const std::filesystem::path& path) {
-    File file{::open(path.c_str(), O_WRONLY | O_CLOEXEC | O_CREAT | O_EXCL, 0600)};
-    if (file.fd < 0)
-        throw std::system_error(errno, std::generic_category(), "create key");
-    Secret key;
+    Secret<32> key;
     crypto_aead_xchacha20poly1305_ietf_keygen(key.bytes.data());
-    if (::write(file.fd, key.bytes.data(), key.bytes.size()) !=
-            static_cast<ssize_t>(key.bytes.size()) ||
-        ::fsync(file.fd) != 0) {
-        ::unlink(path.c_str());
-        throw Error("could not write the entire key");
-    }
+    create_private_file(path, key.bytes);
 }
 
 Epoch random_epoch() {
@@ -105,19 +78,18 @@ Epoch random_epoch() {
 
 Codec::Codec(const std::filesystem::path& path, Protocol protocol, Role role)
     : protocol_(protocol), role_(role) {
-    File file{::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)};
-    struct stat st{};
-    if (file.fd < 0 || ::fstat(file.fd, &st) != 0 || !S_ISREG(st.st_mode) || (st.st_mode & 0077) ||
-        st.st_size != static_cast<off_t>(key_.size()) || role == Role::relay)
-        throw Error("expected a private 32-byte key file (mode 0600)");
-    Secret key;
-    if (::read(file.fd, key.bytes.data(), key.bytes.size()) !=
-        static_cast<ssize_t>(key.bytes.size()))
-        throw Error("cannot read key");
-    key_ = key.bytes;
+    if (role == Role::relay)
+        throw Error("a relay cannot open the service key");
+    read_key(path, key_.bytes);
 }
-Codec::~Codec() {
-    sodium_memzero(key_.data(), key_.size());
+
+std::string Codec::service_id() const {
+    std::array<Byte, 16> fingerprint{};
+    crypto_generichash(fingerprint.data(), fingerprint.size(), key_.bytes.data(), key_.bytes.size(),
+                       nullptr, 0);
+    std::array<char, 33> hex{};
+    sodium_bin2hex(hex.data(), hex.size(), fingerprint.data(), fingerprint.size());
+    return hex.data();
 }
 
 Bytes Codec::seal(PathId id, const Frame& frame) const {
@@ -140,7 +112,7 @@ Bytes Codec::seal(PathId id, const Frame& frame) const {
     randombytes_buf(out.data(), nonce_size);
     if (crypto_aead_xchacha20poly1305_ietf_encrypt(out.data() + nonce_size, nullptr, plain.data(),
                                                    plain.size(), ad.data(), ad.size(), nullptr,
-                                                   out.data(), key_.data()) != 0)
+                                                   out.data(), key_.bytes.data()) != 0)
         throw Error("encryption failed");
     return out;
 }
@@ -153,7 +125,7 @@ std::optional<Frame> Codec::open(PathId id, std::span<const Byte> packet) const 
     Bytes plain(packet.size() - nonce_size - tag_size);
     if (crypto_aead_xchacha20poly1305_ietf_decrypt(
             plain.data(), nullptr, nullptr, packet.data() + nonce_size, packet.size() - nonce_size,
-            ad.data(), ad.size(), packet.data(), key_.data()) != 0)
+            ad.data(), ad.size(), packet.data(), key_.bytes.data()) != 0)
         return {};
     std::span<const Byte> bytes(plain);
     Frame f;

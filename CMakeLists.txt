@@ -16,6 +16,8 @@ endif()
 
 add_library(flayer_core
     src/config.cpp
+    src/keys.cpp
+    src/permit.cpp
     src/routing.cpp
     src/wire.cpp
 )
@@ -46,6 +48,9 @@ if(BUILD_TESTING)
     flayer_test(blackhole)
     flayer_test(policy)
     flayer_test(quota)
+    flayer_test(latency)
+    flayer_test(permit)
+    flayer_test(expiry)
     flayer_test(concurrent)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         flayer_test(users)

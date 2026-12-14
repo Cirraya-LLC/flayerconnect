@@ -8,6 +8,7 @@
 
 #include <functional>
 #include <memory>
+#include <stdexcept>
 #include <system_error>
 
 namespace flayer {
@@ -32,6 +33,7 @@ public:
     virtual ~Transport() = default;
     virtual bool send(Bytes packet) = 0;
     virtual void maintain(Time) {}
+    virtual void enable(bool) {}
 };
 std::unique_ptr<Transport> connect_link(Loop&, const Config&, Link, Receiver);
 
@@ -39,6 +41,7 @@ class Service {
 public:
     virtual ~Service() = default;
     virtual void report() const = 0;
+    virtual void reload() { throw std::runtime_error("no permit configured"); }
 };
 
 std::unique_ptr<Service> make_relay(Loop&, const Config&);

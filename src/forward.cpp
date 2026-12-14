@@ -12,11 +12,52 @@ Forwarder::Forwarder(Loop& io, const Config& cfg)
         links_.push_back(connect_link(
             io, cfg, l, {[this, i](auto b) { return incoming(i, b); }, [this, i] { down(i); }}));
     }
+    enabled_ = cfg_.mask();
+    if (cfg_.permit)
+        reload();
     timer_.expires_after(Millis{1});
     timer_.async_wait([this](Error ec) {
         if (!ec)
             heartbeat();
     });
+}
+
+void Forwarder::apply(Mask enabled) {
+    const Mask changed = enabled_ ^ enabled;
+    enabled_ = enabled;
+    for (std::size_t i = 0; i < paths_.size(); ++i) {
+        const Mask path = bit(paths_[i].id);
+        if (!(changed & path))
+            continue;
+        if (!(enabled & path))
+            down(i);
+        links_[i]->enable((enabled & path) != 0);
+    }
+}
+
+void Forwarder::reload() {
+    if (!cfg_.permit)
+        throw std::runtime_error("no permit configured");
+    // Verify the whole replacement before touching a live path or a timer.
+    auto next = verify_permit(*cfg_.permit, codec_.service_id(), cfg_.mask(),
+                              permit_ ? permit_->revision : 0, PermitUse::install);
+    const bool replacing = permit_.has_value();
+    if (replacing && unix_seconds() >= permit_->expires) {
+        check_expiry();
+        tick(Clock::now());
+    }
+    permit_ = next;
+    apply(next.allowed);
+    if (replacing)
+        tick(Clock::now());
+    std::cout << "permit revision=" << next.revision << " mask=" << next.allowed << '\n';
+}
+
+void Forwarder::check_expiry() {
+    if (permit_ && enabled_ && unix_seconds() >= permit_->expires) {
+        apply(0);
+        std::cout << "permit-expired revision=" << permit_->revision << '\n';
+    }
 }
 
 void Forwarder::down(std::size_t i) {
@@ -33,6 +74,8 @@ std::size_t Forwarder::wire_bytes(std::size_t size) const {
 // The cap is local to this process and covers encrypted records, including
 // probes and the stream length prefix. It is not an estimate of provider billing.
 bool Forwarder::room(std::size_t i, std::size_t size) {
+    if (!(enabled_ & bit(paths_[i].id)))
+        return false;
     auto& usage = usage_[i];
     if (usage.exhausted)
         return false;
@@ -55,6 +98,7 @@ bool Forwarder::transmit(std::size_t i, const Frame& frame) {
 }
 
 void Forwarder::heartbeat() {
+    check_expiry();
     const auto now = Clock::now();
     ++ping_;
     for (std::size_t i = 0; i < paths_.size(); ++i) {
@@ -77,8 +121,13 @@ void Forwarder::heartbeat() {
 }
 
 bool Forwarder::incoming(std::size_t i, std::span<const Byte> packet) {
+    check_expiry();
     auto& path = paths_[i];
     usage_[i].rx += wire_bytes(packet.size());
+    if (!(enabled_ & bit(path.id))) {
+        ++rejected_;
+        return false;
+    }
     auto f = codec_.open(path.id, packet);
     if (!f || (f->kind != Kind::ping && f->destination != local_) ||
         (remote_ && *remote_ != f->source)) {
@@ -111,7 +160,10 @@ bool Forwarder::incoming(std::size_t i, std::span<const Byte> packet) {
 }
 
 bool Forwarder::select(Route& flow, Time now) {
-    const Choice next = flow.selector.select(paths_, flow.policy, now);
+    check_expiry();
+    Policy effective = flow.policy;
+    effective.allowed &= enabled_;
+    const Choice next = flow.selector.select(paths_, effective, now);
     if (next == flow.choice)
         return false;
     flow.choice = next;

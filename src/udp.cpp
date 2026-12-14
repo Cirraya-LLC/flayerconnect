@@ -33,7 +33,7 @@ private:
         listener_->async_receive_from(
             asio::buffer(buffer_), client_, [this](Error ec, std::size_t n) {
                 const auto policy = cfg_.policy_for(client_.address());
-                if (!ec && n <= udp_payload && policy) {
+                if (!ec && n <= udp_payload && policy && allowed(*policy)) {
                     if (auto it = clients_.find(client_); it != clients_.end()) {
                         forward(*it->second, buffer_, n);
                     } else if (flows_.size() < capacity) {
@@ -119,7 +119,7 @@ private:
     void tick(Time now) override {
         for (auto it = flows_.begin(); it != flows_.end();) {
             auto& f = *it->second;
-            if (now - f.last < 60s) {
+            if (allowed(f.route.policy) && now - f.last < 60s) {
                 select(f.route, now);
                 ++it;
                 continue;

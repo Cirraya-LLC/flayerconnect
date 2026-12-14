@@ -1,6 +1,7 @@
 #pragma once
 
 #include "config.hpp"
+#include "keys.hpp"
 
 #include <array>
 #include <span>
@@ -35,7 +36,7 @@ Epoch random_epoch();
 class Codec {
 public:
     Codec(const std::filesystem::path& file, Protocol protocol, Role role);
-    ~Codec();
+    std::string service_id() const;
     Codec(const Codec&) = delete;
     Codec& operator=(const Codec&) = delete;
 
@@ -43,7 +44,7 @@ public:
     std::optional<Frame> open(PathId path, std::span<const Byte> packet) const;
 
 private:
-    std::array<Byte, 32> key_{};
+    Secret<32> key_;
     Protocol protocol_;
     Role role_;
 };

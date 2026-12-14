@@ -48,19 +48,25 @@ Rule make_rule(const std::string& network, const std::string& mode, std::string_
         r.policy.mode = Mode::adaptive;
     else
         throw Error("rule mode must be best, duplicate or adaptive");
+    r.policy.allowed = parse_paths(list);
+    return r;
+}
+} // namespace
+
+Mask parse_paths(std::string_view list) {
+    Mask allowed = 0;
     for (;;) {
         const auto comma = list.find(',');
         const auto mask = bit(static_cast<PathId>(number(list.substr(0, comma), 1, max_paths)));
-        if (r.policy.allowed & mask)
-            throw Error("repeated path in rule");
-        r.policy.allowed |= mask;
+        if (allowed & mask)
+            throw Error("repeated path");
+        allowed |= mask;
         if (comma == std::string_view::npos)
             break;
         list.remove_prefix(comma + 1);
     }
-    return r;
+    return allowed;
 }
-} // namespace
 
 bool Rule::matches(const Address& ip) const {
     if (const auto* net = std::get_if<asio::ip::network_v4>(&source)) {
@@ -115,6 +121,8 @@ Config read_config(std::istream& input) {
                 c.links.push_back(std::move(link));
             } else if (key == "rule" && count == 3) {
                 c.rules.push_back(make_rule(args[0], args[1], args[2]));
+            } else if (key == "permit" && count == 2) {
+                c.permit = PermitFile{args[0], args[1], {}};
             } else if (count != 1)
                 throw Error("wrong number of arguments");
             else if (key == "role" && args[0] == "entry")
@@ -187,6 +195,13 @@ Config load_config(const std::filesystem::path& path) {
     auto c = read_config(input);
     if (!c.key.empty() && c.key.is_relative())
         c.key = path.parent_path() / c.key;
+    if (c.permit) {
+        if (c.permit->file.is_relative())
+            c.permit->file = path.parent_path() / c.permit->file;
+        c.permit->state = path.string() + ".permit-state";
+        if (c.permit->file.lexically_normal() == c.permit->state.lexically_normal())
+            throw Error("permit and local state must use separate files");
+    }
     return c;
 }
 } // namespace flayer

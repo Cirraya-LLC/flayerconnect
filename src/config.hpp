@@ -33,11 +33,17 @@ struct Rule {
     Policy policy;
     bool matches(const Address& address) const;
 };
+struct PermitFile {
+    std::string issuer;
+    std::filesystem::path file;
+    std::filesystem::path state;
+};
 struct Config {
     Role role{};
     Protocol protocol{};
     Endpoint service{};
     std::filesystem::path key;
+    std::optional<PermitFile> permit;
     Millis interval{250};
     std::vector<Link> links;
     std::vector<Rule> rules;
@@ -48,4 +54,5 @@ struct Config {
 
 Config read_config(std::istream& input);
 Config load_config(const std::filesystem::path& path);
+Mask parse_paths(std::string_view list);
 } // namespace flayer

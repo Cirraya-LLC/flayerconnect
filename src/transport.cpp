@@ -60,7 +60,14 @@ public:
             accept();
         }
     }
+    void enable(bool value) override {
+        enabled_ = value;
+        if (!enabled_ && pipe_)
+            close(pipe_);
+    }
     void maintain(Time now) override {
+        if (!enabled_)
+            return;
         if (pipe_ && now - pipe_->last_received > timeout_)
             close(pipe_);
         if (acceptor_ || pipe_ || now < retry_)
@@ -103,7 +110,8 @@ private:
     }
     void accept() {
         acceptor_->async_accept([this](Error ec, Tcp::socket s) {
-            if (!ec && !pipe_ && s.remote_endpoint(ec).address() == link_.peer.address && !ec) {
+            if (!ec && enabled_ && !pipe_ &&
+                s.remote_endpoint(ec).address() == link_.peer.address && !ec) {
                 pipe_ = std::make_shared<Pipe>(std::move(s));
                 start(pipe_);
             }
@@ -157,6 +165,7 @@ private:
     Link link_;
     Receiver receiver_;
     Millis timeout_;
+    bool enabled_ = true;
     Time retry_{};
     std::optional<Tcp::acceptor> acceptor_;
     Ptr pipe_;

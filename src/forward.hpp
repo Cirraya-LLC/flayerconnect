@@ -1,5 +1,6 @@
 #pragma once
 
+#include "permit.hpp"
 #include "transport.hpp"
 
 #include <asio/steady_timer.hpp>
@@ -16,11 +17,16 @@ class Forwarder : public Service {
 public:
     Forwarder(Loop& io, const Config& config);
     void report() const override;
+    void reload() override;
 
 protected:
     virtual void receive(Frame) = 0;
     virtual void tick(Time) = 0;
     bool select(Route& flow, Time now);
+    bool allowed(const Policy& policy) {
+        check_expiry();
+        return (policy.allowed & enabled_) != 0;
+    }
     void send(Route& flow, Kind kind, std::uint64_t serial, const Bytes& data = {});
     bool entry() const { return cfg_.role == Role::entry; }
 
@@ -29,6 +35,8 @@ protected:
     std::uint64_t opened_ = 0, delivered_ = 0, duplicates_ = 0, rejected_ = 0, retries_ = 0;
 
 private:
+    void apply(Mask);
+    void check_expiry();
     void heartbeat();
     bool incoming(std::size_t index, std::span<const Byte> packet);
     void down(std::size_t index);
@@ -41,6 +49,8 @@ private:
     };
 
     Codec codec_;
+    std::optional<Permit> permit_;
+    Mask enabled_ = 0;
     Epoch local_ = random_epoch();
     std::optional<Epoch> remote_;
     std::vector<Path> paths_;

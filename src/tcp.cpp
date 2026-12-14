@@ -57,7 +57,7 @@ private:
             if (!ec) {
                 const auto remote = socket.remote_endpoint(ec);
                 const auto policy = cfg_.policy_for(remote.address());
-                if (!ec && policy && flows_.size() < capacity) {
+                if (!ec && policy && allowed(*policy) && flows_.size() < capacity) {
                     auto f = std::make_shared<Stream>(std::move(socket), Route{++opened_, *policy});
                     flows_.emplace(f->route.id, f);
                     enqueue(f, Kind::open, {});
@@ -255,6 +255,10 @@ private:
         std::erase_if(closed_, [now](const auto& item) { return item.second.until <= now; });
         for (auto it = flows_.begin(); it != flows_.end();) {
             auto f = (it++)->second;
+            if (!allowed(f->route.policy)) {
+                close(f, false);
+                continue;
+            }
             const bool changed = select(f->route, now);
             if (f->route.choice.primary)
                 f->last_path = now;
