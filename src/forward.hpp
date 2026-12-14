@@ -128,6 +128,7 @@ private:
     bool interface_error_ = false;
     Mask unavailable_devices_ = 0;
     std::vector<Path> paths_;
+    std::vector<Mask> domains_;
     RouteTable table_;
     bool rank_dirty_ = true;
     PacketPool buffers_;

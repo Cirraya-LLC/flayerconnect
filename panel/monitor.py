@@ -15,6 +15,8 @@ import time
 from collections import deque
 from pathlib import Path
 
+from diagnostics import Trends, diagnose, explain_event, simulate
+
 
 class Problem(RuntimeError):
     """A message that can be shown in the local UI."""
@@ -23,6 +25,7 @@ class Problem(RuntimeError):
 NAME = re.compile(r"[a-zA-Z0-9_-]{1,40}")
 TEXT_FIELDS = {
     "mode",
+    "reason",
     "protocol",
     "chain",
     "carrier",
@@ -42,6 +45,7 @@ TEXT_FIELDS = {
 MULTIPLE = {
     "quota",
     "health",
+    "risk",
     "traffic",
     "session",
     "map",
@@ -378,8 +382,10 @@ class Node:
         self.stamp = 0
         self.started = 0
         self.samples = 0
+        self.trends = Trends()
+        self.last_route = ""
 
-    def event(self, kind, path=0):
+    def event(self, kind, path=0, description=""):
         self.serial += 1
         self.events.appendleft(
             {
@@ -387,10 +393,12 @@ class Node:
                 "time": int(time.time() * 1000),
                 "kind": kind,
                 "id": path,
+                "description": description,
             }
         )
 
     def accept_config(self, content):
+        self.trends = Trends()
         self.meta = describe(content.decode("utf-8", errors="replace"))
         self.content_hash = digest(content)
         self.revision = secrets.token_hex(8)
@@ -459,6 +467,14 @@ class Node:
                     with self.cv:
                         self.record(sample)
                     sample = {}
+                elif kind == "route":
+                    row = fields(words[1:])
+                    if "from_path" in row and "primary" in row:
+                        with self.cv:
+                            self.last_route = explain_event(
+                                row["from_path"], row["primary"], row.get("reason")
+                            )
+                            self.event(kind, row["primary"], self.last_route)
                 elif kind in EVENTS:
                     with self.cv:
                         self.event(kind, fields(words[1:]).get("id", 0))
@@ -493,6 +509,7 @@ class Node:
                 self.prior = None
         if not self.prior:
             self.prior = (now, tx, rx)
+        self.trends.observe(sample, now)
         self.snapshot = sample
         self.stamp = int(time.time() * 1000)
         self.samples += 1
@@ -650,6 +667,7 @@ class Node:
                             self.snapshot.get("link-transport", {}).get("roaming")
                         ),
                         "events": list(self.events),
+                        "last_route": self.last_route,
                         "uptime": int(time.monotonic() - self.started) if up else 0,
                         "stamp": self.stamp,
                         "history": list(self.history),
@@ -670,4 +688,7 @@ class Node:
             if up and self.meta["role"] == "forward":
                 s = self.snapshot.get("summary", {})
                 info["active"] = s.get("tcp", 0) + s.get("udp", 0)
+            if detail:
+                info["drills"] = simulate(info) if up else []
+                info["diagnostics"] = diagnose(info)
             return info

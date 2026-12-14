@@ -1,4 +1,5 @@
 #include "config.hpp"
+#include "drill.hpp"
 #include "mesh.hpp"
 #include "routing.hpp"
 #include "wire.hpp"
@@ -212,6 +213,14 @@ void economy() {
     CHECK(s.select(p, economical, t).primary == 3);
     p[0].live = true;
     CHECK(s.select(p, economical, t + Millis{3000}).primary == 1);
+    // Failure of a shared first hop and failure of a shared middle
+    // hop are two distinct events, even if one path crosses both.
+    p[0].domains = {"same", "middle"};
+    p[1].domains = {"same"};
+    p[2].domains = {"other", "middle"};
+    auto risks = shared_domains(p);
+    std::ranges::sort(risks);
+    CHECK((risks == std::vector<Mask>{3, 5}));
 }
 
 Config parse(const std::string& content) {

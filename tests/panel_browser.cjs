@@ -147,6 +147,14 @@ async function verify(demo, root) {
       await visible("活跃会话");
       await visible("双发");
       await capture("services");
+      await view("diagnosis");
+      await visible("故障预演");
+      await visible("原路仍通");
+      for (const width of widths) {
+        await checkWidth(width);
+        if ([390, 1120].includes(width)) await capture("diagnosis-" + width);
+      }
+      await checkWidth(1120);
       await view("traffic");
       await page.waitForSelector("svg.graph");
       await capture("rates");
@@ -179,6 +187,11 @@ async function verify(demo, root) {
       await view("traffic");
       await visible("已暂停");
       await page.waitForSelector(".quota-item progress");
+      await view("diagnosis");
+      await visible("流量包暂停");
+      await visible("没有接替线路");
+      await capture("diagnosis-quota");
+      await view("traffic");
       await checkWidth(320);
       await checkWidth(1120);
       await click("调整…");
@@ -279,6 +292,7 @@ async function verify(demo, root) {
         await visible("已删除 文件测试");
         await ready();
         await view("tunnel");
+        assert.equal(await page.inputValue("#t-policy"), "economy");
         await page.fill("#t-port", String(port));
         await page.fill("#t-destination", String(dest));
         await page.fill("#t-name", "本机双路");
@@ -390,6 +404,16 @@ async function verify(demo, root) {
           await visible("本机 127.0.0.1:" + newPort);
           await click("隐藏 IP");
           await echo("replaced");
+          await view("services");
+          await visible("省流补发");
+          await visible("补发候选");
+          await view("traffic");
+          await visible("随包确认");
+          await view("diagnosis");
+          await visible("省流补发");
+          await visible("最近换路");
+          await capture("economy-live");
+          await view("paths");
           await checkWidth(320);
           await checkWidth(1280);
         } finally {

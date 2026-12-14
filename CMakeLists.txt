@@ -47,6 +47,7 @@ add_library(flayer_core
     src/fast.c
     src/carrier.cpp
     src/config.cpp
+    src/drill.cpp
     src/mesh.cpp
     src/segments.cpp
     src/keys.cpp
@@ -131,7 +132,7 @@ if(BUILD_TESTING)
                  "${CMAKE_CURRENT_SOURCE_DIR}/tests/layers.py" "$<TARGET_FILE:flayer>" ${protocol} roaming)
         set_tests_properties(client_${protocol} PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
     endforeach()
-    foreach(scenario IN ITEMS direct via panel menu relay ip_quality udp_startup tunnels quotas kernel xdp publisher subscriptions recovery path_cost)
+    foreach(scenario IN ITEMS direct via panel menu relay ip_quality udp_startup tunnels quotas kernel xdp publisher subscriptions recovery path_cost drill)
         add_test(NAME ${scenario}
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/${scenario}.py"
                     "$<TARGET_FILE:flayer>")
@@ -158,7 +159,7 @@ if(BUILD_TESTING)
 endif()
 install(TARGETS flayer RUNTIME DESTINATION bin)
 foreach(resource IN ITEMS
-    panel/budget.py panel/control.py panel/demo.py panel/monitor.py panel/sessions.py panel/tunnels.py panel/run.py panel/terminal.py
+    panel/budget.py panel/control.py panel/demo.py panel/diagnostics.py panel/monitor.py panel/sessions.py panel/tunnels.py panel/run.py panel/terminal.py
     panel/app.js panel/budget.js panel/subscriptions.js panel/tunnels.js panel/style.css panel/index.html assets/icon.svg)
     configure_file("${resource}" "share/flayer/${resource}" COPYONLY)
     get_filename_component(folder "${resource}" DIRECTORY)

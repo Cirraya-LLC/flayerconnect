@@ -1,5 +1,6 @@
 #include "forward.hpp"
 #include "addresses.hpp"
+#include "drill.hpp"
 #include "kernel.hpp"
 
 #include <algorithm>
@@ -49,6 +50,7 @@ Forwarder::Forwarder(Loop& io, const Config& cfg)
             links_.back()->enable(false);
     }
     table_.configure(paths_);
+    domains_ = shared_domains(paths_);
     refresh_quotas();
     next_interfaces_ = Clock::now() + Millis{1000};
     for (const auto& [id, address] : cfg_.services)
@@ -237,6 +239,7 @@ void Forwarder::reconfigure(Config&& next) {
         }
     }
     table_.configure(paths_);
+    domains_ = shared_domains(paths_);
     rank_dirty_ = true;
     cfg_ = std::move(next);
     refresh_quotas();
@@ -895,6 +898,7 @@ void Forwarder::report_route(const Route& r, const Address& client) const {
     std::cout << "session flow=" << r.id << " service=" << r.policy.service
               << " mode=" << mode_name(r.policy.mode) << " main_path=" << +r.choice.primary
               << " copy_path=" << +r.choice.backup << " selected_mask=" << r.choice.mask();
+    std::cout << " allowed_mask=" << (r.policy.allowed & enabled_ & ~paused_ & ~peer_paused_);
     if (r.previous)
         std::cout << " from_path=" << +r.previous << " reason=" << r.reason
                   << " switches=" << r.switches;
@@ -912,6 +916,8 @@ void Forwarder::report_route(const Route& r, const Address& client) const {
 
 void Forwarder::report() const {
     report_flows();
+    for (const auto mask : domains_)
+        std::cout << "risk paths=" << mask << '\n';
     quotas_.report(std::cout);
     for (const auto& [id, stats] : ports_)
         std::cout << "service id=" << id << " active=" << stats.active << " opened=" << stats.opened

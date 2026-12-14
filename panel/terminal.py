@@ -244,7 +244,7 @@ def segment_info(n):
     if not n.get("segment"):
         print("尚无分段质量记录。")
         return
-    print("分段质量    线路 / 区段 / 往返 / 抖动 / 探测丢失")
+    print("分段质量    线路 / 区段 / 往返 / 抖动 / 探测丢失 / 较基线")
     for s in n["segment"]:
         link = hop_name(n, s["from"]) + " → " + hop_name(n, s["to"])
         stats = (
@@ -252,6 +252,8 @@ def segment_info(n):
             if s["known"]
             else "待测"
         )
+        if "delta_ms" in s:
+            stats += f"   {s['delta_ms']:+.1f} ms"
         print(f"  {s['id']}.{s['hop']}   {link}   {stats}")
 
 
@@ -583,11 +585,68 @@ def traffic(n):
         )
 
 
+def diagnosis(n):
+    print("\n运行诊断    使用本机已有记录，不向线路发送测试数据。")
+    for row in n["diagnostics"]:
+        print(f"  {row['label']}  {row['item']}    {safe(row['detail'])}")
+    if n["role"] not in ("entry", "exit") or n["status"] != "running":
+        return
+    print("\n故障预演    每次只停用一项，实际线路保持运行。")
+    if not n["drills"]:
+        print("  有正在选路的会话时显示预演结果。")
+        return
+    for case in n["drills"]:
+        print(
+            f"  {case['cause']} {case['paths']}    涉及 {case['affected']}  原路仍通 {case['staying']}  需备用 {case['standby']}  无路 {case['blocked']}"
+        )
+        if case["candidates"]:
+            print(f"    剩余候选合计 {case['candidates']}")
+        if case["services"]:
+            print(f"    存在断路风险的服务 {case['services']}")
+    print("  只计算当前授权和在线状态。未验证切换速度、目标服务或备用带宽。")
+
+
+def offline_drill(binary):
+    path = local_path("入口配置文件或部署目录")
+    ip = address("要预演的客户来源 IP")
+    service = integer("指定服务编号，0 预演全部", 0, 65535, 0)
+    result = run_tool(binary, "drill", path, ip, *([service] if service != "0" else []))
+    print("离线故障预演    按配置假设各路健康且额度充足，不发探测。")
+    kinds = {"path": "单条线路", "domain": "同一故障域", "quota": "共享流量包"}
+    tiers = {"regular": "普通", "standby": "备用", "none": "无路"}
+    for line in result.splitlines():
+        key, *values = line.split()
+        row = dict(v.split("=", 1) for v in values if "=" in v)
+        if key == "service":
+            mode = MODE.get(row["mode"], "来源未获授权")
+            print(f"服务 {int(row['id']) or '默认'}  端口 {row['port']}  {mode}")
+        elif key == "fail":
+            choices = row["candidates"]
+            tier = tiers[row["use"]]
+            print(
+                f"  停用{kinds[row['cause']]} {row['remove']}    {tier} {choices if choices != 'none' else ''}"
+            )
+        elif key == "coverage":
+            if row["state"] == "blocked":
+                print("  无符合来源规则和授权范围的可用路径。")
+            else:
+                print(f"  共 {row['trials']} 种情况，{row['no_path']} 种无路可走。")
+
+
 def events(n):
     for row in reversed(n["events"]):
         stamp = time.strftime("%H:%M:%S", time.localtime(row["time"] / 1000))
         line = f"   线路 {row['id']}" if row["id"] else ""
-        print(stamp + "  " + EVENT.get(row["kind"], safe(row["kind"])) + line)
+        description = row.get("description")
+        print(
+            stamp
+            + "  "
+            + (
+                safe(description)
+                if description
+                else EVENT.get(row["kind"], safe(row["kind"])) + line
+            )
+        )
     if not n["events"]:
         print("尚无事件。")
 
@@ -859,6 +918,7 @@ def manage(console, standalone=False, current=""):
             actions["9"] = "校验 8 次"
         actions.update(
             {
+                "d": "运行诊断与预演",
                 "h": "硬件信息",
                 "w": "实时观察",
                 "r": "刷新",
@@ -879,7 +939,7 @@ def manage(console, standalone=False, current=""):
             + ("b 流量包    " if "b" in actions else "")
             + ("p 订阅与分段质量    " if "p" in actions else "")
             + ("u 检查更新    " if "u" in actions else "")
-            + "h 硬件信息    w 实时观察    回车刷新    0 "
+            + "d 运行诊断与预演    h 硬件信息    w 实时观察    回车刷新    0 "
             + actions["0"]
         )
         key = None
@@ -901,6 +961,8 @@ def manage(console, standalone=False, current=""):
                 traffic(n)
             elif key == "5":
                 events(n)
+            elif key == "d":
+                diagnosis(n)
             elif key == "6":
                 console.action({"node": current, "action": "reload"})
                 print("配置已重载。")
@@ -1308,7 +1370,8 @@ def tools_menu(binary):
     print(
         "4 计算多跳路径    5 查看来源选路规则    6 生成业务密钥    7 本机 IP    0 返回"
     )
-    key = choice("选择", list("12345670"))
+    print("8 离线故障预演")
+    key = choice("选择", list("123456780"))
     if key == "0":
         return
     if key == "2":
@@ -1321,6 +1384,8 @@ def tools_menu(binary):
         print("已创建密钥。请在仓库外保管，只交给对应的两端。")
     elif key == "7":
         show_interfaces(binary)
+    elif key == "8":
+        offline_drill(binary)
     else:
         path = local_path("配置文件路径")
         run_tool(binary, "check", path)

@@ -483,8 +483,7 @@ void Quota::report(std::ostream& output, Mask paths, bool detail) {
                                    : "both")
            << " day=" << p.day << " offset=" << p.offset << " next_reset=" << p.next
            << " source=" << (*p.device ? "interface" : "paths");
-    if (detail)
-        output << " revision=" << q.revision;
+    output << " revision=" << q.revision;
     if (detail && *p.device)
         output << " interface=" << p.device;
     output << '\n';

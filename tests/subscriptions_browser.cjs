@@ -87,11 +87,17 @@ async function verify(browser, installed) {
       }
     }
     await page.setViewportSize({ width: 1280, height: 920 });
+    await view("diagnosis");
+    await see("当前状态");
+    await see("节点池");
     if (installed) {
+      await see("检查失败");
+      await view("pools");
       await page.locator("#power").click();
       await page.locator("#confirm").click();
       await page.locator('[data-subscription="lab"]').waitFor();
     } else {
+      await see("分段测量");
       await view("graph");
       await panel.locator("svg").waitFor();
       await see("分段质量");

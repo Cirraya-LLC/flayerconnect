@@ -28,13 +28,14 @@ function segmentTable(n, path = 0) {
   if (!samples.length) return "";
   return table(
     path ? "线路 " + path + " 的分段质量" : "分段质量",
-    ["线路", "区段", "往返", "抖动", "探测丢失"],
+    ["线路", "区段", "往返", "抖动", "探测丢失", "较基线"],
     samples.map((s) => [
       format(s.id),
       esc(hopName(n, s.from) + " → " + hopName(n, s.to)),
       s.known ? ms(s.rtt_ms) : badge("待测", "muted"),
       s.known ? ms(s.jitter_ms) : "—",
       s.known ? esc(loss(s.loss)) : "—",
+      s.delta_ms == null ? "—" : (s.delta_ms > 0 ? "+" : "") + ms(s.delta_ms),
     ]),
     "",
     "medium",

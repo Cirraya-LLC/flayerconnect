@@ -183,10 +183,11 @@ const views = {
   services: "服务与会话",
   graph: "路径拓扑",
   traffic: "流量统计",
+  diagnosis: "运行诊断",
   events: "事件记录",
   hardware: "硬件信息",
 };
-const connectionViews = ["limits", "paths", "services", "graph", "traffic"];
+const connectionViews = ["limits", "paths", "services", "graph", "traffic", "diagnosis"];
 const supportsPaths = (n) => n && ["entry", "exit"].includes(n.role);
 const hidden = (id, hide) => {
   byId(id).hidden = Boolean(hide);
@@ -706,7 +707,60 @@ function traffic(n) {
     })
   );
 }
+function diagnosis(n) {
+  const items = n.diagnostics
+    .map(
+      (row) =>
+        "<li>" +
+        badge(row.label, row.level === "error" ? "bad" : row.level) +
+        "<strong>" +
+        esc(row.item) +
+        "</strong><span>" +
+        esc(row.detail) +
+        "</span></li>",
+    )
+    .join("");
+  let html = box("当前状态", '<ul class="findings">' + items + "</ul>");
+  if (!supportsPaths(n) || !running(n)) return html;
+  const headers = [
+    "模拟停用",
+    "无路会话",
+    "风险服务",
+    "剩余候选",
+    "涉及会话",
+    "原路仍通",
+    "需备用",
+  ];
+  html += table(
+    "故障预演",
+    headers,
+    n.drills.map((r) =>
+      [
+        esc(r.cause + " " + r.paths),
+        badge(r.blocked, r.blocked ? "warn" : "good"),
+        esc(r.services || "—"),
+        esc(r.candidates || "—"),
+        r.affected,
+        r.staying,
+        r.standby,
+      ].map(
+        (text, i) =>
+          '<span class="drill-label" aria-hidden="true">' + headers[i] + "</span>" + text,
+      ),
+    ),
+    "有正在选路的会话时显示预演结果。",
+    "drills",
+  );
+  return (
+    html +
+    hint(
+      "按当前授权和在线状态逐项预演，不会停线或发送测试数据。剩余候选还需满足每个会话的规则，切换时间、带宽和目标服务另行验证。",
+    )
+  );
+}
+
 function view(n) {
+  if (page === "diagnosis") return diagnosis(n);
   if (page === "pools") return subscriptionView(n);
   if (page === "hardware") {
     const c = model.hardware;
@@ -733,11 +787,12 @@ function view(n) {
         clock(e.time),
         e.id || "—",
         badge(
-          actions[e.kind] || e.kind,
+          e.description || actions[e.kind] || e.kind,
           /down|failed|expired|exhausted|rejected/.test(e.kind) ? "warn" : "",
         ),
       ]),
       "尚无事件",
+      "events",
     );
   if (!running(n))
     return box(

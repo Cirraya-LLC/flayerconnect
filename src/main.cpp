@@ -1,5 +1,6 @@
 #include "addresses.hpp"
 #include "console.hpp"
+#include "drill.hpp"
 #include "kernel.hpp"
 #include "mesh.hpp"
 #include "permit.hpp"
@@ -27,6 +28,7 @@ constexpr auto usage =
     "       flayer keygen KEY | id KEY | check CONFIG | run CONFIG\n"
     "       flayer forward tcp|udp|both LISTEN TARGET [SOURCE_CIDRS]\n"
     "       flayer explain CONFIG SOURCE_IP [SERVICE_ID]\n"
+    "       flayer drill CONFIG SOURCE_IP [SERVICE_ID]\n"
     "       flayer quota create FILE LIMIT | update FILE [OPTIONS] | show FILE\n"
     "       flayer plan MESH_FILE\n"
     "       flayer pool init PROFILE MESH DIRECTORY | pool stage DIRECTORY MESH [REVISION]\n"
@@ -127,10 +129,10 @@ int main(int argc, char** argv) {
                           << '\n';
             return 0;
         }
-        if (action == "explain" && (argc == 4 || argc == 5)) {
+        if ((action == "explain" || action == "drill") && (argc == 4 || argc == 5)) {
             auto cfg = load_config(argv[2]);
             if (cfg.role != Role::entry)
-                throw std::runtime_error("explain expects an entry");
+                throw std::runtime_error(std::string(action) + " expects an entry");
             ServiceId id = 0;
             if (argc == 5) {
                 std::string_view s(argv[4]);
@@ -139,6 +141,10 @@ int main(int argc, char** argv) {
                     throw std::runtime_error("invalid service ID");
             }
             const auto ip = asio::ip::make_address(argv[3]);
+            if (action == "drill") {
+                drill(cfg, ip, id, std::cout);
+                return 0;
+            }
             auto policy = cfg.policy_for(ip, id);
             if (policy && !(policy->allowed &= cfg.eligible()))
                 policy.reset();
