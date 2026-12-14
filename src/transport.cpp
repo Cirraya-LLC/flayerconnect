@@ -1,4 +1,5 @@
 #include "transport.hpp"
+#include "mesh.hpp"
 
 #include <asio/read.hpp>
 #include <asio/write.hpp>
@@ -199,7 +200,7 @@ private:
     Ptr pipe_;
 };
 
-class UdpRelay final : public Service {
+class UdpRelay final : public Relay {
 public:
     UdpRelay(Loop& io, const Config& c)
         : socket_(io, udp_endpoint(c.listen)), left_(udp_endpoint(c.left)),
@@ -210,15 +211,24 @@ public:
     void report() const override {
         std::cout << "summary relayed=" << relayed_ << " rejected=" << rejected_ << '\n';
     }
+    void configure(const Leg& leg) override {
+        enabled_ = leg.active;
+        left_ = udp_endpoint(leg.left);
+        right_ = udp_endpoint(leg.right);
+    }
+    std::uint64_t forwarded_bytes() const override { return bytes_; }
 
 private:
     void receive() {
         socket_.async_receive_from(asio::buffer(buf_), from_, [this](Error ec, std::size_t n) {
-            if (!ec && (from_ == left_ || from_ == right_) && n >= overhead && n < buf_.size()) {
+            if (enabled_ && !ec && (from_ == left_ || from_ == right_) && n >= overhead &&
+                n < buf_.size()) {
                 socket_.send_to(asio::buffer(buf_.data(), n), from_ == left_ ? right_ : left_, 0,
                                 ec);
-                if (!ec)
+                if (!ec) {
                     ++relayed_;
+                    bytes_ += n;
+                }
             } else
                 ++rejected_;
             if (ec != asio::error::operation_aborted)
@@ -229,9 +239,11 @@ private:
     Udp::endpoint left_, right_, from_;
     std::array<Byte, max_wire(Protocol::udp) + 1> buf_{};
     std::uint64_t relayed_ = 0, rejected_ = 0;
+    std::uint64_t bytes_ = 0;
+    bool enabled_ = true;
 };
 
-class TcpRelay final : public Service {
+class TcpRelay final : public Relay {
     struct Pair {
         Pair(Tcp::socket client, Loop& io) : left(std::move(client)), right(io) {}
         Tcp::socket left, right;
@@ -242,17 +254,38 @@ class TcpRelay final : public Service {
 public:
     TcpRelay(Loop& io, const Config& c)
         : io_(io), acceptor_(io, tcp_endpoint(c.listen)), peer_(c.left.address),
-          target_(tcp_endpoint(c.right)) {
+          target_(tcp_endpoint(c.right)), source_(c.listen.address),
+          pin_source_(c.role == Role::transit) {
         accept();
     }
     void report() const override { std::cout << "summary bytes=" << bytes_ << '\n'; }
+    void configure(const Leg& leg) override {
+        const auto next = tcp_endpoint(leg.right);
+        if (pair_ && (!leg.active || next != target_ || peer_ != leg.left.address))
+            close(pair_);
+        enabled_ = leg.active;
+        peer_ = leg.left.address;
+        target_ = next;
+    }
+    std::uint64_t forwarded_bytes() const override { return bytes_; }
 
 private:
     void accept() {
         acceptor_.async_accept([this](Error ec, Tcp::socket sock) {
-            if (!ec && !pair_ && sock.remote_endpoint(ec).address() == peer_ && !ec) {
+            if (enabled_ && !ec && !pair_ && sock.remote_endpoint(ec).address() == peer_ && !ec) {
                 pair_ = std::make_shared<Pair>(std::move(sock), io_);
+                if (pin_source_) {
+                    pair_->right.open(target_.protocol(), ec);
+                    if (!ec)
+                        pair_->right.bind({source_, 0}, ec);
+                    if (ec) {
+                        close(pair_);
+                        return accept();
+                    }
+                }
                 pair_->right.async_connect(target_, [this, p = pair_](Error error) {
+                    if (p != pair_)
+                        return;
                     if (error)
                         return close(p);
                     p->left.set_option(Tcp::no_delay(true), error);
@@ -295,6 +328,8 @@ private:
     Tcp::acceptor acceptor_;
     Address peer_;
     Tcp::endpoint target_;
+    Address source_;
+    bool pin_source_, enabled_ = true;
     Ptr pair_;
     std::uint64_t bytes_ = 0;
 };
@@ -306,7 +341,7 @@ std::unique_ptr<Transport> connect_link(Loop& io, const Config& c, const Link& l
         return std::make_unique<UdpLink>(io, link, std::move(receiver));
     return std::make_unique<TcpLink>(io, c, link, std::move(receiver));
 }
-std::unique_ptr<Service> make_relay(Loop& io, const Config& c) {
+std::unique_ptr<Relay> make_relay(Loop& io, const Config& c) {
     if (c.protocol == Protocol::udp)
         return std::make_unique<UdpRelay>(io, c);
     return std::make_unique<TcpRelay>(io, c);

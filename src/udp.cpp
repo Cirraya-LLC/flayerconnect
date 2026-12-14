@@ -180,7 +180,7 @@ private:
 };
 } // namespace
 
-std::unique_ptr<Service> make_udp_forwarder(Loop& io, const Config& c) {
+std::unique_ptr<Tunnel> make_udp_forwarder(Loop& io, const Config& c) {
     return std::make_unique<UdpForwarder>(io, c);
 }
 } // namespace flayer

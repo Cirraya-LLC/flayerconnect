@@ -12,6 +12,8 @@ Forwarder::Forwarder(Loop& io, const Config& cfg)
         health_.emplace_back(cfg.interval);
         links_.push_back(connect_link(
             io, cfg, l, {[this, i](auto b) { return incoming(i, b); }, [this, i] { down(i); }}));
+        if (!l.available)
+            links_.back()->enable(false);
     }
     enabled_ = cfg_.mask();
     for (const auto& [id, address] : cfg_.services)
@@ -45,10 +47,32 @@ void Forwarder::sent(ServiceId id, std::size_t bytes) {
     ports_.at(id).sent += bytes;
 }
 
+void Forwarder::change_link(std::size_t i, const Link& link) {
+    auto& original = cfg_.links[i];
+    if (link.peer == original.peer && link.available == original.available &&
+        original.path.chain == link.path.chain)
+        return;
+    down(i);
+    links_[i]->set_peer(link.peer);
+    links_[i]->enable(link.available && (enabled_ & bit(link.path.id)));
+    original.peer = link.peer;
+    original.available = link.available;
+    paths_[i].loss = paths_[i].rtt_ms = 0;
+    warmup_probes_ = 4;
+    std::cout << "path-replaced id=" << +link.path.id << " available=" << link.available << '\n';
+}
+
+void Forwarder::relocate(const std::vector<Link>& links) {
+    for (std::size_t i = 0; i < paths_.size(); ++i)
+        change_link(i, links.at(i));
+    tick(Clock::now());
+}
+
 void Forwarder::reconfigure(Config&& next) {
     if (cfg_.role != next.role || cfg_.protocol != next.protocol ||
-        cfg_.numbered() != next.numbered() || cfg_.interval != next.interval ||
-        cfg_.key != next.key || cfg_.permit != next.permit || cfg_.mask() != next.mask())
+        cfg_.mesh_file != next.mesh_file || cfg_.numbered() != next.numbered() ||
+        cfg_.interval != next.interval || cfg_.key != next.key || cfg_.permit != next.permit ||
+        cfg_.mask() != next.mask())
         throw std::runtime_error("tunnel identity, probe-ms and path IDs require a restart");
     if (Codec(next.key, next.protocol, next.role, next.numbered()).service_id() !=
         codec_.service_id())
@@ -69,16 +93,10 @@ void Forwarder::reconfigure(Config&& next) {
     remap(next);
     for (std::size_t i = 0; i < paths_.size(); ++i) {
         const auto& link = next.links[i];
-        if (link.peer != cfg_.links[i].peer) {
-            // The local port, path ID and accumulated traffic stay put. Only
-            // a fresh response from the new peer can put this link back in use.
-            down(i);
-            links_[i]->set_peer(link.peer);
-            paths_[i].loss = paths_[i].rtt_ms = 0;
-            warmup_probes_ = 4;
-            std::cout << "path-replaced id=" << +link.path.id << '\n';
-        }
+        change_link(i, link);
         paths_[i].domain = link.path.domain;
+        paths_[i].domains = link.path.domains;
+        paths_[i].chain = link.path.chain;
         paths_[i].penalty_ms = link.path.penalty_ms;
         paths_[i].standby = link.path.standby;
         paths_[i].weight = link.path.weight;
@@ -169,7 +187,7 @@ std::size_t Forwarder::wire_bytes(std::size_t size) const {
 // The cap is local to this process and covers encrypted records, including
 // probes and the stream length prefix. It is not an estimate of provider billing.
 bool Forwarder::room(std::size_t i, std::size_t size) {
-    if (!(enabled_ & bit(paths_[i].id)))
+    if (!cfg_.links[i].available || !(enabled_ & bit(paths_[i].id)))
         return false;
     auto& usage = usage_[i];
     if (usage.exhausted)
@@ -240,7 +258,7 @@ bool Forwarder::incoming(std::size_t i, std::span<const Byte> packet) {
     check_expiry();
     auto& path = paths_[i];
     usage_[i].rx += wire_bytes(packet.size());
-    if (!(enabled_ & bit(path.id))) {
+    if (!cfg_.links[i].available || !(enabled_ & bit(path.id))) {
         ++rejected_;
         return false;
     }
@@ -399,7 +417,10 @@ void Forwarder::report() const {
                   << " live=" << path.live << " standby=" << path.standby
                   << " rtt_ms=" << path.rtt_ms << " loss=" << path.loss
                   << " penalty_ms=" << path.penalty_ms << " score=" << path.score()
-                  << " weight=" << path.weight << '\n';
+                  << " weight=" << path.weight << " available=" << cfg_.links[i].available;
+        if (!path.chain.empty())
+            std::cout << " chain=" << path.chain;
+        std::cout << '\n';
         std::cout << "traffic id=" << +path.id << " tx_bytes=" << usage.tx
                   << " rx_bytes=" << usage.rx << " exhausted=" << usage.exhausted
                   << " tx_probe_bytes=" << usage.probes
@@ -412,7 +433,7 @@ void Forwarder::report() const {
               << " rejected=" << rejected_ << " invalid=" << invalid_ << '\n';
 }
 
-std::unique_ptr<Service> make_forwarder(Loop& io, const Config& c) {
+std::unique_ptr<Tunnel> make_forwarder(Loop& io, const Config& c) {
     if (c.protocol == Protocol::udp)
         return make_udp_forwarder(io, c);
     return make_tcp_forwarder(io, c);

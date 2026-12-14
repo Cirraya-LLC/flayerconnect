@@ -1,0 +1,339 @@
+#include "mesh.hpp"
+#include "transport.hpp"
+
+#include <algorithm>
+#include <asio/steady_timer.hpp>
+#include <cstring>
+#include <iostream>
+
+namespace flayer {
+namespace {
+using namespace std::chrono_literals;
+using Signature = std::array<Byte, crypto_sign_BYTES>;
+using Identity = Secret<crypto_sign_SECRETKEYBYTES>;
+using Tag = std::array<Byte, 4>;
+constexpr Tag magic{'F', 'M', 'D', 1};
+constexpr Byte offer = 1, challenge = 2, proof = 3;
+
+// All fields are byte strings. Only the node with the configured public key
+// can sign offers and answer a challenge from the advertised UDP source.
+struct Notice {
+    Tag tag = magic;
+    Byte type = 0, receiver = 0, protocol = 0;
+    Epoch network{};
+    NodeKey key{};
+    Epoch token{}, cookie{};
+    Signature signature{};
+};
+static_assert(sizeof(Notice) == 151 && offsetof(Notice, signature) == 87);
+
+struct Pending {
+    Epoch token, cookie;
+    Endpoint source;
+    Time expires;
+};
+
+Endpoint base(const Config& cfg) {
+    return cfg.role == Role::transit ? cfg.listen : cfg.mesh->nodes.at(cfg.self).base;
+}
+
+std::unique_ptr<Identity> load_identity(const Config& cfg) {
+    if (cfg.identity.empty())
+        return {};
+    auto identity = std::make_unique<Identity>();
+    read_key(cfg.identity, identity->bytes);
+    NodeKey pub{};
+    Identity derived;
+    if (crypto_sign_seed_keypair(pub.data(), derived.bytes.data(), identity->bytes.data()) ||
+        pub != cfg.mesh->nodes.at(cfg.self).key ||
+        sodium_memcmp(derived.bytes.data(), identity->bytes.data(), identity->bytes.size()))
+        throw std::runtime_error("wrong discovery identity");
+    return identity;
+}
+
+class MeshService final : public Service {
+public:
+    MeshService(Loop& io, Config cfg)
+        : cfg_(std::move(cfg)), identity_(load_identity(cfg_)),
+          control_(io, udp_endpoint(base(cfg_))), poll_(io) {
+        control_.non_blocking(true);
+        if (cfg_.role == Role::transit) {
+            Config leg;
+            leg.role = Role::transit;
+            leg.protocol = cfg_.protocol;
+            for (unsigned i = 1; i <= cfg_.mesh->slots; ++i) {
+                leg.listen = slot(base(cfg_), static_cast<PathId>(i));
+                relays_.push_back(make_relay(io, leg));
+            }
+            configure_relays();
+        } else
+            tunnel_ = make_forwarder(io, cfg_);
+        update_topology();
+        receive();
+        pulse();
+    }
+
+    void report() const override {
+        std::cout << "mesh node=" << cfg_.self << " routes=" << cfg_.mesh->routes.size()
+                  << " slots=" << cfg_.mesh->slots << " learned=" << locations_.size()
+                  << " control_tx_bytes=" << tx_ << " control_rx_bytes=" << rx_
+                  << " refused=" << rejected_ << '\n';
+        if (tunnel_) {
+            tunnel_->report();
+            return;
+        }
+        std::uint64_t total = 0;
+        for (std::size_t i = 0; i < relays_.size(); ++i) {
+            const auto bytes = relays_[i]->forwarded_bytes();
+            total += bytes;
+            if (legs_[i].active || bytes)
+                std::cout << "transit id=" << i + 1 << " active=" << legs_[i].active
+                          << " bytes=" << bytes << '\n';
+        }
+        std::cout << "summary bytes=" << total << '\n';
+    }
+
+    void reconfigure(Config&& next) override {
+        if (!next.mesh || next.mesh_file != cfg_.mesh_file || next.role != cfg_.role ||
+            next.protocol != cfg_.protocol || next.self != cfg_.self || base(next) != base(cfg_) ||
+            next.mesh->slots != cfg_.mesh->slots || next.identity != cfg_.identity)
+            throw std::runtime_error("mesh identity, base and slot count require a restart");
+        const bool changed = next.mesh->digest != cfg_.mesh->digest;
+        auto identity = load_identity(next);
+        if (tunnel_) {
+            locate_links(next, changed ? Locations{} : locations_);
+            tunnel_->reconfigure(Config(next));
+        }
+        if (changed) {
+            pending_.clear();
+            expires_.clear();
+            locations_.clear();
+        }
+        cfg_ = std::move(next);
+        identity_ = std::move(identity);
+        if (!tunnel_)
+            configure_relays();
+        update_topology();
+    }
+
+private:
+    void update_topology() {
+        neighbors_ = cfg_.mesh->adjacent(cfg_.self);
+        Error ec;
+        stamp_ = std::filesystem::last_write_time(cfg_.mesh_file, ec);
+        next_offer_ = {};
+        for (const auto& route : cfg_.mesh->routes)
+            std::cout << "circuit id=" << +route.path.id << " chain=" << route.path.chain
+                      << " penalty_ms=" << route.path.penalty_ms
+                      << " standby=" << route.path.standby << '\n';
+    }
+
+    void configure_relays() {
+        legs_ = transit_legs(cfg_, locations_);
+        for (std::size_t i = 0; i < relays_.size(); ++i)
+            relays_[i]->configure(legs_[i]);
+    }
+
+    void refresh() {
+        if (tunnel_) {
+            locate_links(cfg_, locations_);
+            tunnel_->relocate(cfg_.links);
+        } else
+            configure_relays();
+    }
+
+    void watch() {
+        Error ec;
+        const auto stamp = std::filesystem::last_write_time(cfg_.mesh_file, ec);
+        if (ec || stamp == stamp_)
+            return;
+        stamp_ = stamp;
+        // Reload only the topology. A file edit must not silently apply
+        // unrelated, unfinished changes to local service bindings or ACLs.
+        try {
+            auto next = cfg_;
+            next.links.clear();
+            if (next.identity.empty() && next.role == Role::transit)
+                next.listen = {};
+            configure_mesh(next, {});
+            if (next.mesh->slots != cfg_.mesh->slots)
+                throw std::runtime_error("slot count changed");
+            for (std::size_t i = 0; i < next.links.size(); ++i) {
+                auto& link = next.links[i];
+                link.tx_limit = cfg_.links[i].tx_limit;
+                link.path.weight = cfg_.links[i].path.weight;
+                link.path.standby |= bool(next.standby_mask & bit(link.path.id));
+            }
+            reconfigure(std::move(next));
+            std::cout << "mesh-updated\n";
+        } catch (const std::exception& e) {
+            std::cerr << "mesh-rejected " << e.what() << '\n';
+        }
+    }
+
+    Byte index(const std::string& name) const {
+        return static_cast<Byte>(
+            std::distance(cfg_.mesh->nodes.begin(), cfg_.mesh->nodes.find(name)));
+    }
+
+    void send(Notice& n, const Endpoint& to) {
+        if (n.type != challenge)
+            crypto_sign_detached(n.signature.data(), nullptr, reinterpret_cast<const Byte*>(&n),
+                                 offsetof(Notice, signature), identity_->bytes.data());
+        else
+            n.signature = {};
+        Error ec;
+        const auto sent = control_.send_to(asio::buffer(&n, sizeof(n)), udp_endpoint(to), 0, ec);
+        if (!ec)
+            tx_ += sent;
+    }
+
+    void announce() {
+        Notice n;
+        n.type = offer;
+        n.network = cfg_.mesh->digest;
+        n.protocol = static_cast<Byte>(cfg_.protocol);
+        n.key = cfg_.mesh->nodes.at(cfg_.self).key;
+        n.token = last_token_ = random_epoch();
+        for (const auto& name : neighbors_) {
+            n.receiver = index(name);
+            send(n, cfg_.mesh->nodes.at(name).base);
+        }
+    }
+
+    void pulse() {
+        const auto now = Clock::now();
+        if (now >= next_watch_) {
+            watch();
+            next_watch_ = now + 1s;
+        }
+        if (identity_ && now >= next_offer_) {
+            announce();
+            next_offer_ = now + cfg_.mesh->discovery_interval;
+        }
+        bool expired = false;
+        for (auto it = expires_.begin(); it != expires_.end();) {
+            if (now < it->second) {
+                ++it;
+                continue;
+            }
+            std::cout << "node-down name=" << it->first << '\n';
+            locations_.erase(it->first);
+            it = expires_.erase(it);
+            expired = true;
+        }
+        if (expired)
+            refresh();
+        poll_.expires_after(std::min(250ms, cfg_.mesh->discovery_interval / 2));
+        poll_.async_wait([this](Error ec) {
+            if (!ec)
+                pulse();
+        });
+    }
+
+    bool challenge_received(Notice& n, const Endpoint& source) {
+        if (n.type != challenge || n.token != last_token_ || n.cookie == Epoch{} ||
+            n.key != cfg_.mesh->nodes.at(cfg_.self).key)
+            return false;
+        for (const auto& name : neighbors_) {
+            if (index(name) != n.receiver || cfg_.mesh->nodes.at(name).base != source)
+                continue;
+            n.type = proof;
+            send(n, source);
+            return true;
+        }
+        return false;
+    }
+
+    bool resolve(Notice& n, const Endpoint& source) {
+        if (n.tag != magic || n.network != cfg_.mesh->digest ||
+            n.protocol != static_cast<Byte>(cfg_.protocol))
+            return false;
+        if (identity_)
+            return challenge_received(n, source);
+        if (n.receiver != index(cfg_.self) || (n.type != offer && n.type != proof) ||
+            conflicts(*cfg_.mesh, source))
+            return false;
+        for (const auto& [id, service] : cfg_.services)
+            if (service.address == source.address && service.port >= source.port &&
+                service.port <= source.port + cfg_.mesh->slots)
+                return false;
+        for (const auto& name : neighbors_) {
+            const auto& node = cfg_.mesh->nodes.at(name);
+            if (!node.allowed || n.key != node.key || !node.allowed->matches(source.address))
+                continue;
+            if (crypto_sign_verify_detached(n.signature.data(), reinterpret_cast<const Byte*>(&n),
+                                            offsetof(Notice, signature), node.key.data()))
+                return false;
+            const auto now = Clock::now();
+            if (n.type == offer) {
+                auto current = pending_.find(name);
+                if (current != pending_.end() && current->second.expires > now &&
+                    current->second.token == n.token)
+                    return false;
+                n.cookie = random_epoch();
+                pending_[name] = {n.token, n.cookie, source, now + cfg_.mesh->discovery_interval};
+                n.type = challenge;
+                send(n, source);
+                return true;
+            }
+            auto p = pending_.find(name);
+            if (p == pending_.end() || now >= p->second.expires || p->second.source != source ||
+                p->second.token != n.token || p->second.cookie != n.cookie)
+                return false;
+            pending_.erase(p);
+            for (const auto& [other, peer] : locations_)
+                if (other != name && source.address == peer.address &&
+                    source.port <= peer.port + cfg_.mesh->slots &&
+                    peer.port <= source.port + cfg_.mesh->slots)
+                    return false;
+            expires_[name] = now + cfg_.mesh->discovery_interval * 4;
+            if (!locations_.contains(name) || locations_[name] != source) {
+                locations_[name] = source;
+                std::cout << "node-up name=" << name << '\n';
+                refresh();
+            }
+            return true;
+        }
+        return false;
+    }
+
+    void receive() {
+        control_.async_receive_from(asio::buffer(buffer_), from_, [this](Error ec, std::size_t n) {
+            if (!ec) {
+                rx_ += n;
+                Notice notice;
+                if (n == sizeof(notice))
+                    std::memcpy(&notice, buffer_.data(), sizeof(notice));
+                if (n != sizeof(notice) || !resolve(notice, {from_.address(), from_.port()}))
+                    ++rejected_;
+            }
+            if (ec != asio::error::operation_aborted)
+                receive();
+        });
+    }
+
+    Config cfg_;
+    std::unique_ptr<Identity> identity_;
+    std::unique_ptr<Tunnel> tunnel_;
+    std::vector<std::unique_ptr<Relay>> relays_;
+    std::vector<Leg> legs_;
+    std::set<std::string> neighbors_;
+    std::filesystem::file_time_type stamp_{};
+    Udp::socket control_;
+    Udp::endpoint from_;
+    std::array<Byte, sizeof(Notice) + 1> buffer_{};
+    asio::steady_timer poll_;
+    Epoch last_token_{};
+    Time next_offer_{}, next_watch_{};
+    Locations locations_;
+    std::map<std::string, Pending> pending_;
+    std::map<std::string, Time> expires_;
+    std::uint64_t tx_ = 0, rx_ = 0, rejected_ = 0;
+};
+} // namespace
+
+std::unique_ptr<Service> make_mesh(Loop& io, Config cfg) {
+    return std::make_unique<MeshService>(io, std::move(cfg));
+}
+} // namespace flayer

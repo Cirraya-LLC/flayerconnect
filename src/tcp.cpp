@@ -354,7 +354,7 @@ private:
     std::map<std::uint64_t, Closed> closed_;
 };
 } // namespace
-std::unique_ptr<Service> make_tcp_forwarder(Loop& io, const Config& c) {
+std::unique_ptr<Tunnel> make_tcp_forwarder(Loop& io, const Config& c) {
     return std::make_unique<TcpForwarder>(io, c);
 }
 } // namespace flayer

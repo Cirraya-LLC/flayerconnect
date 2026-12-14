@@ -1,0 +1,359 @@
+#include "mesh.hpp"
+#include "keys.hpp"
+
+#include <algorithm>
+#include <charconv>
+#include <fstream>
+#include <queue>
+#include <sstream>
+#include <stdexcept>
+
+namespace flayer {
+namespace {
+using Error = std::runtime_error;
+using Edges = std::map<std::pair<std::string, std::string>, unsigned>;
+unsigned decimal(const std::string& s, unsigned low, unsigned high) {
+    unsigned value{};
+    const auto [end, ec] = std::from_chars(s.data(), s.data() + s.size(), value);
+    if (ec != std::errc{} || end != s.data() + s.size() || value < low || value > high)
+        throw Error("mesh integer out of range");
+    return value;
+}
+
+bool overlaps(const Endpoint& a, const Endpoint& b, unsigned slots) {
+    return a.port && b.port && a.address == b.address && a.port <= b.port + slots &&
+           b.port <= a.port + slots;
+}
+
+void parse_node(Mesh& m, const std::vector<std::string>& v) {
+    const auto& kind = v[0];
+    const bool endpoint = kind == "entry" || kind == "exit";
+    const bool dynamic = kind == "discover";
+    Node node;
+    std::string name;
+    if (endpoint && v.size() == 2) {
+        name = kind;
+        node.base = parse_endpoint(v[1]);
+    } else if (dynamic || kind == "node") {
+        const std::size_t size = dynamic ? 5 : 4;
+        if (v.size() != size && (v.size() != size + 1 || v.back() != "standby"))
+            throw Error("invalid relay declaration");
+        name = v[1];
+        node.domain = v[3];
+        node.standby = v.size() > size;
+        if (!valid_label(name) || name == "entry" || name == "exit" || !valid_label(node.domain) ||
+            node.domain == "direct")
+            throw Error("invalid node name or failure domain");
+        if (dynamic) {
+            node.allowed = parse_source(v[2]);
+            const auto& hex = v[4];
+            if (hex.size() != node.key.size() * 2 ||
+                sodium_hex2bin(node.key.data(), node.key.size(), hex.data(), hex.size(), nullptr,
+                               nullptr, nullptr) ||
+                !crypto_core_ed25519_is_valid_point(node.key.data()))
+                throw Error("invalid discovery key");
+        } else
+            node.base = parse_endpoint(v[2]);
+    } else
+        throw Error("invalid mesh directive");
+    if (!m.nodes.emplace(name, std::move(node)).second || m.nodes.size() > 64)
+        throw Error("duplicate node or more than 64 nodes");
+}
+
+void validate(Mesh& m, Edges& edges) {
+    if (!m.nodes.contains("entry") || !m.nodes.contains("exit"))
+        throw Error("mesh needs entry and exit");
+    const bool ipv4 = m.nodes.at("entry").base.address.is_v4();
+    std::set<NodeKey> keys;
+    for (const auto& [name, node] : m.nodes) {
+        if (node.allowed) {
+            if (std::holds_alternative<asio::ip::network_v4>(node.allowed->network) != ipv4 ||
+                !keys.insert(node.key).second)
+                throw Error("discovery address family mismatch or repeated public key");
+        } else if (!node.base.port || node.base.address.is_unspecified() ||
+                   node.base.address.is_v4() != ipv4 || node.base.port + m.slots > 65535)
+            throw Error(
+                "mesh needs specific addresses of one family and space above each base port");
+        for (const auto& [other, peer] : m.nodes)
+            if (name != other && overlaps(node.base, peer.base, m.slots))
+                throw Error("node port ranges overlap");
+    }
+    // Edges are directional for setup, with replies following the reverse chain.
+    // Two roaming peers cannot bootstrap one another without a fixed contact.
+    auto legal = [&](const std::string& a, const std::string& b) {
+        return a != b && a != "exit" && b != "entry" && m.nodes.contains(a) &&
+               m.nodes.contains(b) && !(m.nodes.at(a).allowed && m.nodes.at(b).allowed);
+    };
+    if (edges.empty()) {
+        for (const auto& [a, src] : m.nodes)
+            for (const auto& [b, dst] : m.nodes)
+                if (legal(a, b))
+                    edges[{a, b}] = 1;
+    } else {
+        for (const auto& [ends, cost] : edges)
+            if (!legal(ends.first, ends.second))
+                throw Error("invalid edge, unknown node or adjacent discovery nodes");
+    }
+}
+
+Circuit circuit(const Mesh& m, std::vector<std::string> names, unsigned cost) {
+    Path path{static_cast<PathId>(m.routes.size() + 1), "direct", cost};
+    for (const auto& name : names) {
+        if (!path.chain.empty())
+            path.chain += ">";
+        path.chain += name;
+        const auto& node = m.nodes.at(name);
+        if (!node.domain.empty()) {
+            path.domains.push_back(node.domain);
+            path.standby |= node.standby;
+        }
+    }
+    if (!path.domains.empty())
+        path.domain = path.domains.front();
+    else
+        path.domains.push_back("direct");
+    return {std::move(path), std::move(names)};
+}
+
+// Bounded K shortest simple paths. The minimum remaining cost with a hop
+// limit is an admissible lower bound, even when some nodes are already used.
+void plan(Mesh& m, const Edges& edges) {
+    const auto limit = m.max_relays + 1;
+    using Distances = std::map<std::string, unsigned>;
+    std::vector<Distances> distance(limit + 1);
+    distance[0]["exit"] = 0;
+    const auto better = [](Distances& d, const std::string& name, unsigned cost) {
+        auto [it, new_node] = d.try_emplace(name, cost);
+        if (!new_node)
+            it->second = std::min(it->second, cost);
+    };
+    std::map<std::string, Distances> outgoing;
+    for (const auto& [edge, cost] : edges)
+        outgoing[edge.first][edge.second] = cost;
+    for (unsigned i = 1; i <= limit; ++i) {
+        distance[i] = distance[i - 1];
+        for (const auto& [ends, cost] : edges)
+            if (auto it = distance[i - 1].find(ends.second); it != distance[i - 1].end())
+                better(distance[i], ends.first, cost + it->second);
+    }
+    if (!distance[limit].contains("entry"))
+        throw Error("no route within the relay limit");
+    struct State {
+        unsigned estimate, cost;
+        std::vector<std::string> names;
+    };
+    auto later = [](const State& a, const State& b) {
+        if (a.estimate != b.estimate)
+            return a.estimate > b.estimate;
+        if (a.names.size() != b.names.size())
+            return a.names.size() > b.names.size();
+        return a.names > b.names;
+    };
+    std::priority_queue<State, std::vector<State>, decltype(later)> next(later);
+    next.push({distance[limit]["entry"], 0, {"entry"}});
+    std::size_t expansions = 0;
+    while (!next.empty() && m.routes.size() < m.slots) {
+        auto current = next.top();
+        next.pop();
+        if (current.names.back() == "exit") {
+            m.routes.push_back(circuit(m, std::move(current.names), current.cost));
+            continue;
+        }
+        if (current.names.size() > limit)
+            continue;
+        const auto& suffix = distance[limit - current.names.size()];
+        for (const auto& [name, edge] : outgoing[current.names.back()]) {
+            auto it = suffix.find(name);
+            if (it == suffix.end() || std::ranges::find(current.names, name) != current.names.end())
+                continue;
+            if (++expansions > 65536)
+                throw Error("too many route candidates, constrain edges or max-relays");
+            auto names = current.names;
+            names.push_back(name);
+            const auto cost = current.cost + edge;
+            next.push({cost + it->second, cost, std::move(names)});
+        }
+    }
+    if (m.routes.empty())
+        throw Error("no simple route");
+}
+} // namespace
+
+Mesh read_mesh(const std::filesystem::path& path) {
+    Mesh m;
+    Edges edges;
+    std::set<std::string> options;
+    std::ifstream file(path);
+    if (!file)
+        throw Error("cannot open mesh file");
+    crypto_generichash_state hash{};
+    crypto_generichash_init(&hash, nullptr, 0, m.digest.size());
+    unsigned n = 0;
+    for (std::string line; std::getline(file, line);) {
+        if (++n > 8192 || line.size() > 1024)
+            throw Error("mesh file too large");
+        std::istringstream parts(line.substr(0, line.find('#')));
+        std::vector<std::string> words;
+        for (std::string s; parts >> s;) {
+            crypto_generichash_update(&hash, reinterpret_cast<const unsigned char*>(s.c_str()),
+                                      s.size() + 1);
+            words.push_back(s);
+        }
+        if (words.empty())
+            continue;
+        try {
+            auto& k = words.front();
+            if (k == "edge" && words.size() == 4) {
+                if (!edges.emplace(std::make_pair(words[1], words[2]), decimal(words[3], 0, 60000))
+                         .second)
+                    throw Error("duplicate edge");
+            } else if ((k == "slots" || k == "max-relays" || k == "discovery-ms") &&
+                       words.size() == 2) {
+                if (!options.insert(k).second)
+                    throw Error("duplicate option");
+                if (k == "slots")
+                    m.slots = decimal(words[1], 1, max_paths);
+                if (k == "max-relays")
+                    m.max_relays = decimal(words[1], 0, 6);
+                if (k == "discovery-ms")
+                    m.discovery_interval = Millis{decimal(words[1], 250, 60000)};
+            } else
+                parse_node(m, words);
+        } catch (const std::exception& e) {
+            throw Error("mesh line " + std::to_string(n) + ": " + e.what());
+        }
+    }
+    if (file.bad())
+        throw Error("cannot read mesh file");
+    crypto_generichash_final(&hash, m.digest.data(), m.digest.size());
+    validate(m, edges);
+    plan(m, edges);
+    return m;
+}
+
+Endpoint slot(Endpoint base, PathId id) {
+    if (!base.port || static_cast<unsigned>(base.port) + id > 65535)
+        throw Error("bad base port");
+    base.port = static_cast<unsigned short>(base.port + id);
+    return base;
+}
+
+bool conflicts(const Mesh& mesh, const Endpoint& base) {
+    if (!base.port || base.port + mesh.slots > 65535)
+        return true;
+    for (const auto& [name, node] : mesh.nodes)
+        if (overlaps(node.base, base, mesh.slots))
+            return true;
+    return false;
+}
+
+std::set<std::string> Mesh::adjacent(const std::string& self) const {
+    std::set<std::string> neighbors;
+    for (const auto& route : routes) {
+        auto it = std::ranges::find(route.nodes, self);
+        if (it == route.nodes.end())
+            continue;
+        if (it != route.nodes.begin())
+            neighbors.insert(*std::prev(it));
+        if (std::next(it) != route.nodes.end())
+            neighbors.insert(*std::next(it));
+    }
+    return neighbors;
+}
+
+namespace {
+std::optional<Endpoint> address(const Config& cfg, const Locations& locations,
+                                const std::string& name, PathId id) {
+    const auto& node = cfg.mesh->nodes.at(name);
+    if (!node.allowed)
+        return slot(node.base, id);
+    auto it = locations.find(name);
+    if (it == locations.end())
+        return {};
+    return slot(it->second, id);
+}
+} // namespace
+
+void locate_links(Config& cfg, const Locations& locations) {
+    const auto& mesh = *cfg.mesh;
+    const bool entry = cfg.role == Role::entry;
+    for (const auto& route : mesh.routes) {
+        auto& link = cfg.links.at(route.path.id - 1);
+        const auto& name = route.nodes.at(entry ? 1 : route.nodes.size() - 2);
+        auto peer = address(cfg, locations, name, route.path.id);
+        link.available = peer.has_value();
+        if (peer) {
+            link.peer = *peer;
+            if (!entry && cfg.protocol == Protocol::tcp)
+                link.peer.port = 0;
+        }
+    }
+}
+
+std::vector<Leg> transit_legs(const Config& cfg, const Locations& locations) {
+    std::vector<Leg> legs(cfg.mesh->slots);
+    for (const auto& route : cfg.mesh->routes) {
+        auto it = std::ranges::find(route.nodes, cfg.self);
+        if (it == route.nodes.end() || it == route.nodes.begin() ||
+            std::next(it) == route.nodes.end())
+            continue;
+        auto left = address(cfg, locations, *std::prev(it), route.path.id);
+        auto right = address(cfg, locations, *std::next(it), route.path.id);
+        if (!left || !right)
+            continue;
+        if (cfg.protocol == Protocol::tcp)
+            left->port = 0;
+        legs.at(route.path.id - 1) = {*left, *right, true};
+    }
+    return legs;
+}
+
+void configure_mesh(Config& cfg, const std::filesystem::path& root) {
+    if (cfg.mesh_file.is_relative())
+        cfg.mesh_file = root / cfg.mesh_file;
+    cfg.mesh = std::make_shared<Mesh>(read_mesh(cfg.mesh_file));
+    const auto& mesh = *cfg.mesh;
+    if (cfg.role == Role::transit) {
+        if (cfg.self == "entry" || cfg.self == "exit" || !mesh.nodes.contains(cfg.self))
+            throw Error("unknown transit node");
+        const auto& local = mesh.nodes.at(cfg.self);
+        if (local.allowed) {
+            if (cfg.identity.empty() || !local.allowed->matches(cfg.listen.address) ||
+                cfg.listen.address.is_unspecified() || conflicts(mesh, cfg.listen))
+                throw Error("discovery node requires an allowed listen address and identity-file");
+            if (cfg.identity.is_relative())
+                cfg.identity = root / cfg.identity;
+            Secret<crypto_sign_SECRETKEYBYTES> secret, derived;
+            read_key(cfg.identity, secret.bytes);
+            NodeKey pub{};
+            if (crypto_sign_seed_keypair(pub.data(), derived.bytes.data(), secret.bytes.data()) ||
+                sodium_memcmp(secret.bytes.data(), derived.bytes.data(), secret.bytes.size()) ||
+                pub != local.key)
+                throw Error("wrong discovery identity");
+        } else {
+            if (!cfg.identity.empty() || cfg.listen != Endpoint{})
+                throw Error("fixed nodes use their configured base");
+            cfg.listen = local.base;
+        }
+        return;
+    }
+    const bool entry = cfg.role == Role::entry;
+    cfg.self = entry ? "entry" : "exit";
+    const auto& local = mesh.nodes.at(cfg.self).base;
+    for (const auto& [sid, service] : cfg.services) {
+        for (const auto& [name, node] : mesh.nodes)
+            if (service.address == node.base.address && node.base.port &&
+                service.port >= node.base.port && service.port <= node.base.port + mesh.slots)
+                throw Error("service overlaps mesh port range");
+    }
+    for (unsigned i = 0; i < mesh.slots; ++i) {
+        const auto id = static_cast<PathId>(i + 1);
+        const auto path = i < mesh.routes.size() ? mesh.routes[i].path : Path{id, "unused", 0};
+        auto bind = slot(local, id);
+        if (entry && cfg.protocol == Protocol::tcp)
+            bind.port = 0;
+        cfg.links.push_back({path, bind, {}, std::nullopt, false});
+    }
+    locate_links(cfg, {});
+}
+} // namespace flayer

@@ -1,3 +1,4 @@
+#include "mesh.hpp"
 #include "permit.hpp"
 #include "transport.hpp"
 
@@ -13,6 +14,7 @@ namespace {
 constexpr auto usage = "Usage: flayer keygen KEY | id KEY | check CONFIG | run CONFIG\n"
                        "       flayer forward tcp|udp|both LISTEN TARGET [SOURCE_CIDRS]\n"
                        "       flayer explain CONFIG SOURCE_IP [SERVICE_ID]\n"
+                       "       flayer plan MESH_FILE\n"
                        "       flayer signer PRIVATE_KEY\n"
                        "       flayer grant PRIVATE_KEY SERVICE_ID REVISION EXPIRY_UNIX IDS|none\n";
 }
@@ -31,6 +33,14 @@ int main(int argc, char** argv) {
         if (sodium_init() < 0)
             throw std::runtime_error("libsodium initialization failed");
         const std::string_view action(argv[1]);
+        if (action == "plan" && argc == 3) {
+            const auto mesh = read_mesh(argv[2]);
+            for (const auto& r : mesh.routes)
+                std::cout << "path id=" << +r.path.id << " chain=" << r.path.chain
+                          << " penalty_ms=" << r.path.penalty_ms << " standby=" << r.path.standby
+                          << '\n';
+            return 0;
+        }
         if (action == "explain" && (argc == 4 || argc == 5)) {
             auto cfg = load_config(argv[2]);
             if (cfg.role != Role::entry)
@@ -102,7 +112,9 @@ int main(int argc, char** argv) {
         asio::signal_set signals(io, SIGTERM, SIGINT);
         signals.async_wait([&io](Error, int) { io.stop(); });
         std::unique_ptr<Service> service;
-        if (cfg.role == Role::forward)
+        if (cfg.mesh)
+            service = make_mesh(io, cfg);
+        else if (cfg.role == Role::forward)
             service = make_direct(io, std::move(cfg.direct));
         else if (cfg.role == Role::relay)
             service = make_relay(io, cfg);

@@ -48,7 +48,20 @@ public:
     }
 };
 
+struct Leg;
+class Relay : public Service {
+public:
+    virtual void configure(const Leg& leg) = 0;
+    virtual std::uint64_t forwarded_bytes() const = 0;
+};
+
+class Tunnel : public Service {
+public:
+    virtual void relocate(const std::vector<Link>& links) = 0;
+};
+
 std::unique_ptr<Service> make_direct(Loop&, DirectConfig);
-std::unique_ptr<Service> make_relay(Loop&, const Config&);
-std::unique_ptr<Service> make_forwarder(Loop&, const Config&);
+std::unique_ptr<Relay> make_relay(Loop&, const Config&);
+std::unique_ptr<Tunnel> make_forwarder(Loop&, const Config&);
+std::unique_ptr<Service> make_mesh(Loop&, Config);
 } // namespace flayer

@@ -51,6 +51,15 @@ void Health::down(Path& path) {
     pending_ = {};
 }
 
+bool Path::independent(const Path& other) const {
+    if (domain == other.domain)
+        return false;
+    for (const auto& label : domains)
+        if (std::ranges::find(other.domains, label) != other.domains.end())
+            return false;
+    return true;
+}
+
 Choice Selector::select(std::span<const Path> paths, Policy policy, Time now) {
     const auto usable = [policy](const Path& p) { return p.live && (bit(p.id) & policy.allowed); };
     // Price penalties rank candidates. A standby path is excluded entirely,
@@ -98,7 +107,7 @@ Choice Selector::select(std::span<const Path> paths, Policy policy, Time now) {
 
     const Path* second = nullptr;
     for (const auto& p : paths) {
-        if (eligible(p) && p.domain != best->domain && better(p, second))
+        if (eligible(p) && p.independent(*best) && better(p, second))
             second = &p;
     }
     return {primary_, second ? second->id : PathId{0}};

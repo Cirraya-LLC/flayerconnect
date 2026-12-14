@@ -1,4 +1,5 @@
 #include "config.hpp"
+#include "mesh.hpp"
 #include "routing.hpp"
 #include "wire.hpp"
 
@@ -6,6 +7,7 @@
 #include <unistd.h>
 
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <limits>
 #include <sstream>
@@ -258,6 +260,42 @@ void direct_config() {
         rejects([&] { parse(head + first + extra); });
 }
 
+void mesh_planner(const fs::path& temp) {
+    const auto file = temp / "plan.mesh";
+    const auto read = [&](const std::string& source) {
+        std::ofstream(file) << source;
+        return read_mesh(file);
+    };
+    const std::string base = "entry 127.0.0.1:10000\nexit 127.0.0.1:10100\n";
+    auto nodes = base + "slots 32\n";
+    for (unsigned i = 0; i < 20; ++i)
+        nodes += "node r" + std::to_string(i) + " 127.0.0.1:" + std::to_string(11000 + i * 100) +
+                 " net" + std::to_string(i) + "\n";
+    const auto mesh = read(nodes);
+    CHECK(mesh.routes.size() == 32 && mesh.routes.front().nodes.size() == 2);
+    CHECK(mesh.routes[20].nodes.size() == 3 && mesh.routes[21].nodes.size() == 4);
+    for (const auto& route : mesh.routes) {
+        std::set<std::string> names(route.nodes.begin(), route.nodes.end());
+        CHECK(route.nodes.size() == names.size());
+    }
+    const auto simple = read(nodes + "max-relays 0\n");
+    CHECK(simple.routes.size() == 1 && simple.routes[0].path.chain == "entry>exit");
+    const auto constrained =
+        read(nodes + "edge entry r1 2\nedge r1 r2 3\nedge r2 exit 5\nedge entry exit 20\n");
+    CHECK(constrained.routes.size() == 2 && constrained.routes.front().path.penalty_ms == 10);
+    const auto& multi = constrained.routes[0].path;
+    Path p{1, "other", 0};
+    p.domains = {"other", "net2"};
+    CHECK(!p.independent(multi));
+    CHECK(p.independent(constrained.routes[1].path));
+    for (const auto* bad :
+         {"node a 127.0.0.1:10001 a\n", "node a 127.0.0.1:65535 a\n", "edge entry missing 1\n",
+          "edge entry entry 1\n", "slots 33\n", "max-relays 7\n",
+          "node a 127.0.0.1:12000 a\nedge entry a 2\n", "edge entry exit 10\nedge entry exit 11\n",
+          "discover n 127.0.0.1/32 d bad-key\n"})
+        rejects([&] { read(base + bad); });
+}
+
 void codec(const fs::path& temp) {
     const auto key = temp / "secret.key";
     generate_key(key);
@@ -327,6 +365,7 @@ int main() {
         configs();
         service_config();
         direct_config();
+        mesh_planner(dir);
         codec(dir);
         std::cout << "Replay, route selection, probes, configuration and frame checks passed\n";
     } catch (const std::exception& e) {

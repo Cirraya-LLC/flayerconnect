@@ -2,7 +2,7 @@
 
 # FlayerConnect
 
-[中文配置与运行指南](docs/guide.zh-CN.md) · [Relay outage experiment](docs/relay-test.md)
+[中文配置与运行指南](docs/guide.zh-CN.md) · [自动组网与多跳转发](docs/mesh.zh-CN.md) · [Relay outage experiment](docs/relay-test.md)
 
 FlayerConnect forwards TCP or UDP ports over a pool of encrypted paths.
 An entry and an exit keep the application sockets open while relays fail, recover
@@ -85,6 +85,8 @@ to reload port mappings, source rules and path costs on a running endpoint.
 Without a permit, you can also replace a relay address while the other path
 carries the existing flows. Optional signed permits
 let a locally trusted issuer narrow or revoke access to paths without an
-online lookup. Both the peer list and the initial trust configuration are
-local. The [guide](docs/guide.zh-CN.md) covers configuration, counter semantics,
+online lookup. With a [local topology](docs/mesh.zh-CN.md), `flayer plan routes.mesh`
+lists candidate chains. Entrances and exits probe them independently. A relay
+with a pinned public key can register a new address within its assigned network.
+The [guide](docs/guide.zh-CN.md) covers configuration, counter semantics,
 offline authorization and the protocol's limits.

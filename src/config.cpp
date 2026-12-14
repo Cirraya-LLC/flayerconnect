@@ -1,4 +1,5 @@
 #include "config.hpp"
+#include "mesh.hpp"
 
 #include <algorithm>
 #include <charconv>
@@ -22,7 +23,8 @@ UInt number(std::string_view text, std::type_identity_t<UInt> low,
     return n;
 }
 
-Endpoint endpoint(std::string_view text) {
+} // namespace
+Endpoint parse_endpoint(std::string_view text) {
     auto colon = text.rfind(':');
     if (colon == std::string_view::npos)
         throw Error("expected IP:port or [IPv6]:port");
@@ -41,6 +43,7 @@ Source parse_source(const std::string& network) {
     return {asio::ip::make_network_v4(network).canonical()};
 }
 
+namespace {
 Mode mode_for(std::string_view mode) {
     if (mode == "best")
         return Mode::best;
@@ -62,8 +65,8 @@ bool points_to_self(const Endpoint& local, const Endpoint& other) {
 
 void add_map(DirectConfig& c, std::string_view protocol, std::string_view local,
              std::string_view target, std::string_view cidrs) {
-    const auto listen = endpoint(local);
-    Mapping mapping{endpoint(target), {}};
+    const auto listen = parse_endpoint(local);
+    Mapping mapping{parse_endpoint(target), {}};
     if (!listen.port || !mapping.target.port || listen.address.is_unspecified() ||
         mapping.target.address.is_unspecified())
         throw Error("map requires specific listener and target addresses and ports");
@@ -182,10 +185,11 @@ Mask Config::mask() const {
     return result;
 }
 
-Config read_config(std::istream& input) {
+Config read_config(std::istream& input, const std::filesystem::path& root) {
     Config c;
     Mask standby = 0;
     std::map<PathId, unsigned> weights;
+    std::map<PathId, std::uint64_t> limits;
     std::set<std::string> fields;
     std::size_t n = 0;
     for (std::string line; std::getline(input, line);) {
@@ -199,8 +203,9 @@ Config read_config(std::istream& input) {
             args.push_back(s);
         try {
             const auto count = args.size();
-            if (key != "path" && key != "weight" && key != "carrier" && key != "carrier-file" &&
-                key != "rule" && key != "service" && key != "map" && !fields.insert(key).second)
+            if (key != "path" && key != "limit" && key != "weight" && key != "carrier" &&
+                key != "carrier-file" && key != "rule" && key != "service" && key != "map" &&
+                !fields.insert(key).second)
                 throw Error("repeated option");
             if (key == "map" && (count == 3 || count == 4)) {
                 add_map(c.direct, args[0], args[1], args[2], count == 4 ? args[3] : "");
@@ -211,6 +216,12 @@ Config read_config(std::istream& input) {
                     !c.carriers.emplace(args[0], Policy{mode_for(args[1]), parse_paths(args[2])})
                          .second)
                     throw Error("invalid or duplicate carrier");
+            } else if (key == "limit" && count == 2) {
+                if (!limits
+                         .emplace(number<PathId>(args[0], 1, max_paths),
+                                  number<std::uint64_t>(args[1], 0, UINT64_MAX))
+                         .second)
+                    throw Error("duplicate limit");
             } else if (key == "weight" && count == 2) {
                 if (!weights
                          .emplace(number<PathId>(args[0], 1, max_paths), number(args[1], 1, 1000))
@@ -221,13 +232,13 @@ Config read_config(std::istream& input) {
                 if (bit(id) & c.mask())
                     throw Error("duplicate path id");
                 const unsigned cost = count >= 5 ? number(args[4], 0, 60000) : 0;
-                Link link{{id, args[1], cost}, endpoint(args[2]), endpoint(args[3])};
+                Link link{{id, args[1], cost}, parse_endpoint(args[2]), parse_endpoint(args[3])};
                 if (count == 6)
                     link.tx_limit = number<std::uint64_t>(args[5], 0, UINT64_MAX);
                 c.links.push_back(std::move(link));
             } else if (key == "service" && (count == 1 || count == 2)) {
                 const ServiceId id = count == 1 ? 0 : number<ServiceId>(args[0], 1, 65535);
-                const auto address = endpoint(args.back());
+                const auto address = parse_endpoint(args.back());
                 if (!address.port || address.address.is_unspecified())
                     throw Error("expected a specific service address and port");
                 if (!c.services.emplace(id, address).second)
@@ -235,7 +246,9 @@ Config read_config(std::istream& input) {
             } else if (key == "rule" && (count == 3 || count == 4)) {
                 const auto start = count - 3;
                 Rule rule{parse_source(args[start]),
-                          {mode_for(args[start + 1]), parse_paths(args[start + 2])}};
+                          {mode_for(args[start + 1]),
+                           args.back() == "all" ? Mask{} : parse_paths(args.back())},
+                          args.back() == "all"};
                 if (start)
                     rule.policy.service = number<ServiceId>(args[0], 1, 65535);
                 c.rules.push_back(rule);
@@ -249,6 +262,14 @@ Config read_config(std::istream& input) {
                 c.role = Role::exit;
             else if (key == "role" && args[0] == "relay")
                 c.role = Role::relay;
+            else if (key == "role" && args[0] == "transit")
+                c.role = Role::transit;
+            else if (key == "mesh-file")
+                c.mesh_file = args[0];
+            else if (key == "self")
+                c.self = args[0];
+            else if (key == "identity-file")
+                c.identity = args[0];
             else if (key == "role" && args[0] == "forward")
                 c.role = Role::forward;
             else if (key == "connect-ms")
@@ -264,11 +285,11 @@ Config read_config(std::istream& input) {
             else if (key == "key-file")
                 c.key = args[0];
             else if (key == "listen")
-                c.listen = endpoint(args[0]);
+                c.listen = parse_endpoint(args[0]);
             else if (key == "left")
-                c.left = endpoint(args[0]);
+                c.left = parse_endpoint(args[0]);
             else if (key == "right")
-                c.right = endpoint(args[0]);
+                c.right = parse_endpoint(args[0]);
             else if (key == "probe-ms")
                 c.interval = Millis{number(args[0], 50, 5000)};
             else if (key == "client-rtt-ms")
@@ -285,12 +306,43 @@ Config read_config(std::istream& input) {
     }
     if (input.bad())
         throw Error("reading config failed");
+    c.standby_mask = standby;
+    if (!c.mesh_file.empty()) {
+        if (!fields.contains("role") || !fields.contains("protocol") ||
+            (c.role != Role::entry && c.role != Role::exit && c.role != Role::transit) ||
+            !c.links.empty() || c.permit)
+            throw Error(
+                "mesh-file requires entry, exit or transit without manual paths or permits");
+        if (c.role == Role::transit) {
+            for (const auto& name : fields)
+                if (name != "role" && name != "protocol" && name != "self" && name != "mesh-file" &&
+                    name != "listen" && name != "identity-file")
+                    throw Error("invalid transit directive");
+            if (c.self.empty() || !limits.empty() || !weights.empty() || !c.carriers.empty() ||
+                !c.carrier_files.empty() || !c.rules.empty() || !c.services.empty() ||
+                !c.direct.mappings.empty())
+                throw Error("transit expects only its mesh and local identity");
+        } else if (!c.self.empty() || !c.identity.empty())
+            throw Error("only a transit node may declare self and identity-file");
+        configure_mesh(c, root);
+        if (c.role == Role::transit)
+            return c;
+    } else if (!c.self.empty() || !c.identity.empty() || c.role == Role::transit)
+        throw Error("transit identity requires mesh-file");
+    for (auto& rule : c.rules)
+        if (rule.all)
+            rule.policy.allowed = c.mask();
     for (auto& link : c.links) {
+        if (auto limit = limits.extract(link.path.id); !limit.empty()) {
+            if (link.tx_limit)
+                throw Error("duplicate limit");
+            link.tx_limit = limit.mapped();
+        }
         if (auto weight = weights.extract(link.path.id); !weight.empty())
             link.path.weight = weight.mapped();
     }
-    if (!weights.empty())
-        throw Error("weight refers to an unknown path");
+    if (!weights.empty() || !limits.empty())
+        throw Error("weight or limit refers to an unknown path");
     if ((!c.carriers.empty() || !c.carrier_files.empty() || c.client_rtt_ms) &&
         c.role != Role::entry)
         throw Error("carrier rules and client measurements require an entry");
@@ -349,7 +401,9 @@ Config read_config(std::istream& input) {
     if (standby & ~c.mask())
         throw Error("standby refers to an unknown path");
     for (auto& l : c.links) {
-        l.path.standby = (standby & bit(l.path.id)) != 0;
+        l.path.standby = l.path.standby || (standby & bit(l.path.id)) != 0;
+        if (!l.available)
+            continue;
         if (points_to_self(l.bind, l.peer))
             throw Error("a path points to itself");
         for (const auto& other : c.links)
@@ -375,7 +429,7 @@ Config load_config(const std::filesystem::path& path) {
     std::ifstream input(path);
     if (!input)
         throw Error("cannot open config");
-    auto c = read_config(input);
+    auto c = read_config(input, path.parent_path());
     if (!c.carrier_files.empty()) {
         for (auto& file : c.carrier_files)
             if (file.is_relative())

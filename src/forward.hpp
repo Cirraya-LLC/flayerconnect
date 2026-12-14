@@ -13,12 +13,13 @@ struct Route {
     Choice choice{};
 };
 
-class Forwarder : public Service {
+class Forwarder : public Tunnel {
 public:
     Forwarder(Loop& io, const Config& config);
     void report() const override;
     void reload() override;
     void reconfigure(Config&&) override;
+    void relocate(const std::vector<Link>&) override;
 
 protected:
     virtual void receive(Frame) = 0;
@@ -45,6 +46,7 @@ protected:
     std::uint64_t duplicates_ = 0, rejected_ = 0, retries_ = 0;
 
 private:
+    void change_link(std::size_t i, const Link&);
     void apply(Mask);
     void check_expiry();
     void heartbeat();
@@ -83,6 +85,6 @@ private:
     bool idle_ = false;
     std::uint64_t ping_ = 0, packets_ = 0, copies_ = 0, failed_ = 0, invalid_ = 0;
 };
-std::unique_ptr<Service> make_udp_forwarder(Loop&, const Config&);
-std::unique_ptr<Service> make_tcp_forwarder(Loop&, const Config&);
+std::unique_ptr<Tunnel> make_udp_forwarder(Loop&, const Config&);
+std::unique_ptr<Tunnel> make_tcp_forwarder(Loop&, const Config&);
 } // namespace flayer

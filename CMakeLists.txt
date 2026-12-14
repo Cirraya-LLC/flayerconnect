@@ -17,6 +17,7 @@ endif()
 add_library(flayer_core
     src/carrier.cpp
     src/config.cpp
+    src/mesh.cpp
     src/keys.cpp
     src/permit.cpp
     src/routing.cpp
@@ -28,7 +29,7 @@ target_compile_definitions(flayer_core PUBLIC ASIO_STANDALONE ASIO_NO_DEPRECATED
 target_link_libraries(flayer_core PUBLIC Threads::Threads PkgConfig::SODIUM)
 target_compile_options(flayer_core PRIVATE -Wall -Wextra -Wpedantic -Wconversion -Wshadow)
 
-add_executable(flayer src/main.cpp src/transport.cpp src/listeners.cpp src/direct.cpp src/forward.cpp src/udp.cpp src/tcp.cpp)
+add_executable(flayer src/main.cpp src/transport.cpp src/listeners.cpp src/direct.cpp src/forward.cpp src/udp.cpp src/tcp.cpp src/mesh_service.cpp)
 target_link_libraries(flayer PRIVATE flayer_core)
 target_compile_options(flayer PRIVATE -Wall -Wextra -Wpedantic -Wconversion -Wshadow)
 
@@ -57,7 +58,7 @@ if(BUILD_TESTING)
     flayer_test(permit)
     flayer_test(expiry)
     flayer_test(concurrent)
-    foreach(scenario IN ITEMS services reconfigure restart stripe carrier)
+    foreach(scenario IN ITEMS services reconfigure restart stripe carrier mesh)
         foreach(protocol IN ITEMS tcp udp)
             add_test(NAME ${scenario}_${protocol}
                 COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/${scenario}.py"

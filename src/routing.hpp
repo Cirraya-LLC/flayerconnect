@@ -7,6 +7,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <vector>
 
 namespace flayer {
 using Clock = std::chrono::steady_clock;
@@ -60,6 +61,9 @@ struct Path {
     double loss = 0;
     bool standby = false;
     unsigned weight = 1;
+    std::string chain{};
+    std::vector<std::string> domains{};
+    bool independent(const Path& other) const;
     double score() const { return rtt_ms + loss * 500.0 + penalty_ms; }
 };
 
