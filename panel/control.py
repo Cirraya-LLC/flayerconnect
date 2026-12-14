@@ -11,6 +11,7 @@ import tempfile
 import threading
 from pathlib import Path
 
+import budget
 from demo import Demo
 from monitor import NAME, Node, Problem
 from sessions import Sessions
@@ -271,6 +272,8 @@ class Console:
                 node.refresh()
             elif action in ("path", "replace-ip"):
                 self.change_path(node, body)
+            elif action in ("quota-save", "quota-attach", "quota-info", "quota-remove"):
+                return budget.handle(node, body)
             elif action == "path-addresses":
                 return {"addresses": node.addresses()}
             elif action == "test" and self.demo:

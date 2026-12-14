@@ -306,10 +306,79 @@ relay-limit 12345
         node = ui.request()["current"]
         check(node["summary"]["relayed"] == 2 and node["tx"] == 512, "relay totals")
         ui.command("reload", "bridge", 409)
+        ui.command("quota-info", "bridge", 409, id=0, revision=node["revision"])
         ui.command("refresh", "registry")
         node = ui.request("/api/state?node=registry")["current"]
         check(node["summary"]["relay_limit"] == 12345, "missing relay limit")
         check(node["summary"]["active"] == 0, "unexpected active registration")
+
+
+def server_quotas(binary):
+    with tempfile.TemporaryDirectory() as d, contextlib.ExitStack() as stack:
+        root = Path(d)
+        left, right, relay, reg = ports(socket.SOCK_DGRAM, 4)
+        bridge, registry = root / "bridge.conf", root / "registry.conf"
+        subprocess.run([binary, "keygen", root / "reg.key"], check=True)
+        bridge.write_text(
+            f"role relay\nprotocol udp\nlisten {LOCAL}:{relay}\nleft {LOCAL}:{left}\nright {LOCAL}:{right}\n"
+        )
+        registry.write_text(
+            f"role rendezvous\nprotocol udp\nlisten {LOCAL}:{reg}\nkey-file reg.key\n"
+        )
+        ui = Session(
+            stack, binary, "--edit", f"bridge={bridge}", f"registry={registry}"
+        )
+
+        def state(name):
+            ui.command("refresh", name)
+            return ui.request("/api/state?node=" + name)["current"]
+
+        settings = {
+            "limit": "2048",
+            "used": "1024",
+            "reserve": "0",
+            "day": "0",
+            "offset": "+00:00",
+            "interface": "",
+            "direction": "both",
+        }
+        ui.command(
+            "quota-save",
+            "bridge",
+            revision=state("bridge")["revision"],
+            id=0,
+            name="server",
+            paths="all",
+            settings=settings,
+        )
+        ui.command(
+            "quota-attach",
+            "registry",
+            revision=state("registry")["revision"],
+            id=0,
+            name="server",
+            paths="all",
+        )
+        a, b = [
+            stack.enter_context(socket.socket(type=socket.SOCK_DGRAM)) for _ in range(2)
+        ]
+        a.bind((LOCAL, left))
+        b.bind((LOCAL, right))
+        b.settimeout(2)
+        for _ in range(2):
+            a.sendto(bytes(256), (LOCAL, relay))
+            check(b.recv(512) == bytes(256), "relay did not forward within quota")
+        a.sendto(bytes(256), (LOCAL, relay))
+        check(
+            not select.select([b], [], [], 0.15)[0],
+            "relay ignored newly attached quota",
+        )
+        for name in ("bridge", "registry"):
+            allowance = state(name)["quota"][0]
+            check(
+                allowance["used"] == 2048 and allowance["blocked"] == 1,
+                "shared relay quota",
+            )
 
 
 def quick(binary):
@@ -410,6 +479,6 @@ def quick(binary):
 
 
 if __name__ == "__main__":
-    for test in (quick, demo, edit, mapping, relays):
+    for test in (quick, demo, edit, mapping, relays, server_quotas):
         test(Path(sys.argv[1]).resolve())
         print(test.__name__, "OK")

@@ -985,3 +985,39 @@ body[aria-busy="true"] {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+#quota-dialog {
+  width: min(472px, 96vw);
+  padding: 14px;
+}
+#quota-form .pair {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+#quota-form p,
+#quota-form fieldset,
+#quota-settings > label {
+  margin: 8px 0;
+}
+#quota-settings > label {
+  display: block;
+}
+#quota-form .line,
+.quota-item .line {
+  flex-wrap: wrap;
+}
+#quota-remove {
+  margin-right: auto;
+}
+.quota-item {
+  padding: 4px 0 7px;
+  overflow-wrap: anywhere;
+}
+.quota-item button {
+  margin-left: auto;
+}
+.quota-item progress {
+  width: 100%;
+  height: 12px;
+  accent-color: var(--focus);
+}

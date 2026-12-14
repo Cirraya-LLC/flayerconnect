@@ -207,7 +207,41 @@ def tunnels(binary, root):
         ui.wait("地址已更换")
         client.sendall(b"bind")
         check(backend.recv(4, socket.MSG_WAITALL) == b"bind", "live tunnel rebind")
+        ui.send(
+            "b",
+            1,
+            1,
+            "monthly",
+            "1",
+            "2TB",
+            "20GB",
+            "300GB",
+            "tx",
+            5,
+            "+08:00",
+            "n",
+            "y",
+        )
+        ui.wait("流量包已应用  monthly")
+        ui.send(4)
+        ui.wait("线路 1   生效中")
+        ui.wait("仅发送")
+        ui.wait("UTC+08:00 重置")
+        ui.send("b", 1, 2, "y")
+        ui.wait("已解除流量包")
+        ui.send("b", 1, 2, "monthly", "1", "y")
+        ui.wait("流量包已应用  monthly")
+        backend.sendall(b"bill")
+        check(
+            client.recv(4, socket.MSG_WAITALL) == b"bill",
+            "terminal quota interrupted stream",
+        )
         folder = root / "tunnels" / "加密会话"
+        check(
+            (folder / "entry" / "monthly.quota").exists()
+            and not (folder / "exit" / "monthly.quota").exists(),
+            "unexpected second meter",
+        )
         for role in ("entry", "exit"):
             text = (folder / role / "flayer.local.conf").read_text()
             check("pin 1\n" in text and "weight 1 7" in text, "paired changes")

@@ -274,6 +274,79 @@ def verify(binary, root, protocol):
             "address change overwrote path settings",
         )
         send()
+
+        # Bind only the selected endpoint. No re-pairing or fresh application
+        # socket is allowed, including when the entry withdraws a path.
+        def meter(action, expected=200, **values):
+            return ui.command(
+                "quota-" + action,
+                chosen,
+                expected,
+                id=1,
+                revision=state()["revision"],
+                **values,
+            )
+
+        check(not meter("info")["profile"], "unexpected initial allowance")
+        setting = {
+            "limit": "1MB",
+            "reserve": "100KB",
+            "used": "900KB",
+            "day": "15",
+            "offset": "-03:30",
+            "interface": "",
+            "direction": "tx",
+        }
+        for label, paths in (
+            ("../key", "1"),
+            ("new", "3"),
+            ("new", "2"),
+            ("new", "1,1"),
+        ):
+            meter("save", 409, name=label, paths=paths, settings=setting)
+        meter(
+            "save",
+            409,
+            name="monthly",
+            paths="1",
+            settings={**setting, "reserve": "2MB"},
+        )
+        meter("save", name="monthly", paths="1", settings=setting)
+        current = ready(1)
+        check(
+            current["quota"][0]["blocked"] == 1
+            and current["quota"][0]["offset"] == -210,
+            "missing pause state",
+        )
+        check(not state(other).get("quota"), "partner counted the same allowance twice")
+        check(meter("info")["name"] == "monthly", "missing quota label")
+        end = time.monotonic() + 4
+        while not state(other)["paths"][0]["peer_blocked"]:
+            check(time.monotonic() < end, "missing peer withdrawal")
+        send()
+        before = meter("info")["profile"]
+        changed = {**setting, "limit": "1GB", "used": ""}
+        meter("save", settings=changed, paths="1", profile_revision=before["revision"])
+        current = ready(2)
+        send()
+        check(current["quota"][0]["used"] >= 900000, "top up lost used amount")
+        meter(
+            "save",
+            409,
+            settings=setting,
+            paths="1",
+            profile_revision=before["revision"],
+        )
+        check(
+            meter("info")["profile"]["limit"] == "1000000000",
+            "stale policy overwrote quota",
+        )
+        meter("remove", 409, confirm=False)
+        meter("remove", confirm=True)
+        check(not state().get("quota"), "quota still linked")
+        meter("attach", name="monthly", paths="1,2")
+        check(meter("info")["paths"] == "1,2", "could not reuse allowance across IPs")
+        send()
         # Detect a cycle made from a plain mapping plus a local pair.
         ui.command(
             "open",
@@ -316,7 +389,15 @@ def verify(binary, root, protocol):
         )
         ui.command("stop", other)
         ui.command("tunnel-open", side="entry", name=name)
+        check(state()["quota"][0]["used"] >= 900000, "reopen lost shared meter")
         ui.command("stop", chosen)
+        meter_file = bundle / "entry" / "monthly.quota"
+        backup = meter_file.with_suffix(".backup")
+        meter_file.rename(backup)
+        meter_file.symlink_to(backup)
+        ui.command("tunnel-open", expected=409, side="entry", name=name)
+        meter_file.unlink()
+        backup.rename(meter_file)
         other_key = bundle / "exit" / "tunnel.key"
         second_key = (
             bundle.with_name(name + "明文") / "exit" / "tunnel.key"

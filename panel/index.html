@@ -8,6 +8,7 @@
     <link rel="icon" href="/icon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/style.css" />
     <script defer src="/tunnels.js"></script>
+    <script defer src="/budget.js"></script>
     <script defer src="/app.js"></script>
   </head>
   <body>
@@ -277,7 +278,7 @@
                   ><input name="weight" required type="number" min="1" max="1000"
                 /></label>
                 <label
-                  >累计发送上限 (B)<input
+                  >本次运行发送上限 (B)<input
                     name="limit"
                     inputmode="numeric"
                     pattern="[0-9]{1,20}"
@@ -288,6 +289,7 @@
               <div class="path-options">
                 <label><input name="standby" type="checkbox" /> 仅作备用</label>
                 <span id="edit-info"></span>
+                <button id="quota-open" type="button" hidden>流量包…</button>
               </div>
             </fieldset>
           </form>
@@ -323,6 +325,82 @@
       </div>
       <noscript>请启用 JavaScript。</noscript>
     </main>
+    <dialog id="quota-dialog" aria-labelledby="quota-title">
+      <form id="quota-form" autocomplete="off">
+        <h2 id="quota-title">流量包</h2>
+        <p class="note" id="quota-overview"></p>
+        <div class="pair">
+          <label
+            >包名<input
+              name="package"
+              maxlength="40"
+              pattern="[a-zA-Z0-9_\-]{1,40}"
+              placeholder="留空自动命名"
+              spellcheck="false"
+          /></label>
+          <label id="quota-paths-label"
+            >共享线路<input
+              name="paths"
+              maxlength="95"
+              aria-describedby="quota-group"
+              required
+              placeholder="1,2"
+          /></label>
+        </div>
+        <p id="quota-group" class="note"></p>
+        <label id="quota-attach-label"
+          ><input type="checkbox" name="attach" />沿用同目录的已有流量包</label
+        >
+        <fieldset id="quota-settings">
+          <legend>账单设置</legend>
+          <div class="pair">
+            <label
+              >套餐总量<input name="limit" maxlength="20" placeholder="例如 1TB" required
+            /></label>
+            <label
+              >提前预留<input
+                name="reserve"
+                maxlength="20"
+                placeholder="例如 5GB"
+                value="0"
+                required
+            /></label>
+          </div>
+          <div class="pair">
+            <label>校准已用量<input name="used" maxlength="20" placeholder="留空保留原值" /></label>
+            <label
+              >计量方向<select name="direction">
+                <option value="both">收发合计</option>
+                <option value="tx">仅发送</option>
+                <option value="rx">仅接收</option>
+              </select></label
+            >
+          </div>
+          <div class="pair">
+            <label
+              >每月重置日<input name="day" type="number" min="0" max="31" value="1" required
+            /></label>
+            <label
+              >账单时区 (UTC)<input
+                name="offset"
+                required
+                pattern="[+\-][0-9]{2}:[0-9]{2}"
+                maxlength="6"
+                value="+00:00"
+            /></label>
+          </div>
+          <label>计量范围<select name="interface"></select></label>
+          <p class="note" id="quota-hint"></p>
+        </fieldset>
+        <p class="note">到限后暂停整组线路，改走其他已授权且健康的线路。没有可用线路时暂停转发。</p>
+        <p id="quota-error" class="warn" role="alert" hidden></p>
+        <div class="line">
+          <button type="button" id="quota-remove">解除限制…</button>
+          <button type="submit" class="default" id="quota-save">应用</button
+          ><button type="button" data-dismiss>取消</button>
+        </div>
+      </form>
+    </dialog>
     <dialog id="replace-dialog" aria-labelledby="replace-title">
       <form id="replace-form" autocomplete="off">
         <h2 id="replace-title">更换 IP</h2>

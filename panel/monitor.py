@@ -21,14 +21,27 @@ class Problem(RuntimeError):
 
 
 NAME = re.compile(r"[a-zA-Z0-9_-]{1,40}")
-TEXT_FIELDS = {"mode", "protocol", "chain", "carrier", "node", "limit", "flow"}
-MULTIPLE = {"health", "traffic", "session", "map", "service", "transit"}
+TEXT_FIELDS = {
+    "mode",
+    "protocol",
+    "chain",
+    "carrier",
+    "node",
+    "limit",
+    "flow",
+    "direction",
+    "source",
+}
+MULTIPLE = {"quota", "health", "traffic", "session", "map", "service", "transit"}
 SINGLE = {"mesh", "buffers", "summary"}
 EVENTS = {
     "path-up",
     "path-down",
     "path-replaced",
     "budget-exhausted",
+    "quota-paused",
+    "quota-restored",
+    "peer-quota",
     "peer-restarted",
     "permit-expired",
     "node-up",
@@ -64,7 +77,13 @@ def fields(words):
             name += "_port"
         if name in TEXT_FIELDS:
             row[name] = value[:256]
-        elif value.isascii() and value.isdecimal() and len(value) <= 20:
+        elif (
+            name == "offset"
+            and re.fullmatch(r"-?[0-9]{1,4}", value)
+            or value.isascii()
+            and value.isdecimal()
+            and len(value) <= 20
+        ):
             row[name] = int(value)
         elif name in {"score", "loss", "rtt_ms", "client_rtt_ms", "preference_ms"}:
             with contextlib.suppress(ValueError):
@@ -456,7 +475,12 @@ class Node:
         with self.cv:
             if self.status != "running":
                 raise Problem("请先启动节点")
-            if self.meta["role"] not in {"forward", "entry", "exit", "transit"}:
+            if self.meta["role"] not in {
+                "forward",
+                "entry",
+                "exit",
+                "transit",
+            } and not (self.edit and self.meta["role"] in {"relay", "rendezvous"}):
                 raise Problem("该角色的配置变更需要重启")
             self.ack = None
             self.process.send_signal(signal.SIGUSR2)
@@ -480,18 +504,20 @@ class Node:
             if k == "path"
         }
 
-    def prepare_change(self, revision, settings, pair=None):
-        if (
-            not self.edit
-            or self.meta["role"] not in {"entry", "exit"}
-            or self.meta["mesh"]
-        ):
-            raise Problem("未开启手工线路编辑")
+    def editable_config(self, revision):
+        if not self.edit:
+            raise Problem("当前为只读。请在启动时加 --edit")
         if revision != self.revision or self.status != "running":
             raise Problem("节点或配置已更新，请刷新后再试")
         previous = self.path.read_bytes()
         if digest(previous) != self.content_hash:
             raise Problem("配置已在外部变更，请先重载")
+        return previous
+
+    def prepare_change(self, revision, settings, pair=None):
+        if self.meta["role"] not in {"entry", "exit"} or self.meta["mesh"]:
+            raise Problem("未开启手工线路编辑")
+        previous = self.editable_config(revision)
         try:
             text = previous.decode("utf-8")
             if pair:
@@ -555,6 +581,9 @@ class Node:
                         "tx": tx,
                         "rx": rx,
                         "edit": self.edit and not self.meta["mesh"],
+                        "quota_edit": self.edit
+                        and self.meta["role"]
+                        in {"entry", "exit", "relay", "transit", "rendezvous"},
                         "replace_ip": self.edit
                         and info["ip_pool"]
                         and not self.meta.get("permit"),

@@ -8,6 +8,7 @@ import stat
 import subprocess
 import tempfile
 
+from budget import FILENAME
 from monitor import Problem, number, rows
 from sessions import PARAMETERS, endpoint, mapping, session_name
 
@@ -20,7 +21,7 @@ CIPHERS = {
 }
 SIDES = {"entry": "入口", "exit": "出口"}
 FIELDS = {"entry", "exit", "port", "entry_port", "weight", "use", "domain"}
-# A saved tunnel has no file dependencies other than its adjacent service key.
+# Only adjacent private key and quota files are allowed in a saved tunnel.
 DIRECTIVES = {
     "role",
     "protocol",
@@ -32,6 +33,7 @@ DIRECTIVES = {
     "weight",
     "path",
     "limit",
+    "quota",
     "probe-ms",
     "idle-probe-ms",
     "rule",
@@ -298,6 +300,10 @@ def read_endpoint(root, side):
     for key, args in rows(config.read_text(encoding="utf-8")):
         if key not in DIRECTIVES:
             raise Problem("该配置需要以命名节点方式打开")
+        if key == "quota":
+            if len(args) != 2 or not FILENAME.fullmatch(args[1]):
+                raise Problem("保存的流量包需要位于当前端点目录")
+            private(directory / args[1])
         parsed.setdefault(key, []).append(args)
     if (
         parsed.get("role") != [[side]]

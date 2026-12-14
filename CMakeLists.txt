@@ -130,8 +130,8 @@ if(BUILD_TESTING)
 endif()
 install(TARGETS flayer RUNTIME DESTINATION bin)
 foreach(resource IN ITEMS
-    panel/control.py panel/demo.py panel/monitor.py panel/sessions.py panel/tunnels.py panel/run.py panel/terminal.py
-    panel/app.js panel/tunnels.js panel/style.css panel/index.html assets/icon.svg)
+    panel/budget.py panel/control.py panel/demo.py panel/monitor.py panel/sessions.py panel/tunnels.py panel/run.py panel/terminal.py
+    panel/app.js panel/budget.js panel/tunnels.js panel/style.css panel/index.html assets/icon.svg)
     configure_file("${resource}" "share/flayer/${resource}" COPYONLY)
     get_filename_component(folder "${resource}" DIRECTORY)
     install(FILES "${resource}" DESTINATION "share/flayer/${folder}")

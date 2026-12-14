@@ -54,6 +54,9 @@ const actions = {
   "node-down": "组网节点已过期",
   "permit-expired": "路径许可已过期",
   "peer-restarted": "已与重启的对端重新配对",
+  "quota-paused": "流量包暂停线路",
+  "quota-restored": "流量包恢复，重新探测",
+  "peer-quota": "对端更新了可用线路",
   "budget-exhausted": "发送额度已用尽",
   "relay-budget-exhausted": "中继额度已用尽",
   "path-bind-failed": "线路绑定失败",
@@ -121,6 +124,8 @@ function selectedAs(n, p) {
   if (p.in_pool === 0) return ["已排除", "muted"];
   if (!p.enabled && n.paths.some((p) => p.pinned)) return ["未选中", "muted"];
   if (!p.enabled) return ["未授权", "muted"];
+  if (p.quota_blocked) return ["流量包暂停", "warn"];
+  if (p.peer_blocked) return ["对端停用", "warn"];
   if (p.exhausted) return ["额度用尽", "warn"];
   if (!p.available) return [n.ip_pool ? "本机无此 IP" : "等待发现", "muted"];
   if (!p.live) return [n.ip_pool ? "等待探测" : "离线", "warn"];
@@ -199,6 +204,7 @@ function ask(title, reason, confirm) {
 
 function setup() {
   tunnels = tunnelEditor();
+  quotaEditor();
   const item = (key) =>
     `<div role="treeitem" data-view="${key}" tabindex="-1"><span>${views[key]}</span></div>`;
   tree.innerHTML =
@@ -500,6 +506,16 @@ function pathForm(n, p) {
   const key = [n.name, n.revision, p.id, n.partner?.revision || ""].join("/");
   hidden("ip-options", !n.ip_pool);
   hidden("edit-partner", !n.partner);
+  hidden("quota-open", !n.quota_edit);
+  const group = n.quota?.find((row) => row.paths & (1 << (p.id - 1)));
+  put(
+    "quota-open",
+    group
+      ? group.blocked
+        ? "流量包已暂停…"
+        : "流量包余 " + quotaSize(group.remaining) + "…"
+      : "流量包…",
+  );
   put("path-weight-label", n.ip_pool ? "线路权重" : "分流权重");
   if (editKey !== key && !dirty) {
     editKey = key;
@@ -610,6 +626,7 @@ function traffic(n) {
       )
     : "";
   return (
+    quotaTable(n) +
     chart(n) +
     detail +
     facts("运行计数", {
@@ -877,7 +894,7 @@ async function perform(action, target = selected) {
         "停止 " + nodeTitle(node) + "？",
         safe
           ? "另一组网关当前可用。停用后可观察连接能否持续。"
-          : "此进程负责的连接可能中断。再次启动会重置该进程的计数和额度。",
+          : "此进程负责的连接可能中断。重启会清零进程计数，保留流量包用量。",
         "确认停止",
       ))
     )
