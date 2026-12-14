@@ -50,6 +50,17 @@ unprivileged processes. They do not change host routes or firewall rules.
   All scenarios except this fixture and the delayed leg of `latency` use the
   native relay where a relay is needed.
 
+## Sustained duplex transfer
+
+For a longer local check, run `python3 tests/duplex.py build/flayer`. This
+opt-in test sends 32 MiB in **each direction** over a single TCP connection
+per policy. Two senders run concurrently. A control thread kills and restarts
+the two relays alternately, six times, during the transfer. The test requires
+matching SHA-256 digests, EOF in both directions and a single connection at
+the target. Use `--mode best`, `--mode duplicate` or `--mode adaptive` to try
+just one policy. All sockets use loopback and the senders deliberately pace
+the transfer to exercise continuity during failures.
+
 ## Small field test on 2026-12-14
 
 The runtime came from commit `27abdfd`, before the optional standby policy,
