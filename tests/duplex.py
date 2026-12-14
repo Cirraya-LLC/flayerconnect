@@ -1,8 +1,9 @@
-"""Carry 32 MiB each way through six relay failures or live replacements on loopback."""
+"""Carry 32 MiB each way through six failures, replacements or quota stops on loopback."""
 
 import argparse
 import hashlib
 import socket
+import subprocess
 import tempfile
 import threading
 import time
@@ -42,11 +43,29 @@ def receive(sock):
     return digest.digest()
 
 
-def exercise(lab, listener, mode, replace):
+def exercise(lab, listener, mode, replace, metered):
     listener.bind((LOCAL, lab.origin))
     listener.listen(1)
     listener.settimeout(8)
-    lab.start(f"rule {LOCAL}/32 {mode} 1,2")
+
+    def quota(action, *args):
+        reply = subprocess.run(
+            [lab.binary, "quota", action, lab.root / "package.quota", *args],
+            check=True,
+            text=True,
+            capture_output=True,
+            timeout=5,
+        )
+        return dict(word.split("=", 1) for word in reply.stdout.split()[1:])
+
+    rule = f"rule {LOCAL}/32 {mode} 1,2"
+    if metered:
+        quota("create", "1MiB", "--direction", "tx", "--day", "0")
+        rule += "\nquota 1 package.quota"
+    # A standby yields immediately when the preferred path recovers. Two
+    # ordinary paths can stay on the alternate for the full one-second hold,
+    # longer than the test writer takes to reach its next barrier.
+    lab.start(rule, standby=2 if metered else None)
     phase = threading.Barrier(3, timeout=12)
     with (
         socket.create_connection((LOCAL, lab.app), timeout=8) as client,
@@ -64,6 +83,28 @@ def exercise(lab, listener, mode, replace):
             phase.wait()
             index, cycle = step % 2, step // 2
             time.sleep(0.09)
+            if metered:
+                # Let transferred bytes trigger each withdrawal. Preserve the
+                # lifetime count on each top-up and re-probe before reuse.
+                lab.entry.wait("quota-paused id=1", step + 1)
+                lab.exit.wait("peer-quota paths=1", step + 1)
+                state = quota("show")
+                ceiling = (step + 1) * 1024**2
+                check(
+                    state["blocked"] == "1"
+                    and ceiling - 17000 < int(state["used"]) <= ceiling,
+                    "wrong cutoff",
+                )
+                new_limit = f"{step + 2}MiB" if step + 1 < CUTS else "256MiB"
+                check(
+                    quota("update", "--limit", new_limit)["used"] == state["used"],
+                    "top-up lost usage",
+                )
+                lab.entry.wait("quota-restored id=1", step + 1)
+                lab.exit.wait("peer-quota paths=0", step + 1)
+                for endpoint in (lab.entry, lab.exit):
+                    endpoint.wait("path-up id=1 ", step + 2)
+                continue
             if replace:
                 relays[index] = lab.replace_relay(index, relays[index], lab.extra[step])
                 continue
@@ -82,7 +123,9 @@ def exercise(lab, listener, mode, replace):
     expect_quiet(listener)
     for stats in lab.finish():
         check(stats["opened"] == 1, "extra TCP connection")
-    event = "replacements" if replace else "cuts"
+    event = (
+        "quota stops and top-ups" if metered else "replacements" if replace else "cuts"
+    )
     print(
         f"{mode}: 32 MiB each way on one TCP session, both SHA-256 digests matched after {CUTS} {event}"
     )
@@ -92,7 +135,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("--mode", choices=MODES)
-    parser.add_argument(
+    scenarios = parser.add_mutually_exclusive_group()
+    scenarios.add_argument(
+        "--quota",
+        action="store_true",
+        help="let a shared allowance run out six times and raise it without restarting",
+    )
+    scenarios.add_argument(
         "--replace",
         action="store_true",
         help="switch to new relay ports during transfer",
@@ -106,7 +155,7 @@ def main():
             lab = Lab(root, "tcp", args.binary, extra=CUTS if args.replace else 0)
             failed = True
             try:
-                exercise(lab, listener, mode, args.replace)
+                exercise(lab, listener, mode, args.replace, args.quota)
                 failed = False
             finally:
                 lab.cleanup(failed)

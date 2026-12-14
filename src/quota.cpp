@@ -301,8 +301,15 @@ struct Quota::Impl {
         const bool renew = p.next && now >= p.next;
         if (changes && changes->expected && (*changes->expected != version().load() || renew))
             throw Error("quota settings or billing cycle changed");
-        const auto reading = *p.device ? sample(p.device) : std::optional<Counters>{};
-        const bool missing = *p.device && !reading;
+        Counters reading{};
+        bool missing = false;
+        if (*p.device) {
+            const auto current = sample(p.device);
+            if (current)
+                reading = *current;
+            else
+                missing = true;
+        }
         if (renew)
             p.next = quota_next_reset(now, p.day, p.offset);
         const auto updated = changes ? changes->apply(p, now) : p;
@@ -313,18 +320,18 @@ struct Quota::Impl {
         if (changes || renew || *p.device) {
             const auto previous = meter().fetch_or(editing);
             auto used = renew ? 0 : (previous & max_bytes);
-            if (reading) {
+            if (*p.device && !missing) {
                 // Deltas during downtime belong to the current period if
                 // the previous period ended while the sampler was stopped.
                 auto delta = [&](Bytes before, Bytes current) {
-                    return base.boot != reading->boot || current < before ? current
-                                                                          : current - before;
+                    return base.boot != reading.boot || current < before ? current
+                                                                         : current - before;
                 };
                 if (p.direction & out)
-                    used = add(used, delta(base.tx, reading->tx));
+                    used = add(used, delta(base.tx, reading.tx));
                 if (p.direction & in)
-                    used = add(used, delta(base.rx, reading->rx));
-                base = *reading;
+                    used = add(used, delta(base.rx, reading.rx));
+                base = reading;
             }
             if (changes && changes->used)
                 used = *changes->used;
