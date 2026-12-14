@@ -40,6 +40,11 @@ protected:
     }
     void send(Route& flow, Kind kind, std::uint64_t serial, std::span<const Byte> data = {});
     bool entry() const { return cfg_.role == Role::entry; }
+    bool paired() const { return remote_.has_value(); }
+    // A brief race between the two directions of the initial handshake must
+    // not create an unbounded queue or deliver very late real-time traffic.
+    static constexpr std::size_t startup_limit = 64;
+    static constexpr Millis startup_wait{1000};
 
     Loop& io_;
     Config cfg_;
@@ -52,6 +57,8 @@ private:
     void check_expiry();
     void heartbeat();
     void probe(Time now);
+    void drain_early(Time now);
+    void clear_early();
     bool any_live() const;
     void wake_probes();
     bool incoming(std::size_t index, std::span<const Byte> packet);
@@ -72,6 +79,11 @@ private:
     Mask enabled_ = 0;
     Epoch local_ = random_epoch();
     std::optional<Epoch> remote_;
+    struct Early {
+        Time deadline;
+        Frame frame;
+    };
+    std::vector<Early> early_;
     std::uint64_t pinned_through_ = 0;
     Time next_wake_{};
     Time next_interfaces_{};

@@ -103,7 +103,7 @@ if(BUILD_TESTING)
             set_tests_properties(${scenario}_${protocol} PROPERTIES TIMEOUT 45 RUN_SERIAL TRUE)
         endforeach()
     endforeach()
-    foreach(scenario IN ITEMS direct via panel menu relay ip_quality)
+    foreach(scenario IN ITEMS direct via panel menu relay ip_quality udp_startup)
         add_test(NAME ${scenario}
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/${scenario}.py"
                     "$<TARGET_FILE:flayer>")

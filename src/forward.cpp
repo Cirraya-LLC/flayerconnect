@@ -78,6 +78,7 @@ void Forwarder::change_link(std::size_t i, const Link& link) {
     if (link.peer == original.peer && link.available == original.available &&
         original.path.chain == link.path.chain)
         return;
+    clear_early();
     down(i);
     links_[i]->set_peer(link.peer);
     links_[i]->enable(link.available && (enabled_ & bit(link.path.id)));
@@ -116,6 +117,7 @@ void Forwarder::refresh_addresses(Time now) {
         if (l.available == present)
             continue;
         l.available = present;
+        clear_early();
         down(i);
         links_[i]->enable(present && (enabled_ & b));
         paths_[i].loss = paths_[i].rtt_ms = 0;
@@ -156,6 +158,7 @@ void Forwarder::reconfigure(Config&& next) {
         std::iter_swap(next.links.begin() + static_cast<std::ptrdiff_t>(i), match);
     }
     remap(next);
+    clear_early();
     for (std::size_t i = 0; i < paths_.size(); ++i) {
         const auto& link = next.links[i];
         change_link(i, link);
@@ -191,6 +194,8 @@ void Forwarder::reconfigure(Config&& next) {
 
 void Forwarder::apply(Mask enabled) {
     const Mask changed = enabled_ ^ enabled;
+    if (changed)
+        clear_early();
     if (changed & enabled)
         warmup_probes_ = 4;
     enabled_ = enabled;
@@ -295,6 +300,8 @@ void Forwarder::heartbeat() {
     check_expiry();
     const auto now = Clock::now();
     refresh_addresses(now);
+    if (!early_.empty())
+        drain_early(now);
     const bool idle = cfg_.idle_interval > cfg_.interval && !warmup_probes_ && !has_flows();
     if (idle_ != idle) {
         idle_ = idle;
@@ -332,6 +339,29 @@ void Forwarder::probe(Time now) {
             std::cout << "path-down id=" << +path.id << '\n';
         transmit(i, Frame{Kind::ping, local_, {}, 0, ping_, {}, {}});
     }
+}
+
+void Forwarder::clear_early() {
+    rejected_ += early_.size();
+    early_.clear();
+}
+
+void Forwarder::drain_early(Time now) {
+    Mask live = 0;
+    for (const auto& path : paths_)
+        if (path.live)
+            live |= bit(path.id);
+    std::erase_if(early_, [&](Early& item) {
+        auto& frame = item.frame;
+        if (now >= item.deadline || (remote_ && *remote_ != frame.source)) {
+            ++rejected_;
+            return true;
+        }
+        if (!remote_ || !(live & enabled_ & frame.policy.allowed))
+            return false;
+        receive(std::move(frame));
+        return true;
+    });
 }
 
 bool Forwarder::incoming(std::size_t i, std::span<const Byte> packet) {
@@ -373,6 +403,7 @@ bool Forwarder::incoming(std::size_t i, std::span<const Byte> packet) {
         if (health_[i].reply(path, Clock::now(), f->serial)) {
             rank_dirty_ = true;
             if (changed) {
+                clear_early();
                 forget_peer();
                 for (std::size_t other = 0; other < paths_.size(); ++other)
                     if (other != i)
@@ -384,12 +415,31 @@ bool Forwarder::incoming(std::size_t i, std::span<const Byte> packet) {
             pinned_through_ = ping_;
             if (!live)
                 std::cout << "path-up id=" << +path.id << " rtt_ms=" << path.rtt_ms << '\n';
+            if (!early_.empty())
+                drain_early(Clock::now());
         }
         return true;
     }
     // A process restart changes the epoch. Old application frames must never
     // create a new target connection after either endpoint has restarted.
-    if (!remote_ || changed || (f->policy.allowed & ~cfg_.mask())) {
+    if (changed || (f->policy.allowed & ~cfg_.mask())) {
+        ++rejected_;
+        return true;
+    }
+    // A fast entry may have received our authenticated pong before our own
+    // probe reached it. Only hold authenticated UDP for this fresh local
+    // epoch. A matching pong is still required before any target is opened.
+    if (!entry() && f->kind == Kind::datagram && (!remote_ || (cfg_.ip_pool && !path.live))) {
+        const auto now = Clock::now();
+        if (early_.size() < startup_limit)
+            early_.push_back({now + startup_wait, std::move(*f)});
+        else
+            ++rejected_;
+        if (remote_)
+            drain_early(now);
+        return true;
+    }
+    if (!remote_) {
         ++rejected_;
         return true;
     }

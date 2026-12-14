@@ -39,6 +39,7 @@ private:
         }
     }
     void forget_peer() override {
+        waiting_.clear();
         while (!flows_.empty()) {
             auto f = flows_.begin()->second;
             close(*f);
@@ -58,6 +59,8 @@ private:
                         read_client(id, client, bytes);
                     };
                 });
+        rejected_ += waiting_.size();
+        waiting_.clear();
         for (auto it = flows_.begin(); it != flows_.end();) {
             auto f = (it++)->second;
             const auto& policy = f->route.policy;
@@ -94,9 +97,36 @@ private:
         f.last = Clock::now();
         select(f.route, f.last);
         sent(f.route.policy.service, bytes.size());
+        if (entry() && !paired()) {
+            if (waiting_.size() < startup_limit)
+                waiting_.push_back(
+                    {f.last + startup_wait, f.route.id, Bytes(bytes.begin(), bytes.end())});
+            else
+                ++rejected_;
+            return;
+        }
+        if (!waiting_.empty())
+            drain_waiting(f.last);
         send(f.route, Kind::datagram, ++serial_, bytes);
     }
 
+    void drain_waiting(Time now) {
+        std::erase_if(waiting_, [&](const Waiting& item) {
+            const auto it = flows_.find(item.flow);
+            if (now >= item.deadline || it == flows_.end() || !allowed(it->second->route.policy)) {
+                ++rejected_;
+                return true;
+            }
+            auto& route = it->second->route;
+            if (!paired())
+                return false;
+            select(route, now);
+            if (!route.choice.primary)
+                return false;
+            send(route, Kind::datagram, ++serial_, item.bytes);
+            return true;
+        });
+    }
     void read_target(const std::shared_ptr<TargetFlow>& f) {
         f->upstream.async_receive(asio::buffer(f->input), [this, f](Error ec, std::size_t n) {
             if (!f->upstream.is_open())
@@ -171,6 +201,8 @@ private:
     }
 
     void tick(Time now) override {
+        if (!waiting_.empty())
+            drain_waiting(now);
         for (auto it = flows_.begin(); it != flows_.end();) {
             auto f = (it++)->second;
             if (allowed(f->route.policy) && now - f->last < 60s)
@@ -180,6 +212,12 @@ private:
         }
     }
 
+    struct Waiting {
+        Time deadline;
+        std::uint64_t flow;
+        Bytes bytes;
+    };
+    std::vector<Waiting> waiting_;
     ReplayWindow window_;
     std::uint64_t serial_ = 0;
     std::map<std::uint64_t, Ptr> flows_;
