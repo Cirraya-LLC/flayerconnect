@@ -1,4 +1,4 @@
-"""Local process-level tests. All sockets, including the two relays, use loopback."""
+"""Local process-level tests. All sockets, including the relays, use loopback."""
 
 import contextlib
 import hashlib
@@ -99,14 +99,16 @@ class Child:
 
 
 class Lab:
-    def __init__(self, root, protocol, binary, extra=0):
+    def __init__(self, root, protocol, binary, extra=0, *, path_count=2):
         self.binary = Path(binary).resolve()
         self.root = Path(root)
         self.protocol = protocol
         self.kind = socket.SOCK_DGRAM if protocol == "udp" else socket.SOCK_STREAM
-        reserved = ports(self.kind, 8 + extra)
-        self.app, self.origin, *self.links = reserved[:8]
-        self.extra = reserved[8:]
+        self.path_count = path_count
+        base = 2 + 3 * path_count
+        reserved = ports(self.kind, base + extra)
+        self.app, self.origin, *self.links = reserved[:base]
+        self.extra = reserved[base:]
         self.children = []
         subprocess.run([self.binary, "keygen", str(self.root / "test.key")], check=True)
 
@@ -148,6 +150,8 @@ right {LOCAL}:{server}""",
             self.a = self.relay(0, "a")
         if not external_b:
             self.b = self.relay(1, "b")
+        for index in range(2, self.path_count):
+            self.relay(index, f"relay-{index + 1}")
         base = "key-file test.key\nprobe-ms 75\n"
         if cipher is not None:
             base += f"cipher {cipher}\n"
@@ -161,7 +165,7 @@ right {LOCAL}:{server}""",
         exit_services = exit_services or f"service {LOCAL}:{self.origin}"
         entry = f"role entry\n{entry_services}\n{base}{rules}\n"
         exit_cfg = f"role exit\n{exit_services}\n{base}"
-        for i in range(2):
+        for i in range(self.path_count):
             client, relay, server = self.links[3 * i : 3 * i + 3]
             prefix = f"path {i + 1} dc-{i} {LOCAL}:"
             port = 0 if self.protocol == "tcp" else client
@@ -177,7 +181,7 @@ right {LOCAL}:{server}""",
 
     def wait_paths(self):
         for child in (self.entry, self.exit):
-            for path in (1, 2):
+            for path in range(1, self.path_count + 1):
                 child.wait(f"path-up id={path} ")
 
     def replace_relay(self, index, old, port):

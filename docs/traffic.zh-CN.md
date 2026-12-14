@@ -93,6 +93,8 @@ ctest --test-dir build --output-on-failure -R '^(core|quota|quotas|panel|menu|tu
 python3 tests/duplex.py build/flayer --quota
 ```
 
+第一条命令中的 `quotas` 测试包含开头的三条线路示例。TCP 和 UDP 各跑一次，先检查业务数据同时走 1、2 号线路，再把已用量校准到 980 GB，确认只有 3 号承载业务。补额后检查 1、2 号恢复，3 号回到备用状态。
+
 长连接实验把 2 号线路设为备用，给 1 号线路 1 MiB 的发送额度。让持续传输自然触发暂停，收到对端暂停通知后追加额度并等待探测恢复，共做六次。每种策略各用一条 TCP 会话，双向各传输 32 MiB，核对两端 SHA-256 和目标连接数。普通线路之间还有切换防抖，若需主线路恢复就优先使用它，应给另一条标记 `standby`。
 
 Linux 的 [双网卡实验](ip-pool.zh-CN.md) 还会在隔离的网络命名空间中实际撤销网卡、改变地址、耗尽接口流量包并重建计量接口。

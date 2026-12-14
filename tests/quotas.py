@@ -95,9 +95,9 @@ def options(root):
 
 
 @contextlib.contextmanager
-def environment(protocol):
+def environment(protocol, *, path_count=2):
     with tempfile.TemporaryDirectory() as tmp:
-        lab = Lab(tmp, protocol, BINARY)
+        lab = Lab(tmp, protocol, BINARY, path_count=path_count)
         failed = True
         try:
             with socket.socket(socket.AF_INET, lab.kind) as target:
@@ -219,6 +219,46 @@ def path_handover(protocol):
             used["used"],
             "of 11000 and resumed",
         )
+
+
+def shared_handover(protocol):
+    with environment(protocol, path_count=3) as (lab, target):
+        f = lab.root / "monthly.quota"
+        quota("create", f, "1TB", "--reserve", "20GB", "--direction", "tx")
+        lab.start(
+            "rule 127.0.0.1/32 duplicate 1,2,3\nquota 1,2 monthly.quota",
+            standby=3,
+        )
+
+        with stream(lab, target) as transfer:
+
+            def verify_paths(message, expected):
+                def payload(path):
+                    return lab.entry.traffic(path)["tx_payload_bytes"]
+
+                before = {path: payload(path) for path in (1, 2, 3)}
+                transfer(message)
+                active = {path for path, size in before.items() if payload(path) > size}
+                check(
+                    active == expected,
+                    f"{message!r}: sent on {active}, expected {expected}",
+                )
+
+            verify_paths(b"both paid paths", {1, 2})
+            # Move the provider reading to the cutoff between exchanges so
+            # this also tests UDP without depending on in-flight datagrams.
+            quota("update", f, "--used", "980GB")
+            for path in (1, 2):
+                lab.entry.wait(f"quota-paused id={path}")
+            lab.exit.wait("peer-quota paths=3")
+            verify_paths(b"independent allowance", {3})
+            quota("update", f, "--limit", "2TB")
+            lab.exit.wait("peer-quota paths=0")
+            for child in (lab.entry, lab.exit):
+                for path in (1, 2):
+                    child.wait(f"path-up id={path} ", 2)
+            verify_paths(b"both paid paths restored", {1, 2})
+        print(protocol, "two paths shared one cap and handed off to a third")
 
 
 def shared_and_restart():
@@ -371,6 +411,7 @@ def main():
         options(Path(tmp))
     for protocol in ("udp", "tcp"):
         path_handover(protocol)
+        shared_handover(protocol)
         server_limit(protocol)
     restricted_pool()
     shared_and_restart()
