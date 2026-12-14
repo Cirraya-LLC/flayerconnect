@@ -65,8 +65,13 @@ struct Path {
     std::string chain{};
     std::vector<std::string> domains{};
     double preference_ms = 0;
+    double segment_penalty_ms = 0;
+    double segment_loss = 0;
     bool independent(const Path& other) const;
-    double score() const { return rtt_ms + loss * 500.0 + penalty_ms + preference_ms; }
+    double score() const {
+        return rtt_ms + (loss > segment_loss ? loss : segment_loss) * 500.0 + penalty_ms +
+               preference_ms + segment_penalty_ms;
+    }
 };
 
 // A late answer is useful only once and only within the measurement horizon.

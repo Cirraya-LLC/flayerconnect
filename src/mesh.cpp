@@ -85,6 +85,15 @@ void validate(Mesh& m, Edges& edges) {
         return a != b && a != "exit" && b != "entry" && m.nodes.contains(a) &&
                m.nodes.contains(b) && !(m.nodes.at(a).allowed && m.nodes.at(b).allowed);
     };
+    for (const auto& [id, source] : m.sources)
+        if (!id || id > m.slots || source.is_v4() != ipv4 || source.is_unspecified() ||
+            source.is_multicast())
+            throw Error("invalid first-hop source address");
+    if (!m.layers.empty()) {
+        if (!edges.empty())
+            throw Error("layers cannot be mixed with edges");
+        return;
+    }
     if (edges.empty()) {
         for (const auto& [a, src] : m.nodes)
             for (const auto& [b, dst] : m.nodes)
@@ -114,6 +123,52 @@ Circuit circuit(const Mesh& m, std::vector<std::string> names, unsigned cost) {
     else
         path.domains.push_back("direct");
     return {std::move(path), std::move(names)};
+}
+
+struct Member {
+    std::string name;
+    unsigned cost{};
+};
+using Positions = std::map<std::pair<unsigned, unsigned>, Member>;
+// A slot is a tuple of pool positions. Never compact empty positions or
+// renumber another chain on replacement, cost updates or maintenance.
+void combine(Mesh& m, const Positions& members, bool explicit_slots) {
+    unsigned count = 1;
+    for (auto width : m.layers) {
+        count *= width;
+        if (count > max_paths)
+            throw Error("layer product exceeds 32 slots");
+    }
+    if (explicit_slots && m.slots != count)
+        throw Error("slots must equal layer product");
+    m.slots = count;
+    if (m.nodes.size() != members.size() + 2)
+        throw Error("layers accept only positioned members");
+    for (const auto& [position, member] : members) {
+        const auto [level, index] = position;
+        if (level > m.layers.size() || index > m.layers[level - 1])
+            throw Error("member outside declared layer");
+    }
+    for (unsigned slot = 0; slot < count; ++slot) {
+        std::vector<std::string> names{"entry"};
+        unsigned stride = count, cost = 0;
+        for (unsigned j = 0; j < m.layers.size(); ++j) {
+            stride /= m.layers[j];
+            const auto it = members.find({j + 1, (slot / stride) % m.layers[j] + 1});
+            if (it == members.end())
+                break;
+            cost += it->second.cost;
+            names.push_back(it->second.name);
+        }
+        if (names.size() != m.layers.size() + 1)
+            continue;
+        names.push_back("exit");
+        auto r = circuit(m, std::move(names), cost);
+        r.path.id = static_cast<PathId>(slot + 1);
+        m.routes.push_back(std::move(r));
+    }
+    if (m.routes.empty())
+        throw Error("each layer needs an active member");
 }
 
 // Bounded K shortest simple paths. The minimum remaining cost with a hop
@@ -190,6 +245,7 @@ Mesh read_mesh(const std::filesystem::path& path) {
 Mesh parse_mesh(std::istream& file) {
     Mesh m;
     Edges edges;
+    Positions members;
     std::set<std::string> options;
     crypto_generichash_state hash{};
     crypto_generichash_init(&hash, nullptr, 0, m.digest.size());
@@ -208,7 +264,31 @@ Mesh parse_mesh(std::istream& file) {
             continue;
         try {
             auto& k = words.front();
-            if (k == "edge" && words.size() == 4) {
+            if (k == "layers" && words.size() >= 2 && words.size() <= 7) {
+                if (!m.layers.empty())
+                    throw Error("duplicate layer definition");
+                for (std::size_t i = 1; i < words.size(); ++i)
+                    m.layers.push_back(decimal(words[i], 1, max_paths));
+            } else if (k == "member" && words.size() >= 6 && words.size() <= 8) {
+                const auto level = decimal(words[1], 1, 6);
+                const auto position = decimal(words[2], 1, max_paths);
+                const bool standby = words.back() == "standby";
+                if (words.size() == 8 && !standby)
+                    throw Error("invalid member option");
+                const unsigned cost = words.size() - standby == 7 ? decimal(words[6], 0, 60000) : 0;
+                if (!members.emplace(std::pair{level, position}, Member{words[3], cost}).second)
+                    throw Error("duplicate pool position");
+                std::vector<std::string> node{"node", words[3], words[4], words[5]};
+                if (standby)
+                    node.emplace_back("standby");
+                parse_node(m, node);
+            } else if (k == "client-source" && words.size() == 3) {
+                const auto paths = parse_paths(words[1]);
+                const auto source = parse_ip(words[2]);
+                for (PathId i = 1; i <= max_paths; ++i)
+                    if ((paths & bit(i)) && !m.sources.emplace(i, source).second)
+                        throw Error("duplicate client source");
+            } else if (k == "edge" && words.size() == 4) {
                 if (!edges.emplace(std::make_pair(words[1], words[2]), decimal(words[3], 0, 60000))
                          .second)
                     throw Error("duplicate edge");
@@ -231,8 +311,15 @@ Mesh parse_mesh(std::istream& file) {
     if (file.bad())
         throw Error("cannot read mesh file");
     crypto_generichash_final(&hash, m.digest.data(), m.digest.size());
+    if (!m.layers.empty()) {
+        if (options.contains("max-relays"))
+            throw Error("layers set their own relay count");
+        combine(m, members, options.contains("slots"));
+    } else if (!members.empty())
+        throw Error("members require layers");
     validate(m, edges);
-    plan(m, edges);
+    if (m.layers.empty())
+        plan(m, edges);
     return m;
 }
 
@@ -270,6 +357,11 @@ namespace {
 std::optional<Endpoint> address(const Config& cfg, const Locations& locations,
                                 const std::string& name, PathId id) {
     const auto& node = cfg.mesh->nodes.at(name);
+    if (name == "entry" && cfg.mesh->sources.contains(id)) {
+        auto result = slot(node.base, id);
+        result.address = cfg.mesh->sources.at(id);
+        return result;
+    }
     if (!node.allowed)
         return slot(node.base, id);
     auto it = locations.find(name);
@@ -359,11 +451,22 @@ void apply_mesh(Config& cfg, std::shared_ptr<const Mesh> topology,
     }
     for (unsigned i = 0; i < mesh.slots; ++i) {
         const auto id = static_cast<PathId>(i + 1);
-        const auto path = i < mesh.routes.size() ? mesh.routes[i].path : Path{id, "unused", 0};
+        const auto route = std::ranges::find_if(
+            mesh.routes, [id](const Circuit& candidate) { return candidate.path.id == id; });
+        const auto path = route != mesh.routes.end() ? route->path : Path{id, "unused", 0};
         auto bind = slot(local, id);
+        if (entry && cfg.access_bind) {
+            if (cfg.access_bind->is_v4() != local.address.is_v4())
+                throw Error("access-bind address family mismatch");
+            bind.address = *cfg.access_bind;
+        }
         if (entry && cfg.protocol == Protocol::tcp)
             bind.port = 0;
+        if (cfg.uplinks.contains(id))
+            bind.address = cfg.uplinks.at(id).source;
         cfg.links.push_back({path, bind, {}, std::nullopt, false});
+        if (cfg.uplinks.contains(id))
+            cfg.links.back().device = cfg.uplinks.at(id).device;
     }
     locate_links(cfg, {});
 }

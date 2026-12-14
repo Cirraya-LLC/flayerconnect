@@ -48,6 +48,7 @@ add_library(flayer_core
     src/carrier.cpp
     src/config.cpp
     src/mesh.cpp
+    src/segments.cpp
     src/keys.cpp
     src/permit.cpp
     src/pool.cpp
@@ -113,7 +114,7 @@ if(BUILD_TESTING)
     flayer_test(permit)
     flayer_test(expiry)
     flayer_test(concurrent)
-    foreach(scenario IN ITEMS services reconfigure restart stripe carrier mesh pool punch protect ciphers ip_pool)
+    foreach(scenario IN ITEMS services reconfigure restart stripe carrier mesh pool layers punch protect ciphers ip_pool)
         foreach(protocol IN ITEMS tcp udp)
             add_test(NAME ${scenario}_${protocol}
                 COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/${scenario}.py"

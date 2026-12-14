@@ -23,6 +23,8 @@ struct Circuit {
 using Locations = std::map<std::string, Endpoint>;
 struct Mesh {
     unsigned slots = 8;
+    std::vector<unsigned> layers;
+    std::map<PathId, Address> sources;
     unsigned max_relays = 3;
     Millis discovery_interval{2000};
     std::map<std::string, Node> nodes;

@@ -105,6 +105,8 @@ private:
 class Tunnel : public Service {
 public:
     virtual void relocate(const std::vector<Link>& links) = 0;
+    virtual bool meter_control(PathId id, std::size_t tx, std::size_t rx) = 0;
+    virtual void segment_quality(PathId id, double jitter, double loss) = 0;
 };
 
 std::unique_ptr<Service> make_direct(Loop&, DirectConfig);

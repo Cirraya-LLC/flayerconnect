@@ -40,6 +40,12 @@ struct Link {
     Endpoint peer;
     std::optional<std::uint64_t> tx_limit = std::nullopt;
     bool available = true;
+    std::string device{};
+};
+struct Uplink {
+    std::string device;
+    Address source;
+    bool operator==(const Uplink&) const = default;
 };
 struct Mesh;
 struct Source {
@@ -99,6 +105,10 @@ struct Config {
     Protocol outer() const { return transport.value_or(protocol); }
     std::filesystem::path mesh_file, identity;
     std::optional<PoolTrust> pool;
+    std::map<PathId, Uplink> uplinks;
+    std::optional<Address> access_bind;
+    std::filesystem::path measure_key;
+    Millis measure_interval{2000};
     std::string self;
     std::shared_ptr<const Mesh> mesh;
     Mask standby_mask = 0;

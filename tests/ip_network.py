@@ -73,6 +73,8 @@ probe-ms 60
     def open_side(role):
         side = root / role
         cfg = (side / "flayer.local.conf").read_text()
+        if role == "entry":
+            cfg += "\nuplink 1 client1 192.0.2.1\nuplink 2 client2 198.51.100.1\n"
         child = Child(lab.binary, side, "flayer.local", cfg)
         lab.children.append(child)
         child.wait("ready")

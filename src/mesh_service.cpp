@@ -1,6 +1,8 @@
+#include "addresses.hpp"
 #include "mesh.hpp"
 #include "permit.hpp"
 #include "pool.hpp"
+#include "segments.hpp"
 #include "transport.hpp"
 
 #include <algorithm>
@@ -36,7 +38,12 @@ struct Pending {
 };
 
 Endpoint base(const Config& cfg) {
-    return cfg.role == Role::transit ? cfg.listen : cfg.mesh->nodes.at(cfg.self).base;
+    if (cfg.role == Role::transit)
+        return cfg.listen;
+    auto endpoint = cfg.mesh->nodes.at(cfg.self).base;
+    if (cfg.access_bind)
+        endpoint.address = *cfg.access_bind;
+    return endpoint;
 }
 
 std::unique_ptr<Identity> load_identity(const Config& cfg) {
@@ -76,11 +83,20 @@ public:
         } else
             tunnel_ = make_forwarder(io, cfg_);
         update_topology();
+        if (!cfg_.measure_key.empty()) {
+            segments_ = std::make_unique<Segments>(
+                cfg_, tunnel_.get(),
+                [this](PathId id, const Endpoint& dest, std::span<const Byte> packet) {
+                    return measure_send(id, dest, packet);
+                });
+        }
         receive();
         pulse();
     }
 
     void report() const override {
+        if (segments_ && !expired_ && !retired_)
+            segments_->report(std::cout);
         if (cfg_.pool)
             std::cout << "pool group=" << cfg_.pool->group << " revision=" << cfg_.mesh->revision
                       << " expires=" << cfg_.mesh->expires << " expired=" << expired_
@@ -121,7 +137,8 @@ public:
                            (next.mesh->revision == cfg_.mesh->revision &&
                             next.mesh->signature != cfg_.mesh->signature))) ||
             next.protocol != cfg_.protocol || next.self != cfg_.self || base(next) != base(cfg_) ||
-            next.mesh->slots != cfg_.mesh->slots || next.identity != cfg_.identity)
+            next.mesh->slots != cfg_.mesh->slots || next.identity != cfg_.identity ||
+            next.measure_key != cfg_.measure_key || next.measure_interval != cfg_.measure_interval)
             throw std::runtime_error("mesh identity, base and slot count require a restart");
         const bool changed = next.mesh->digest != cfg_.mesh->digest;
         auto identity = load_identity(next);
@@ -150,6 +167,8 @@ public:
 
 private:
     void update_topology() {
+        if (segments_)
+            segments_->reset();
         neighbors_ = cfg_.mesh->adjacent(cfg_.self);
         Error ec;
         stamp_ = std::filesystem::last_write_time(cfg_.mesh_file, ec);
@@ -168,6 +187,8 @@ private:
     }
 
     void refresh() {
+        if (segments_)
+            segments_->reset();
         if (tunnel_) {
             locate_links(cfg_, locations_);
             if (expired_)
@@ -187,6 +208,8 @@ private:
             store_pool(cfg_, *update);
             retired_ = true;
             cfg_.mesh = std::move(topology);
+            if (segments_)
+                segments_->reset();
             pending_.clear();
             expires_.clear();
             locations_.clear();
@@ -311,6 +334,8 @@ private:
         }
         if (expired)
             refresh();
+        if (!expired_ && !retired_ && segments_)
+            segments_->tick(now, locations_);
         poll_.expires_after(std::min(250ms, cfg_.mesh->discovery_interval / 2));
         poll_.async_wait([this](Error ec) {
             if (!ec)
@@ -385,16 +410,95 @@ private:
         return false;
     }
 
+    struct Extra {
+        explicit Extra(Udp::socket s) : socket(std::move(s)) {}
+        Udp::socket socket;
+        Udp::endpoint from;
+        std::array<Byte, Segments::wire_size + 1> input{};
+    };
+    void listen_extra(const std::shared_ptr<Extra>& port) {
+        port->socket.async_receive_from(
+            asio::buffer(port->input), port->from, [this, port](Error ec, std::size_t n) {
+                if (!ec && !expired_ && !retired_) {
+                    rx_ += n;
+                    if (!segments_->receive(std::span(port->input).first(n),
+                                            {port->from.address(), port->from.port()}, locations_))
+                        ++rejected_;
+                }
+                if (ec != asio::error::operation_aborted && port->socket.is_open())
+                    listen_extra(port);
+            });
+    }
+    Udp::socket* measurement_socket(PathId id) {
+        auto it = cfg_.uplinks.find(id);
+        if (it == cfg_.uplinks.end())
+            return &control_;
+        const auto& uplink = it->second;
+        const auto& source = uplink.source;
+        if (source == base(cfg_).address) {
+            if (bind_device(control_.native_handle(), uplink.device, source.is_v6()))
+                return nullptr;
+            return &control_;
+        }
+        auto& port = extra_[source];
+        if (!port) {
+            Error ec;
+            const Udp::endpoint local{source, base(cfg_).port};
+            Udp::socket s(control_.get_executor());
+            s.open(local.protocol(), ec);
+            if (ec || bind_device(s.native_handle(), uplink.device, source.is_v6()))
+                return nullptr;
+            s.bind(local, ec);
+            if (ec)
+                return nullptr;
+            s.non_blocking(true, ec);
+            if (ec)
+                return nullptr;
+            port = std::make_shared<Extra>(std::move(s));
+            listen_extra(port);
+        }
+        return &port->socket;
+    }
+    bool measure_send(PathId id, const Endpoint& destination, std::span<const Byte> packet) {
+        auto* socket = measurement_socket(id);
+        if (!socket)
+            return false;
+        if (tunnel_ && !tunnel_->meter_control(id, packet.size(), 0))
+            return false;
+        auto* q = quotas_ ? quotas_->server() : nullptr;
+        if (q && !q->spend(packet.size(), 0))
+            return false;
+        Error ec;
+        const auto sent = socket->send_to(asio::buffer(packet.data(), packet.size()),
+                                          udp_endpoint(destination), 0, ec);
+        if (!ec)
+            tx_ += sent;
+        else if (q)
+            q->refund(packet.size());
+        if (ec && socket != &control_) {
+            socket->close(ec);
+            extra_[cfg_.uplinks.at(id).source].reset();
+            return false;
+        }
+        return !ec;
+    }
+
     void receive() {
         control_.async_receive_from(asio::buffer(buffer_), from_, [this](Error ec, std::size_t n) {
             auto* q = quotas_ ? quotas_->server() : nullptr;
             if (!ec && !expired_ && !retired_ && (!q || q->spend(0, n))) {
                 rx_ += n;
-                Notice notice;
-                if (n == sizeof(notice))
-                    std::memcpy(&notice, buffer_.data(), sizeof(notice));
-                if (n != sizeof(notice) || !resolve(notice, {from_.address(), from_.port()}))
-                    ++rejected_;
+                const Endpoint from{from_.address(), from_.port()};
+                if (segments_ && n == Segments::wire_size) {
+                    if (!segments_->receive(std::span(buffer_).first(n), from, locations_))
+                        ++rejected_;
+                } else {
+                    Notice notice;
+                    if (n == sizeof(notice))
+                        std::memcpy(&notice, buffer_.data(), sizeof(notice));
+                    if (n != sizeof(notice) || !resolve(notice, from))
+                        ++rejected_;
+                }
             }
             if (ec != asio::error::operation_aborted)
                 receive();
@@ -409,11 +513,13 @@ private:
     std::shared_ptr<Quotas> quotas_;
     std::unique_ptr<Identity> identity_;
     std::unique_ptr<Tunnel> tunnel_;
+    std::unique_ptr<Segments> segments_;
     std::vector<std::unique_ptr<Relay>> relays_;
     std::vector<Leg> legs_;
     std::set<std::string> neighbors_;
     std::filesystem::file_time_type stamp_{};
     Udp::socket control_;
+    std::map<Address, std::shared_ptr<Extra>> extra_;
     Udp::endpoint from_;
     std::array<Byte, sizeof(Notice) + 1> buffer_{};
     asio::steady_timer poll_;

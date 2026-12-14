@@ -11,6 +11,26 @@
 #include <system_error>
 
 namespace flayer {
+std::error_code bind_device(int fd, const std::string& device, bool ipv6) {
+    if (device.empty())
+        return {};
+    const auto index = if_nametoindex(device.c_str());
+    if (!index)
+        return std::make_error_code(std::errc::no_such_device);
+#if defined(__linux__)
+    (void)ipv6;
+    if (setsockopt(fd, SOL_SOCKET, SO_BINDTODEVICE, device.c_str(),
+                   static_cast<socklen_t>(device.size() + 1)) == 0)
+        return {};
+#elif defined(__APPLE__)
+    if (setsockopt(fd, ipv6 ? IPPROTO_IPV6 : IPPROTO_IP, ipv6 ? IPV6_BOUND_IF : IP_BOUND_IF, &index,
+                   sizeof(index)) == 0)
+        return {};
+#else
+    return std::make_error_code(std::errc::not_supported);
+#endif
+    return {errno, std::generic_category()};
+}
 bool usable_pool_ip(const Address& ip) {
     if (ip.is_unspecified() || ip.is_multicast())
         return false;
@@ -68,8 +88,10 @@ Mask assigned_paths(std::span<const Link> links) {
     const auto addresses = local_addresses();
     Mask present = 0;
     for (const auto& link : links)
-        if (std::ranges::any_of(
-                addresses, [&](const auto& item) { return item.address == link.bind.address; }))
+        if (std::ranges::any_of(addresses, [&](const auto& item) {
+                return item.address == link.bind.address &&
+                       (link.device.empty() || item.device == link.device);
+            }))
             present |= bit(link.path.id);
     return present;
 }

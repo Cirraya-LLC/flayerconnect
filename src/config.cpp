@@ -237,11 +237,25 @@ Config read_config(std::istream& input, const std::filesystem::path& root) {
         try {
             const auto count = args.size();
             if (key != "path" && key != "via" && key != "punch" && key != "limit" &&
-                key != "quota" && key != "weight" && key != "carrier" && key != "carrier-file" &&
-                key != "rule" && key != "service" && key != "map" && key != "pool-source" &&
-                !fields.insert(key).second)
+                key != "uplink" && key != "quota" && key != "weight" && key != "carrier" &&
+                key != "carrier-file" && key != "rule" && key != "service" && key != "map" &&
+                key != "pool-source" && !fields.insert(key).second)
                 throw Error("repeated option");
-            if (key == "pool-trust" && count == 2) {
+            if (key == "measure-key" && count == 1) {
+                c.measure_key = (root / args[0]).lexically_normal();
+            } else if (key == "measure-ms" && count == 1) {
+                c.measure_interval = Millis{number(args[0], 250, 60000)};
+            } else if (key == "uplink" && count == 3) {
+                const auto mask = parse_paths(args[0]);
+                const auto address = parse_ip(args[2]);
+                if (!usable_pool_ip(address) || !valid_label(args[1]) || args[1].size() > 15)
+                    throw Error("expected uplink IDS DEVICE SOURCE_IP");
+                for (PathId i = 1; i <= max_paths; ++i)
+                    if ((mask & bit(i)) && !c.uplinks.emplace(i, Uplink{args[1], address}).second)
+                        throw Error("duplicate uplink");
+            } else if (key == "access-bind" && count == 1) {
+                c.access_bind = parse_ip(args[0]);
+            } else if (key == "pool-trust" && count == 2) {
                 pool.group = args[0];
                 pool.issuer = args[1];
             } else if (key == "pool-source" && count == 1) {
@@ -441,6 +455,14 @@ Config read_config(std::istream& input, const std::filesystem::path& root) {
             throw Error("pool updates require mesh-file and pool-trust GROUP PUBLIC_KEY");
         c.pool = std::move(pool);
     }
+    if ((!c.measure_key.empty() && c.mesh_file.empty()) ||
+        (fields.contains("measure-ms") && c.measure_key.empty()))
+        throw Error("segment measurement requires mesh-file and a dedicated measure-key");
+    if (c.access_bind &&
+        (c.role != Role::entry || c.mesh_file.empty() || !usable_pool_ip(*c.access_bind)))
+        throw Error("access-bind requires a mesh entry");
+    if (!c.uplinks.empty() && (c.role != Role::entry || !c.punches.empty() || c.permit))
+        throw Error("uplinks require entry paths without rendezvous or a fixed permit");
     if (!c.mesh_file.empty()) {
         if (!fields.contains("role") || !fields.contains("protocol") ||
             (c.role != Role::entry && c.role != Role::exit && c.role != Role::transit) ||
@@ -451,7 +473,8 @@ Config read_config(std::istream& input, const std::filesystem::path& root) {
             for (const auto& name : fields)
                 if (name != "role" && name != "protocol" && name != "self" && name != "mesh-file" &&
                     name != "listen" && name != "identity-file" && name != "pool-trust" &&
-                    name != "pool-interval" && name != "pool-ca")
+                    name != "pool-interval" && name != "pool-ca" && name != "measure-key" &&
+                    name != "measure-ms")
                     throw Error("invalid transit directive");
             if (c.self.empty() || !limits.empty() || !weights.empty() || !c.carriers.empty() ||
                 !c.carrier_files.empty() || !c.rules.empty() || !c.services.empty() ||
@@ -462,6 +485,17 @@ Config read_config(std::istream& input, const std::filesystem::path& root) {
         configure_mesh(c, root);
     } else if (!c.self.empty() || !c.identity.empty() || c.role == Role::transit)
         throw Error("transit identity requires mesh-file");
+    for (const auto& [id, uplink] : c.uplinks) {
+        for (const auto& [other, peer] : c.uplinks)
+            if (other != id && uplink.source == peer.source && uplink.device != peer.device)
+                throw Error("one source IP cannot be pinned to multiple devices");
+        auto it = std::ranges::find_if(c.links, [id](const Link& l) { return l.path.id == id; });
+        if (it == c.links.end() || it->bind.address.is_v4() != uplink.source.is_v4() ||
+            (!c.mesh && it->bind.address != uplink.source))
+            throw Error("uplink must match a configured path and local source");
+        it->device = uplink.device;
+        it->bind.address = uplink.source;
+    }
     if (!c.quotas.empty()) {
         if (c.role == Role::forward)
             throw Error("quota requires a tunnel or relay");
@@ -620,6 +654,16 @@ Config load_config(const std::filesystem::path& path) {
     }
     if (!c.key.empty() && c.key.is_relative())
         c.key = path.parent_path() / c.key;
+    if (!c.measure_key.empty()) {
+        Secret<32> measurement;
+        read_key(c.measure_key, measurement.bytes);
+        if (!c.key.empty()) {
+            Secret<32> service;
+            read_key(c.key, service.bytes);
+            if (!sodium_memcmp(measurement.bytes.data(), service.bytes.data(), 32))
+                throw Error("measure-key must be distinct from the service key");
+        }
+    }
     if (c.role == Role::rendezvous || !c.punches.empty()) {
         Secret<32> main_key;
         read_key(c.key, main_key.bytes);

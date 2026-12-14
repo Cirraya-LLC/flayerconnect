@@ -94,7 +94,8 @@ void check_next(const Mesh& old, const Mesh& next) {
     if (next.revision < old.revision ||
         (next.revision == old.revision && old.signature != next.signature))
         throw Error("pool rollback or conflicting revision");
-    if (next.slots != old.slots || next.nodes.at("entry").base != old.nodes.at("entry").base ||
+    if (next.slots != old.slots || next.layers != old.layers ||
+        next.nodes.at("entry").base != old.nodes.at("entry").base ||
         next.nodes.at("exit").base != old.nodes.at("exit").base)
         throw Error("pool identity or reserved slot count changed");
 }

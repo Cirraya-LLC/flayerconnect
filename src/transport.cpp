@@ -1,4 +1,5 @@
 #include "transport.hpp"
+#include "addresses.hpp"
 #include "mesh.hpp"
 #include "rendezvous.hpp"
 #include "udp_batch.h"
@@ -38,7 +39,9 @@ class UdpLink final : public Transport {
 public:
     UdpLink(Loop& io, const Config& config, const Link& link, Receiver receiver)
         : socket_(io), local_(udp_endpoint(link.bind)), peer_(udp_endpoint(link.peer)),
-          receiver_(std::move(receiver)), pool_id_(config.ip_pool ? link.path.id : 0) {
+          receiver_(std::move(receiver)),
+          pool_id_((config.ip_pool || !link.device.empty()) ? link.path.id : 0),
+          device_(link.device) {
         if (pool_id_)
             return;
         socket_.open(local_.protocol());
@@ -55,7 +58,10 @@ public:
         const auto local = udp_endpoint(endpoint);
         std::shared_ptr<Udp::socket> next;
         if (active) {
-            next = std::make_shared<Udp::socket>(socket_.get_executor(), local);
+            next = std::make_shared<Udp::socket>(socket_.get_executor(), local.protocol());
+            if (auto ec = bind_device(next->native_handle(), device_, local.address().is_v6()))
+                throw std::system_error(ec);
+            next->bind(local);
             next->non_blocking(true);
         }
         return [this, local, next] {
@@ -84,6 +90,8 @@ public:
         if (pool_id_ && enabled_ && !socket_.is_open() && now >= retry_) {
             Error ec;
             socket_.open(local_.protocol(), ec);
+            if (!ec)
+                ec = bind_device(socket_.native_handle(), device_, local_.address().is_v6());
             if (!ec)
                 socket_.bind(local_, ec);
             if (!ec)
@@ -147,6 +155,7 @@ private:
     Udp::endpoint local_, peer_, from_;
     Receiver receiver_;
     PathId pool_id_{};
+    std::string device_;
     bool enabled_ = true;
     bool receiving_ = false;
     std::uint64_t generation_ = 0;
@@ -211,6 +220,9 @@ public:
         // interface here, and let maintain() choose a fresh port on connect.
         if (active && !listener_) {
             Tcp::socket trial(io_, tcp_endpoint(endpoint).protocol());
+            if (auto ec =
+                    bind_device(trial.native_handle(), link_.device, endpoint.address.is_v6()))
+                throw std::system_error(ec);
             trial.bind(tcp_endpoint(endpoint));
         }
         return [this, endpoint, next] {
@@ -252,6 +264,8 @@ public:
         const auto local = tcp_endpoint(link_.bind);
         Error bind_error;
         s.open(local.protocol(), bind_error);
+        if (!bind_error)
+            bind_error = bind_device(s.native_handle(), link_.device, local.address().is_v6());
         if (!bind_error)
             s.bind(local, bind_error);
         if (bind_error) {

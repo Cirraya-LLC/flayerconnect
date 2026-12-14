@@ -20,6 +20,8 @@ public:
     void reload() override;
     void reconfigure(Config&&) override;
     void relocate(const std::vector<Link>&) override;
+    bool meter_control(PathId, std::size_t tx, std::size_t rx) override;
+    void segment_quality(PathId, double jitter, double loss) override;
 
 protected:
     virtual void receive(Frame) = 0;
@@ -105,6 +107,7 @@ private:
     Time next_wake_{};
     Time next_interfaces_{};
     bool interface_error_ = false;
+    Mask unavailable_devices_ = 0;
     std::vector<Path> paths_;
     RouteTable table_;
     bool rank_dirty_ = true;

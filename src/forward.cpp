@@ -89,7 +89,8 @@ void Forwarder::change_link(std::size_t i, const Link& link, Mask active) {
     clear_early();
     down(i);
     links_[i]->set_peer(link.peer);
-    links_[i]->enable(link.available && (active & ~paused_ & bit(link.path.id)));
+    links_[i]->enable(link.available &&
+                      (active & ~paused_ & ~unavailable_devices_ & bit(link.path.id)));
     original.bind = link.bind;
     original.peer = link.peer;
     original.available = link.available;
@@ -104,8 +105,26 @@ void Forwarder::relocate(const std::vector<Link>& links) {
     tick(Clock::now());
 }
 
+bool Forwarder::meter_control(PathId id, std::size_t tx, std::size_t rx) {
+    const auto i = table_.index(id);
+    if ((peer_paused_ & bit(id)) || !room(i, tx) || !claim(i, tx, rx))
+        return false;
+    usage_[i].tx += tx;
+    usage_[i].rx += rx;
+    usage_[i].probes += tx;
+    return true;
+}
+
+void Forwarder::segment_quality(PathId id, double jitter, double loss) {
+    auto& path = paths_[table_.index(id)];
+    // The end-to-end RTT already includes every hop. Only add instability.
+    path.segment_penalty_ms = std::clamp(jitter, 0.0, 200.0);
+    path.segment_loss = std::clamp(loss, 0.0, 0.5);
+    rank_dirty_ = true;
+}
+
 void Forwarder::refresh_addresses(Time now) {
-    if (!cfg_.ip_pool || now < next_interfaces_)
+    if ((!cfg_.ip_pool && cfg_.uplinks.empty()) || now < next_interfaces_)
         return;
     next_interfaces_ = now + Millis{1000};
     Mask assigned = 0;
@@ -123,6 +142,21 @@ void Forwarder::refresh_addresses(Time now) {
         auto& l = cfg_.links[i];
         const auto b = bit(l.path.id);
         const bool present = (assigned & b) != 0;
+        if (!cfg_.ip_pool) {
+            if (l.device.empty() || present == !(unavailable_devices_ & b))
+                continue;
+            if (present)
+                unavailable_devices_ &= ~b;
+            else
+                unavailable_devices_ |= b;
+            down(i);
+            links_[i]->enable(present && l.available && (enabled_ & ~paused_ & b));
+            warmup_probes_ = 4;
+            next_probe_ = {};
+            std::cout << (present ? "uplink-found" : "uplink-missing") << " id=" << +l.path.id
+                      << '\n';
+            continue;
+        }
         if (l.available == present)
             continue;
         l.available = present;
@@ -140,6 +174,7 @@ void Forwarder::refresh_addresses(Time now) {
 
 void Forwarder::reconfigure(Config&& next) {
     if (cfg_.role != next.role || cfg_.protocol != next.protocol || cfg_.outer() != next.outer() ||
+        cfg_.uplinks != next.uplinks || cfg_.access_bind != next.access_bind ||
         cfg_.cipher != next.cipher || cfg_.target_source != next.target_source ||
         cfg_.ip_pool.has_value() != next.ip_pool.has_value() || cfg_.punches != next.punches ||
         cfg_.mesh_file != next.mesh_file || cfg_.numbered() != next.numbered() ||
@@ -192,6 +227,7 @@ void Forwarder::reconfigure(Config&& next) {
         paths_[i].standby = link.path.standby;
         paths_[i].weight = link.path.weight;
         paths_[i].preference_ms = link.path.preference_ms;
+        paths_[i].segment_penalty_ms = paths_[i].segment_loss = 0;
         const auto old = cfg_.links[i].tx_limit;
         if (usage_[i].exhausted && (!link.tx_limit || (old && *link.tx_limit > *old))) {
             usage_[i].exhausted = false;
@@ -379,7 +415,8 @@ void Forwarder::notify_peer(Time now) {
 // The original per-process limit and the persistent shared quota are
 // independent. Both must allow this record before we enqueue it.
 bool Forwarder::room(std::size_t i, std::size_t size) {
-    if (!cfg_.links[i].available || !(enabled_ & ~paused_ & bit(paths_[i].id)))
+    if (!cfg_.links[i].available ||
+        !(enabled_ & ~paused_ & ~unavailable_devices_ & bit(paths_[i].id)))
         return false;
     auto& usage = usage_[i];
     if (usage.exhausted)
@@ -500,7 +537,8 @@ bool Forwarder::incoming(std::size_t i, std::span<const Byte> packet) {
     auto& path = paths_[i];
     const auto size = wire_bytes(packet.size()) + links_[i]->extra();
     usage_[i].rx += size;
-    if (!cfg_.links[i].available || !(enabled_ & ~paused_ & bit(path.id)) || !claim(i, 0, size)) {
+    if (!cfg_.links[i].available || !(enabled_ & ~paused_ & ~unavailable_devices_ & bit(path.id)) ||
+        !claim(i, 0, size)) {
         ++rejected_;
         return false;
     }
@@ -725,6 +763,11 @@ void Forwarder::report() const {
                       << " preference_ms=" << path.preference_ms;
         if (!path.chain.empty())
             std::cout << " chain=" << path.chain;
+        if (!cfg_.measure_key.empty())
+            std::cout << " segment_penalty_ms=" << path.segment_penalty_ms
+                      << " segment_loss=" << path.segment_loss;
+        if (!cfg_.links[i].device.empty())
+            std::cout << " uplink=" << cfg_.links[i].device;
         if (const auto limit = cfg_.links[i].tx_limit)
             std::cout << " limit=" << *limit;
         std::cout << '\n';
