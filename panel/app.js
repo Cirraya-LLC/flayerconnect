@@ -50,6 +50,16 @@ const actions = {
   "punch-peer": "发现直连候选地址",
   "via-peer": "双方已登记中继",
   "mesh-updated": "组网配置已更新",
+  "pool-refresh": "正在检查节点池",
+  "pool-updated": "已应用新版节点池",
+  "pool-expired": "订阅已过期，已暂停",
+  "pool-retired": "本节点已从池中撤下",
+  "pool-rejected": "本次更新未通过，保留原版本",
+  "uplink-found": "网卡恢复",
+  "uplink-missing": "指定网卡不可用",
+  "access-ready": "客户已登记",
+  "kernel-fallback": "已使用普通套接字观测",
+  "xdp-fallback": "已使用普通中继",
   "node-up": "已发现组网节点",
   "node-down": "组网节点已过期",
   "permit-expired": "路径许可已过期",
@@ -160,6 +170,7 @@ let tunnels;
 const views = {
   tunnel: "隧道",
   session: "会话",
+  pools: "节点池订阅",
   limits: "映射超时与限制",
   paths: "线路设置",
   services: "服务与会话",
@@ -210,6 +221,7 @@ function setup() {
   tree.innerHTML =
     item("tunnel") +
     item("session") +
+    item("pools") +
     `<div role="treeitem" id="branch" tabindex="-1" aria-expanded="true" aria-label="连接">
     <i aria-hidden="true">−</i><span>连接</span><div role="group">${connectionViews.map(item).join("")}</div>
     </div>` +
@@ -244,6 +256,9 @@ function navigation() {
   const n = model.current;
   tree.querySelector('[data-view="tunnel"]').hidden = !model.sessions;
   byId("category").querySelector('[value="tunnel"]').disabled = !model.sessions;
+  const poolHidden = !model.sessions && !n?.subscribed;
+  tree.querySelector('[data-view="pools"]').hidden = poolHidden;
+  byId("category").querySelector('[value="pools"]').disabled = poolHidden;
   const regular = model.sessions ? "普通转发" : "会话";
   tree.querySelector('[data-view="session"]>span').textContent = regular;
   byId("category").querySelector('[value="session"]').textContent = regular;
@@ -418,7 +433,8 @@ function hops(n, p) {
   return [pathLabel(p)];
 }
 function diagram(n, compact = false) {
-  const paths = n.paths;
+  const paths = n.mesh ? n.paths.filter((p) => p.chain) : n.paths;
+  if (!paths.length) return empty("暂无候选线路");
   let shown = paths;
   if (compact && paths.length > 2) {
     const other =
@@ -465,7 +481,7 @@ function diagram(n, compact = false) {
   const demo = model.bundle && ["access", "origin"].includes(n.name);
   const figure = `<div class="diagram ${compact ? "compact-graph" : cols >= 5 ? "wide-graph" : ""}">
     <svg viewBox="0 0 ${w} ${height}" text-anchor="middle" aria-label="端到端线路连接图" role="group">
-      ${lines}${cap(left - 28, demo ? "接入" : "入口")}${cap(right + 28, demo ? "业务" : "出口")}
+      ${lines}${cap(left - 28, n.roaming ? "客户" : demo ? "接入" : "入口")}${cap(right + 28, demo || n.roaming ? "业务" : "出口")}
     </svg></div>`;
   const more =
     paths.length > shown.length
@@ -629,6 +645,7 @@ function traffic(n) {
     quotaTable(n) +
     chart(n) +
     detail +
+    kernelTables(n) +
     facts("运行计数", {
       累计连接: s.opened,
       去重帧: s.duplicates,
@@ -651,6 +668,7 @@ function traffic(n) {
   );
 }
 function view(n) {
+  if (page === "pools") return subscriptionView(n);
   if (page === "hardware") {
     const c = model.hardware;
     return (
@@ -662,6 +680,8 @@ function view(n) {
         每档空闲缓冲上限: c.buffers_per_class + " 个",
         "UDP 中继批量上限": c.udp_relay_batch + " 个包",
         "AES-256-GCM": c.aes256gcm === "1" ? "可用" : "本机不支持",
+        "HTTPS 订阅": c.pool_https === "1" ? "可用" : "未编译",
+        "Linux eBPF 与 XDP": c.bpf === "1" ? "已编译，启用情况见流量统计" : "未编译",
       }) + hint("根据本机可用指令集和缓存容量自动选择。")
     );
   }
@@ -689,8 +709,8 @@ function view(n) {
   if (page === "services") return n.map ? mappingDiagram(n) + services(n) + chart(n) : services(n);
   if (page === "traffic") return traffic(n);
   if (!n.paths.length) return empty("正在等待线路信息…");
-  if (page === "graph") return diagram(n) + pathList(n);
-  return diagram(n, true) + pathList(n);
+  if (page === "graph") return diagram(n) + pathList(n) + segmentTable(n);
+  return diagram(n, true) + pathList(n) + segmentTable(n, currentId);
 }
 
 function refreshView(n) {
@@ -698,7 +718,9 @@ function refreshView(n) {
   const html = view(n);
   if (html === el.content) return;
   const focus = document.activeElement;
-  const key = el.contains(focus) && ["id", "route", "node"].find((k) => focus.dataset[k]);
+  const key =
+    el.contains(focus) &&
+    ["id", "route", "node", "subscription", "command"].find((k) => focus.dataset[k]);
   const scrolling = ".scroll,.diagram";
   const old = [...el.querySelectorAll(scrolling)].map((c) => [
     c.scrollLeft,
@@ -733,7 +755,7 @@ function paint() {
   hidden("create-tunnel", !tunnel);
   hidden("basic", page === "limits");
   hidden("limits", page !== "limits");
-  const info = page === "hardware";
+  const info = page === "hardware" || (page === "pools" && !n?.subscribed);
   const active = n && running(n);
   const path =
     active && page === "paths" && (n.paths.find((p) => p.id === currentId) || n.paths[0]);
@@ -880,10 +902,11 @@ async function choose(name, show = false) {
 function submitted() {
   return { values: Object.fromEntries(new FormData(quick)), name: profile.value.trim() };
 }
-async function perform(action, target = selected) {
+async function perform(action, target = selected, subscription = "") {
   if (busy || !model || dialog.open) return;
   const current = model.current;
   const params = { node: target, action };
+  if (action === "subscription-open") params.name = subscription;
   if (["stop", "reload", "start"].includes(action) && dirty && !(await discard())) return;
   if (action === "stop") {
     const node = model.nodes.find((n) => n.name === target);
@@ -1005,6 +1028,10 @@ async function perform(action, target = selected) {
         quick.elements.namedItem(name).value = value;
       profile.value = result.name;
     }
+    if (action === "subscription-open") {
+      next = result.name;
+      page = "pools";
+    }
     if (action === "open") {
       page = "services";
       next = result.name;
@@ -1018,6 +1045,8 @@ async function perform(action, target = selected) {
     report(
       {
         refresh: "已刷新",
+        "pool-refresh": "已请求检查节点池",
+        "subscription-open": "已打开客户订阅",
         stop: "已停止 " + target,
         start: "已启动 " + target,
         reload: "已重载配置",
@@ -1082,7 +1111,12 @@ document.addEventListener("click", async (e) => {
   const button = e.target.closest("button");
   if (button) {
     if (button.dataset.command)
-      perform(button.dataset.command, button.id === "toggle" ? "in-1" : selected);
+      perform(
+        button.dataset.command,
+        button.id === "toggle" ? "in-1" : selected,
+        button.dataset.subscription,
+      );
+    else if (button.dataset.node) choose(button.dataset.node);
     if (button.dataset.view) switchPage(button.dataset.view);
     return;
   }

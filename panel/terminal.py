@@ -4,6 +4,7 @@
 import argparse
 import ipaddress
 import os
+import re
 import select
 import shutil
 import signal
@@ -69,6 +70,16 @@ EVENT = {
     "permit-expired": "许可已过期",
     "peer-restarted": "已和重启的对端配对",
     "mesh-updated": "组网已更新",
+    "pool-refresh": "开始检查订阅",
+    "pool-updated": "订阅已更新",
+    "pool-rejected": "未接受本次订阅更新",
+    "pool-retired": "本节点已撤下",
+    "pool-expired": "订阅已过期，转发暂停",
+    "access-ready": "客户已登记",
+    "kernel-fallback": "内核观测不可用，沿用普通统计",
+    "xdp-fallback": "XDP 不可用，改用普通转发",
+    "uplink-found": "网卡已恢复",
+    "uplink-missing": "指定网卡不可用",
     "path-bind-failed": "绑定线路失败",
     "ip-found": "本机 IP 恢复",
     "ip-missing": "本机 IP 已移除",
@@ -176,6 +187,66 @@ def status(path, node):
     return "备用" if path["standby"] else "就绪"
 
 
+def pool_time(value):
+    if not value:
+        return "尚无记录"
+    try:
+        return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(value))
+    except (ValueError, OverflowError, OSError):
+        return "超出日期范围"
+
+
+def pool_info(p):
+    if p["retired"]:
+        status = "已撤下"
+    elif p["expired"]:
+        status = "已过期，暂停转发"
+    elif p["pending"]:
+        status = "正在检查"
+    elif p["failures"]:
+        status = "检查失败，沿用有效清单"
+    elif p["expires"] - time.time() < 86400:
+        status = "即将在 24 小时内到期，请联系发布者续期"
+    else:
+        status = "已验证"
+    print(f"订阅 {safe(p['group'])}   版本 {p['revision']}   {status}")
+
+
+def hop_name(n, value):
+    if value == "entry":
+        return "客户" if n["roaming"] else "接入"
+    return "业务端" if value == "exit" else safe(value)
+
+
+def segment_info(n):
+    if p := n.get("pool"):
+        pool_info(p)
+        print(f"到期时间 {pool_time(p['expires'])}    更新来源 {p['sources']} 个")
+        if p["sources"]:
+            print(f"每 {p['interval']} 秒检查   连续失败 {p['failures']} 次")
+            print(
+                f"最近检查 {pool_time(p['checked'])}   最近成功 {pool_time(p['succeeded'])}"
+            )
+    if n.get("roaming"):
+        print("客户主动登记，可在地址变化后重新登记。")
+    for r in n.get("access", []):
+        print(
+            f"线路 {r['id']}  {'已登记' if r['registered'] else '等待客户'}  转发 {amount(r['bytes'])}  拒绝 {r['rejected']}"
+        )
+    if not n.get("segment"):
+        print("尚无分段质量记录。")
+        return
+    print("分段质量    线路 / 区段 / 往返 / 抖动 / 探测丢失")
+    for s in n["segment"]:
+        link = hop_name(n, s["from"]) + " → " + hop_name(n, s["to"])
+        stats = (
+            f"{s['rtt_ms']:.1f} ms   {s['jitter_ms']:.1f} ms   {s['loss']:.1%}"
+            if s["known"]
+            else "待测"
+        )
+        print(f"  {s['id']}.{s['hop']}   {link}   {stats}")
+
+
 def topology(state):
     n = state["current"]
     if not n:
@@ -190,6 +261,10 @@ def topology(state):
     if not n["stamp"]:
         print("正在等待首次采样，请按回车刷新。")
         return
+    if p := n.get("pool"):
+        pool_info(p)
+    if n["protocol"] and n["transport"] != n["protocol"]:
+        print(f"{n['protocol'].upper()} 业务，外层 {n['transport'].upper()} 承载")
     if n["paths"]:
         print(f"可用线路 {n['live']}/{n['total']}    活跃会话 {n['active']}")
         protected = state["bundle"] and n["name"] in {"access", "origin"}
@@ -199,7 +274,7 @@ def topology(state):
                 a = ("A", "B")[line - 1] if state["demo"] else str(line)
                 chain = f"接入端 → 入口 {a} → 出口 {a} → 业务端"
             elif p.get("chain"):
-                chain = safe(p["chain"]).replace(">", " → ")
+                chain = " → ".join(hop_name(n, v) for v in p["chain"].split(">"))
             elif p.get("type") == "punch":
                 chain = "入口 → NAT 直连 → 出口"
             else:
@@ -239,6 +314,11 @@ def hardware(report):
     )
     print(f"固定 UDP 中继每批最多 {report['udp_relay_batch']} 个包")
     print("AES-256-GCM  " + ("可用" if report["aes256gcm"] == "1" else "本机不支持"))
+    print("HTTPS 订阅  " + ("可用" if report.get("pool_https") == "1" else "未编译"))
+    print(
+        "Linux eBPF 与 XDP  "
+        + ("已编译，当前是否启用请看流量统计" if report.get("bpf") == "1" else "未编译")
+    )
 
 
 def services(n):
@@ -406,8 +486,43 @@ def change_quota(console, node):
         quota_status(console.state(node["name"])["current"])
 
 
+def kernel_info(n):
+    if x := n.get("xdp"):
+        print(
+            f"XDP  {'已挂载' if x['active'] else '普通套接字'}  快速转发 {x['packets']} 帧  {amount(x['bytes'])}"
+        )
+        print(
+            f"  路由回退 {x['route_miss']}  转发未开启 {x['forwarding_off']}  校验回退 {x['checksum_miss']}"
+        )
+    if not n.get("kernel", {}).get("active"):
+        if n["kernel_mode"] == "auto":
+            print("内核观测不可用，使用普通统计。")
+        return
+    print("内核观测  仅本进程的三层统计，含可见包头")
+    for p in n["paths"]:
+        if "l3_tx" in p:
+            print(
+                f"线路 {p['id']}   网卡 {safe(p.get('uplink', '自动'))}   发 {amount(p['l3_tx'])}   收 {amount(p['l3_rx'])}"
+            )
+            print(
+                f"  包头 {amount(p['headers_tx'])} / {amount(p['headers_rx'])}   {'计入套餐' if p['quota_headers'] else '单独显示'}"
+            )
+        if "kernel_rtt_ms" in p:
+            print(
+                f"  相邻 TCP 往返 {p['kernel_rtt_ms']:.2f} ms   重传 {p['kernel_retransmits']}   超时 {p['kernel_timeouts']}   惩罚 {p['kernel_penalty_ms']:.1f} ms"
+            )
+    for r in n.get("kernel-meter", []):
+        proto = {6: "TCP", 17: "UDP"}.get(r["proto"], r["proto"])
+        print(
+            f"  线路 {r['id']}  {safe(r['device'])}  {safe(r['local'])} IPv{r['family']}  {proto} 端口 {r['port']}  发 {amount(r['tx'])} 收 {amount(r['rx'])}"
+        )
+    if n["kernel"]["full"]:
+        print("端口明细已满，线路总计继续。")
+
+
 def traffic(n):
     quota_status(n)
+    kernel_info(n)
     combined = n["role"] in ("relay", "transit", "rendezvous")
     rows = n["history"][-30:]
     for field in ("tx",) if combined else ("tx", "rx"):
@@ -689,8 +804,7 @@ def watch(console, name):
             return
 
 
-def manage(console, standalone=False):
-    current = ""
+def manage(console, standalone=False, current=""):
     while True:
         state = console.state(current)
         n = state["current"]
@@ -706,6 +820,10 @@ def manage(console, standalone=False):
             and n["role"] in {"forward", "entry", "exit", "transit"}
         )
         actions = {"1": "选择进程", "2": "服务与会话", "4": "流量统计", "5": "事件记录"}
+        if active and (n["subscribed"] or n.get("segment")):
+            actions["p"] = "订阅与分段质量"
+            if n.get("pool", {}).get("sources"):
+                actions["u"] = "检查更新"
         if n["paths"] and active:
             actions["3"] = "线路设置"
             if n["ip_pool"]:
@@ -742,6 +860,8 @@ def manage(console, standalone=False):
             ("i 查看 IP 池    " if "i" in actions else "")
             + ("a 更换 IP    " if "a" in actions else "")
             + ("b 流量包    " if "b" in actions else "")
+            + ("p 订阅与分段质量    " if "p" in actions else "")
+            + ("u 检查更新    " if "u" in actions else "")
             + "h 硬件信息    w 实时观察    回车刷新    0 "
             + actions["0"]
         )
@@ -790,6 +910,11 @@ def manage(console, standalone=False):
                 )
             elif key == "h":
                 hardware(state["hardware"])
+            elif key == "p":
+                segment_info(n)
+            elif key == "u":
+                console.action({"node": current, "action": "pool-refresh"})
+                print("已请求检查节点池。按回车刷新或按 p 查看结果。")
             elif key == "i":
                 show_addresses(console, n)
             elif key == "w":
@@ -1210,6 +1335,182 @@ def show_error(exc):
         print("未完成。请检查文件路径、权限和本机端口是否可用。")
 
 
+def pool_label(label, default):
+    while True:
+        value = prompt(label, default)
+        if re.fullmatch("[a-zA-Z0-9_-]{1,40}", value):
+            return value
+        print("请用 1 到 40 个英文字母、数字、短横线或下划线。")
+
+
+def initial_profile():
+    group = pool_label("池名称", "home")
+    protocol = choice("业务协议 tcp / udp", ("tcp", "udp"), "tcp")
+    local = integer("客户应用要连的本地端口", 1, 65535, 10801)
+    remote = address("从业务端访问的目标 IP")
+    port = integer("目标端口", 1, 65535)
+    print("1 自适应   2 优选   3 双发（增加流量）   4 分流")
+    mode = ("adaptive", "best", "duplicate", "stripe")[
+        int(integer("选路", 1, 4, 1)) - 1
+    ]
+    print("只有本机演练可选 local。跨机器时请填固定的 HTTPS 清单地址。")
+    while True:
+        feed = prompt("清单地址", "local")
+        if feed == "local" or re.fullmatch(r"https://[^@#\s]+", feed):
+            break
+        print("请使用 HTTPS 地址，不要包含登录信息。")
+    return (
+        f"group {group}\nprotocol {protocol}\n"
+        f"service {LOCAL}:{local} {endpoint(remote, port)}\n"
+        f"rule {LOCAL}/32 {mode} all\npool-source {feed}\n"
+    )
+
+
+def initial_mesh():
+    print("向导采用 IPv4，客户主动登记。先给各层留好位置，后面可逐个启用。")
+    level_count = int(
+        integer("中继层数（同一池为 1，入口、中转、出口分开为 3）", 1, 6, 1)
+    )
+    widths, slots = [], 1
+    for level in range(1, level_count + 1):
+        width = int(
+            integer(f"第 {level} 层容量（含预留）", 1, 32 // slots, min(2, 32 // slots))
+        )
+        widths.append(str(width))
+        slots *= width
+    print(
+        f"共 {slots} 个线路位置。每个节点需预留从基准端口起连续 {slots + 1} 个 UDP 端口。"
+    )
+
+    def base(label, default):
+        host = address(label)
+        if ":" in host:
+            raise Problem("多种地址族请用配置文件，向导只生成 IPv4 拓扑。")
+        return endpoint(host, integer("基准端口", 1, 65535 - slots, default))
+
+    client = integer("客户本地线路基准端口", 1, 65535 - slots, 41000)
+    origin = base("常驻业务端的 IP", 42000)
+    lines = [f"client 0.0.0.0:{client}", f"exit {origin}", "layers " + " ".join(widths)]
+    for level, width in enumerate(widths, 1):
+        count = int(integer(f"第 {level} 层现在启用几个节点", 1, int(width), 1))
+        for pos in range(1, count + 1):
+            name = pool_label(f"第 {level} 层第 {pos} 个节点名", f"n{level}-{pos}")
+            addr = base("节点 IP", 43000 + 1000 * level + 40 * pos)
+            domain = pool_label("故障域（同机或同一故障源填相同名称）", name)
+            lines.append(f"member {level} {pos} {name} {addr} {domain}")
+    return "\n".join(lines) + "\n"
+
+
+def create_pool(binary):
+    simple = choice("1 填写向导   2 使用已有项目配置", ("1", "2"), "1") == "1"
+    with tempfile.TemporaryDirectory(prefix="flayer-pool-") as work:
+        if simple:
+            profile = Path(work) / "profile"
+            profile.write_text(initial_profile(), encoding="utf-8")
+            mesh = Path(work) / "graph"
+            mesh.write_text(initial_mesh(), encoding="utf-8")
+            print(safe_lines(mesh.read_text(encoding="utf-8")))
+        else:
+            profile = local_path("项目配置文件")
+            mesh = local_path("分层拓扑文件")
+        owner = local_path("新建私有发布目录")
+        print(safe_lines(run_tool(binary, "pool", "init", profile, mesh, owner)))
+        if simple:
+            with open(
+                owner / "topology.local.conf",
+                "x",
+                encoding="utf-8",
+                opener=lambda path, flags: os.open(path, flags, 0o600),
+            ) as dest:
+                dest.write(mesh.read_text(encoding="utf-8"))
+            print(
+                "拓扑草稿已保存到发布目录的 topology.local.conf，修改副本后可准备新版。"
+            )
+    print(
+        "将 v1 内各子目录分别私下交给对应节点。客户只收 entry。签名私钥由发布者保管。"
+    )
+    print("使用 HTTPS 时，仅同步 public/latest.pool 到设置的清单地址。")
+
+
+def pool_menu(console):
+    print("客户   1 安装订阅    2 打开订阅    7 查看本地版本")
+    print("发布   3 新建节点池  4 准备新版    5 发布新版    6 续期")
+    print("诊断   8 检查内核能力    0 返回")
+    saved_names = console.subscriptions()
+    key = choice("节点池操作", list("123456780"), "2" if saved_names else "1")
+    if key == "0":
+        return
+    if key == "1":
+        if console.hardware.get("pool_https") != "1":
+            raise Problem("此程序缺少 HTTPS 订阅功能，请使用带 libcurl 的版本。")
+        print("只安装可信发布者私下交给你的 entry 目录，首次安装会固定发布者公钥。")
+        source = local_path("客户目录")
+        name = pool_label("本地订阅名称", "home")
+        console.sessions.root.mkdir(parents=True, mode=0o700, exist_ok=True)
+        print(
+            safe_lines(
+                run_tool(
+                    console.binary,
+                    "pool",
+                    "install",
+                    source,
+                    name,
+                    console.sessions.root,
+                )
+            )
+        )
+        if not yes("已安装，立即打开？", True):
+            return
+    elif key == "2":
+        if not saved_names:
+            print("还没有订阅，请先安装。")
+            return
+        for pos, candidate in enumerate(saved_names, 1):
+            print(f"{pos}  {candidate}")
+        name = saved_names[int(integer("选择订阅", 1, len(saved_names), 1)) - 1]
+    elif key == "3":
+        create_pool(console.binary)
+        return
+    elif key in ("4", "5", "6"):
+        owner = local_path("私有发布目录")
+        if key == "4":
+            mesh = local_path("更新后的拓扑文件")
+            version = prompt("指定新版号，留空自动递增")
+            args = ["stage", owner, mesh]
+            if version:
+                args.append(str(number(version, 1, 2**64 - 1)))
+        elif key == "5":
+            args = ["publish", owner, integer("已准备的新版号", 2, 2**64 - 1)]
+            if not yes("已部署新增节点，确认替换本地发布清单？"):
+                return
+        else:
+            args = ["renew", owner]
+        print(safe_lines(run_tool(console.binary, "pool", *args)))
+        if key == "4":
+            print("尚未发布。先部署新节点，确认至少一条原线路可用，再选 5。")
+        else:
+            print(
+                "本地清单已替换。使用 HTTPS 时，仅同步 public/latest.pool 到清单地址。"
+            )
+        return
+    elif key == "7":
+        print(
+            safe_lines(
+                run_tool(
+                    console.binary, "pool", "status", local_path("配置文件或部署目录")
+                )
+            )
+        )
+        return
+    else:
+        print(safe_lines(run_tool(console.binary, "kernel")))
+        return
+    current = name + "·订阅"
+    if current not in console.nodes:
+        console.action({"action": "subscription-open", "name": name})
+    manage(console, current=current)
+
+
 def home(console):
     while True:
         state = console.state("")
@@ -1222,9 +1523,9 @@ def home(console):
         print("1 新建端口转发（普通） 2 已保存的会话")
         print("3 管理运行中的进程     4 双线路故障演示")
         print("5 创建双线路网关       6 配置与诊断")
-        print("7 处理器和缓存         0 退出")
+        print("7 处理器和缓存         p 节点池订阅与发布    0 退出")
         try:
-            key = choice("选择", list("1234567890"), "3" if count else "8")
+            key = choice("选择", list("1234567890p"), "3" if count else "8")
         except Cancel:
             key = "0"
         try:
@@ -1249,6 +1550,8 @@ def home(console):
                 new_tunnel(console)
             elif key == "9":
                 saved_tunnel(console)
+            elif key == "p":
+                pool_menu(console)
         except Cancel:
             print("已取消。")
         except (Problem, OSError, subprocess.SubprocessError) as exc:

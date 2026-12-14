@@ -5,6 +5,7 @@ compile_commands.json
 *.key
 *.quota
 *.pool
+pool-ca.pem
 *.pool.lock
 *.pool.tmp.*
 *.pool-state

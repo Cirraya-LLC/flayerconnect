@@ -5,6 +5,7 @@ import contextlib
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -55,6 +56,8 @@ class Console:
                 "buffers_per_class",
                 "udp_relay_batch",
                 "aes256gcm",
+                "bpf",
+                "pool_https",
             ):
                 self.hardware[k] = v
 
@@ -107,6 +110,7 @@ class Console:
                 "demo": self.demo.describe() if self.demo else None,
                 "sessions": self.sessions.catalog() if self.sessions else None,
                 "tunnels": self.tunnels.names() if self.tunnels else [],
+                "subscriptions": self.subscriptions(),
                 "bundle": self.bundle,
             }
 
@@ -206,6 +210,53 @@ class Console:
         self.nodes.update(chosen)
         return {"name": next(iter(chosen))}
 
+    def subscriptions(self):
+        if not self.sessions:
+            return []
+        root = self.sessions.root / "pools"
+
+        def private(path, directory=True):
+            try:
+                st = path.lstat()
+            except OSError:
+                return False
+            kind = stat.S_ISDIR if directory else stat.S_ISREG
+            return (
+                kind(st.st_mode)
+                and st.st_uid == os.geteuid()
+                and not st.st_mode & 0o077
+            )
+
+        if not private(root):
+            return []
+        return sorted(
+            d.name
+            for d in root.iterdir()
+            if NAME.fullmatch(d.name)
+            and private(d)
+            and private(d / "flayer.local.conf", False)
+        )
+
+    def open_subscription(self, body):
+        name = body.get("name")
+        if not isinstance(name, str) or name not in self.subscriptions():
+            raise Problem("找不到已安装的订阅")
+        label = name + "·订阅"
+        if label in self.nodes:
+            raise Problem("这份订阅已在运行")
+        if len(self.nodes) >= 66:
+            raise Problem("已达到同时打开的进程上限")
+        path = self.sessions.root / "pools" / name / "flayer.local.conf"
+        node = Node(self.binary, label, path)
+        try:
+            node.start(subscription=True)
+            node.refresh()
+            self.nodes[label] = node
+        except BaseException:
+            node.stop()
+            raise
+        return {"name": label}
+
     def open_session(self, body):
         if len(self.nodes) >= 66:
             raise Problem("已达到同时打开的会话上限")
@@ -230,6 +281,8 @@ class Console:
             if action == "ips":
                 return {"addresses": interfaces(self.binary)}
             if self.sessions:
+                if action == "subscription-open":
+                    return self.open_subscription(body)
                 if action == "ip-pairs":
                     return {
                         "paths": expand_paths(body.get("row"), body.get("protocol"))
@@ -263,9 +316,11 @@ class Console:
                     if name in self.sessions.running:
                         self.sessions.running.pop(name)
                         node.path.unlink(missing_ok=True)
-                    else:
+                    elif not node.meta.get("subscribed"):
                         self.tunnel_maps.pop(name.split("·")[0], None)
                     del self.nodes[name]
+            elif action == "pool-refresh":
+                node.refresh_pool()
             elif action == "reload" and not self.sessions:
                 node.reload()
             elif action == "refresh":
@@ -290,12 +345,21 @@ class Console:
 def deployment(root):
     if root.is_symlink():
         raise Problem("部署目录不能使用链接")
-    if root.name in SIDES and (root / "flayer.local.conf").is_file():
-        return {root.name: root / "flayer.local.conf"}
+    if (root / "flayer.local.conf").is_file():
+        name = (
+            root.name
+            if root.name in SIDES
+            or re.fullmatch(r"node-[a-zA-Z0-9_.-]{1,64}", root.name)
+            else "node-1"
+        )
+        return {name: root / "flayer.local.conf"}
     members = [
         entry
         for entry in root.iterdir()
-        if re.fullmatch(r"(entry|exit|access|origin|in-[0-9]+|out-[0-9]+)", entry.name)
+        if re.fullmatch(
+            r"(entry|exit|access|origin|in-[0-9]+|out-[0-9]+|node-[a-zA-Z0-9_.-]{1,64})",
+            entry.name,
+        )
     ]
     if any(member.is_symlink() for member in members):
         raise Problem("部署子目录不能使用链接")
@@ -323,7 +387,7 @@ def options(web=False):
     parser.add_argument("--sessions", type=Path, help="保存隧道和端口会话的私有目录")
     parser.add_argument("--demo", action="store_true", help="启动本机双线路故障演示")
     parser.add_argument(
-        "--bundle", type=Path, help="用 pair 或 protect 生成的本机部署目录"
+        "--bundle", type=Path, help="由 pair、protect 或 pool 生成的本机部署目录"
     )
     parser.add_argument("--binary", type=Path, help="指定 flayer 可执行文件")
     parser.add_argument("--edit", action="store_true", help="允许修改本机手工线路配置")

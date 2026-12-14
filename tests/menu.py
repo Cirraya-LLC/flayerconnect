@@ -420,14 +420,24 @@ def interactive(binary, root):
             env={**os.environ, "XDG_CONFIG_HOME": str(root)},
         )
         try:
-            check(
-                select.select([master], [], [], 8)[0], "default terminal did not start"
-            )
-            os.write(master, b"7\n0\n")
-            check(p.wait(timeout=6) == 0, "implicit terminal failed")
-            report = b""
-            while select.select([master], [], [], 0.05)[0]:
-                report += os.read(master, 4096)
+            # A PTY may become readable while the welcome text is still
+            # being written. Wait for each prompt and keep draining output
+            # so a small terminal buffer cannot stall the child on exit.
+            report = bytearray()
+            for command in (b"7\n", b"0\n", None):
+                offset = len(report)
+                end = time.monotonic() + 8
+                while time.monotonic() < end:
+                    if select.select([master], [], [], 0.1)[0]:
+                        report.extend(os.read(master, 4096))
+                    elif p.poll() is not None:
+                        break
+                    if command and b" > " in report[offset:]:
+                        break
+                if command:
+                    check(b" > " in report[offset:], "missing terminal prompt")
+                    os.write(master, command)
+            check(p.wait(timeout=1) == 0, "implicit terminal failed")
             check(
                 "处理器配置".encode() in report and b"http://" not in report,
                 "default was not the local menu",

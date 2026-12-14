@@ -187,8 +187,49 @@ probe-ms 60
             execute("pool", "init", "profile.conf", topology, owner)
             feed = owner / "public" / "latest.pool"
             server.release = feed.read_bytes()
-            install = folder / "installed"
-            shutil.copytree(owner / "v1" / "entry", install)
+            delivered = folder / "received"
+            shutil.copytree(owner / "v1" / "entry", delivered)
+            catalog = folder / "catalog"
+            execute("pool", "install", delivered, "home", catalog)
+            execute("pool", "install", delivered, "home", catalog, ok=False)
+            execute("pool", "install", delivered, "../other", catalog, ok=False)
+            execute(
+                "pool", "install", owner / "v1" / "exit", "wrong", catalog, ok=False
+            )
+            install = catalog / "pools" / "home"
+            check((install.stat().st_mode & 0o777) == 0o700, "unprotected installation")
+            cfg = delivered / "flayer.local.conf"
+            original = cfg.read_text()
+            for change in [
+                original.replace("key-file tunnel.key", "key-file ../tunnel.key"),
+                original.replace("role entry", "role exit"),
+                original.replace("pool-source https:", "pool-source http:"),
+                original.replace("service 127.0.0.1:", "service 192.0.2.1:"),
+                original + "kernel required\n",
+                original + "cipher none\n",
+                original + "pool-source ../local.pool\n",
+            ]:
+                cfg.write_text(change)
+                execute("pool", "install", delivered, "bad", catalog, ok=False)
+                check(not (catalog / "pools" / "bad").exists(), "partial installation")
+            cfg.write_text(original)
+            for part in (
+                "flayer.local.conf",
+                "tunnel.key",
+                "initial.pool",
+                "pool-ca.pem",
+            ):
+                file = delivered / part
+                file.unlink()
+                file.symlink_to(owner / "v1" / "entry" / part)
+                execute("pool", "install", delivered, "bad", catalog, ok=False)
+                check(
+                    not (catalog / "pools" / "bad").exists(),
+                    "installed a linked package",
+                )
+                file.unlink()
+                shutil.copy2(owner / "v1" / "entry" / part, file)
+            shutil.rmtree(delivered)
             with contextlib.ExitStack() as stack:
                 observer = stack.enter_context(socket.socket())
                 observer.bind((LOCAL, new_target))
@@ -225,6 +266,12 @@ probe-ms 60
                     "downloaded bundle was stale",
                 )
                 expect_quiet(observer)
+                execute("pool", "install", install, "new-device", catalog)
+                check(
+                    "revision=2 "
+                    in execute("pool", "status", catalog / "pools" / "new-device"),
+                    "new copy lost the high-water version",
+                )
         finally:
             server.shutdown()
             thread.join(timeout=4)

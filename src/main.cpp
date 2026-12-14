@@ -31,6 +31,7 @@ constexpr auto usage =
     "       flayer plan MESH_FILE\n"
     "       flayer pool init PROFILE MESH DIRECTORY | pool stage DIRECTORY MESH [REVISION]\n"
     "       flayer pool publish DIRECTORY REVISION | pool renew DIRECTORY\n"
+    "       flayer pool install CLIENT_DIRECTORY NAME [SESSIONS_DIRECTORY]\n"
     "       flayer pool ingress-key CLIENT_KEY IP:BASE KEY\n"
     "       flayer pool sign KEY GROUP REVISION EXPIRY_UNIX MESH OUTPUT\n"
     "       flayer pool inspect GROUP PUBLIC_KEY FILE | pool status CONFIG\n"
@@ -98,7 +99,14 @@ int main(int argc, char** argv) {
                       << " udp_relay_batch=" << fc_udp_capacity() << " sse2=" << cpu.has_sse2
                       << " avx2=" << cpu.has_avx2 << " avx512f=" << cpu.has_avx512
                       << " neon=" << cpu.has_neon
-                      << " aes256gcm=" << crypto_aead_aes256gcm_is_available() << '\n';
+                      << " aes256gcm=" << crypto_aead_aes256gcm_is_available()
+                      << " pool_https=" << pool_https_supported()
+#ifdef FLAYER_HAVE_BPF
+                      << " bpf=1"
+#else
+                      << " bpf=0"
+#endif
+                      << '\n';
             return 0;
         }
         if (action == "protect" && argc == 4) {

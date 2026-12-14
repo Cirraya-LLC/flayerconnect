@@ -11,6 +11,7 @@ struct PoolUpdate {
     std::string envelope;
 };
 std::shared_ptr<const Mesh> load_pool(const Config& cfg);
+bool pool_https_supported();
 int pool_command(int argc, char** argv);
 class PoolDownload {
 public:

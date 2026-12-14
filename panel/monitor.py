@@ -31,9 +31,27 @@ TEXT_FIELDS = {
     "flow",
     "direction",
     "source",
+    "group",
+    "from",
+    "to",
+    "uplink",
+    "device",
+    "local",
+    "revision",
 }
-MULTIPLE = {"quota", "health", "traffic", "session", "map", "service", "transit"}
-SINGLE = {"mesh", "buffers", "summary"}
+MULTIPLE = {
+    "quota",
+    "health",
+    "traffic",
+    "session",
+    "map",
+    "service",
+    "transit",
+    "segment",
+    "kernel-meter",
+    "access",
+}
+SINGLE = {"mesh", "buffers", "summary", "pool", "kernel", "xdp", "link-transport"}
 EVENTS = {
     "path-up",
     "path-down",
@@ -47,6 +65,16 @@ EVENTS = {
     "node-up",
     "node-down",
     "mesh-updated",
+    "pool-refresh",
+    "pool-updated",
+    "pool-expired",
+    "pool-retired",
+    "pool-rejected",
+    "uplink-found",
+    "uplink-missing",
+    "access-ready",
+    "kernel-fallback",
+    "xdp-fallback",
     "punch-peer",
     "via-peer",
     "relay-budget-exhausted",
@@ -85,7 +113,18 @@ def fields(words):
             and len(value) <= 20
         ):
             row[name] = int(value)
-        elif name in {"score", "loss", "rtt_ms", "client_rtt_ms", "preference_ms"}:
+        elif name in {
+            "score",
+            "loss",
+            "rtt_ms",
+            "client_rtt_ms",
+            "preference_ms",
+            "jitter_ms",
+            "kernel_rtt_ms",
+            "kernel_penalty_ms",
+            "segment_penalty_ms",
+            "segment_loss",
+        }:
             with contextlib.suppress(ValueError):
                 n = float(value)
                 if math.isfinite(n):
@@ -107,6 +146,12 @@ def describe(text):
             meta[key] = args[0]
         elif key == "ip-pool":
             meta["ip_pool"] = True
+        elif key == "pool-trust":
+            meta["subscribed"] = True
+        elif key == "kernel" and args:
+            meta["kernel_mode"] = args[0]
+        elif key == "xdp" and args:
+            meta["xdp_mode"] = args[0]
         elif key == "mesh-file":
             meta["mesh"] = True
         elif key == "service" and args:
@@ -350,7 +395,7 @@ class Node:
         self.content_hash = digest(content)
         self.revision = secrets.token_hex(8)
 
-    def start(self):
+    def start(self, *, subscription=False):
         with self.cv:
             if self.process and self.process.poll() is None:
                 raise Problem("进程已在运行")
@@ -359,6 +404,20 @@ class Node:
             if self.reader.is_alive():
                 raise Problem("上次进程仍在退出")
         content = self.path.read_bytes()
+        if subscription:
+            try:
+                meta = describe(content.decode())
+            except ValueError as exc:
+                raise Problem("客户订阅配置无效") from exc
+            if (
+                meta["role"] != "entry"
+                or not meta.get("subscribed")
+                or not meta["mesh"]
+                or meta.get("cipher") == "none"
+                or meta.get("kernel_mode", "off") != "off"
+                or meta.get("xdp_mode", "off") != "off"
+            ):
+                raise Problem("只可打开已安装的加密客户订阅")
         with self.cv:
             self.clear()
             self.status = "starting"
@@ -443,6 +502,14 @@ class Node:
         with self.cv:
             if self.status == "running" and self.process.poll() is None:
                 self.process.send_signal(signal.SIGUSR1)
+
+    def refresh_pool(self):
+        with self.cv:
+            if not self.meta.get("subscribed"):
+                raise Problem("当前进程没有订阅节点池")
+            if self.status != "running" or self.process.poll() is not None:
+                raise Problem("请先启动进程")
+            self.process.send_signal(signal.SIGHUP)
 
     def refresh(self):
         with self.cv:
@@ -561,6 +628,9 @@ class Node:
                 else "",
                 "ip_pool": bool(self.meta.get("ip_pool")),
                 "protocol": self.meta["protocol"],
+                "subscribed": bool(self.meta.get("subscribed")),
+                "kernel_mode": self.meta.get("kernel_mode", "off"),
+                "xdp_mode": self.meta.get("xdp_mode", "off"),
                 "status": self.status,
                 "live": live,
                 "total": len(paths),
@@ -573,7 +643,12 @@ class Node:
                     {
                         "paths": list(paths.values()),
                         "ports": self.meta["ports"],
-                        "transport": self.meta.get("transport", info["protocol"]),
+                        "transport": self.snapshot.get("link-transport", {}).get(
+                            "mode", self.meta.get("transport", info["protocol"])
+                        ),
+                        "roaming": bool(
+                            self.snapshot.get("link-transport", {}).get("roaming")
+                        ),
                         "events": list(self.events),
                         "uptime": int(time.monotonic() - self.started) if up else 0,
                         "stamp": self.stamp,

@@ -20,6 +20,7 @@ FILES = {
     "/": (HERE / "index.html", "text/html; charset=utf-8"),
     "/budget.js": (HERE / "budget.js", "text/javascript; charset=utf-8"),
     "/app.js": (HERE / "app.js", "text/javascript; charset=utf-8"),
+    "/subscriptions.js": (HERE / "subscriptions.js", "text/javascript; charset=utf-8"),
     "/tunnels.js": (HERE / "tunnels.js", "text/javascript; charset=utf-8"),
     "/style.css": (HERE / "style.css", "text/css; charset=utf-8"),
     "/icon.svg": (HERE.parent / "assets" / "icon.svg", "image/svg+xml"),

@@ -14,4 +14,5 @@ std::pair<PoolTrust, PoolUpdate> sign(const std::filesystem::path&, const std::s
                                       std::uint64_t revision, std::uint64_t expiry,
                                       const std::string& data);
 int deploy(int argc, char** argv);
+int install_client(int argc, char** argv);
 } // namespace flayer::pool_files

@@ -53,6 +53,7 @@ add_library(flayer_core
     src/permit.cpp
     src/pool.cpp
     src/pool_deploy.cpp
+    src/pool_install.cpp
     src/protect.cpp
     src/quota.cpp
     src/routing.cpp
@@ -130,7 +131,7 @@ if(BUILD_TESTING)
                  "${CMAKE_CURRENT_SOURCE_DIR}/tests/layers.py" "$<TARGET_FILE:flayer>" ${protocol} roaming)
         set_tests_properties(client_${protocol} PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
     endforeach()
-    foreach(scenario IN ITEMS direct via panel menu relay ip_quality udp_startup tunnels quotas kernel xdp publisher)
+    foreach(scenario IN ITEMS direct via panel menu relay ip_quality udp_startup tunnels quotas kernel xdp publisher subscriptions)
         add_test(NAME ${scenario}
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/${scenario}.py"
                     "$<TARGET_FILE:flayer>")
@@ -157,7 +158,7 @@ endif()
 install(TARGETS flayer RUNTIME DESTINATION bin)
 foreach(resource IN ITEMS
     panel/budget.py panel/control.py panel/demo.py panel/monitor.py panel/sessions.py panel/tunnels.py panel/run.py panel/terminal.py
-    panel/app.js panel/budget.js panel/tunnels.js panel/style.css panel/index.html assets/icon.svg)
+    panel/app.js panel/budget.js panel/subscriptions.js panel/tunnels.js panel/style.css panel/index.html assets/icon.svg)
     configure_file("${resource}" "share/flayer/${resource}" COPYONLY)
     get_filename_component(folder "${resource}" DIRECTORY)
     install(FILES "${resource}" DESTINATION "share/flayer/${folder}")

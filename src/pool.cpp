@@ -283,8 +283,18 @@ void PoolDownload::start(const Config& cfg) {
         });
 }
 
+bool pool_https_supported() {
+#ifdef FLAYER_HTTPS
+    return true;
+#else
+    return false;
+#endif
+}
+
 int pool_command(int argc, char** argv) {
     const std::string action = argc > 2 ? argv[2] : "";
+    if (action == "install")
+        return pool_files::install_client(argc, argv);
     if (action == "init" || action == "stage" || action == "publish" || action == "renew")
         return pool_files::deploy(argc, argv);
     if (action == "ingress-key" && argc == 6) {
