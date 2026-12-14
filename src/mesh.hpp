@@ -28,6 +28,8 @@ struct Mesh {
     std::map<std::string, Node> nodes;
     std::vector<Circuit> routes;
     std::array<unsigned char, 16> digest{};
+    std::uint64_t revision = 0, expires = 0;
+    std::string signature;
     std::set<std::string> adjacent(const std::string& self) const;
 };
 
@@ -37,6 +39,8 @@ struct Leg {
 };
 
 Mesh read_mesh(const std::filesystem::path&);
+Mesh parse_mesh(std::istream&);
+void apply_mesh(Config&, std::shared_ptr<const Mesh>, const std::filesystem::path& root);
 void configure_mesh(Config&, const std::filesystem::path& root);
 void locate_links(Config&, const Locations&);
 std::vector<Leg> transit_legs(const Config&, const Locations&);

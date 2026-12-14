@@ -1,0 +1,177 @@
+"""Loopback TLS and transfer limits for signed topology feeds."""
+
+import contextlib
+import os
+import socket
+import ssl
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from integration import LOCAL, Child, check, expect_quiet, ports, read_exact
+from mesh import reserve
+from reconfigure import exchange, pair
+
+
+class Mirror(BaseHTTPRequestHandler):
+    def log_message(self, *_args):
+        pass
+
+    def do_GET(self):
+        data = self.server.release
+        if self.path == "/moved":
+            self.send_response(302)
+            self.send_header("Location", "/current")
+            self.end_headers()
+            return
+        if self.path == "/large":
+            data = b"x" * 300000
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        try:
+            self.wfile.write(data)
+        except OSError:
+            pass
+
+
+def run(folder):
+    target = Path(sys.argv[1]).resolve()
+
+    def execute(*args, ok=True):
+        result = subprocess.run(
+            [target, *args],
+            cwd=folder,
+            timeout=10,
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        check(
+            (result.returncode == 0) == ok,
+            f"{args[0]} {args[1]} failed: {result.stderr}",
+        )
+        return result.stdout.strip()
+
+    config = folder / "cert.conf"
+    config.write_text(
+        "[req]\nprompt=no\ndistinguished_name=dn\nx509_extensions=ext\n[dn]\nCN=localhost\n[ext]\nsubjectAltName=IP:127.0.0.1\nbasicConstraints=critical,CA:TRUE\n"
+    )
+    subprocess.run(
+        [
+            sys.argv[2],
+            "req",
+            "-x509",
+            "-days",
+            "1",
+            "-nodes",
+            "-newkey",
+            "rsa:2048",
+            "-keyout",
+            "https.key",
+            "-out",
+            "ca.pem",
+            "-config",
+            config,
+        ],
+        cwd=folder,
+        timeout=10,
+        check=True,
+        capture_output=True,
+    )
+    with ThreadingHTTPServer((LOCAL, 0), Mirror) as server:
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls.load_cert_chain(folder / "ca.pem", folder / "https.key")
+        server.socket = tls.wrap_socket(server.socket, server_side=True)
+        url = f"https://{LOCAL}:{server.server_port}"
+        pub = execute("signer", "master.key")
+        execute("keygen", "service.key")
+        port, origin = ports(socket.SOCK_STREAM, 2)
+        a, b = reserve(2, 2, [port, origin, server.server_port])
+        graph = f"entry {LOCAL}:{a}\nexit {LOCAL}:{b}\nslots 2\n"
+        (folder / "mesh.txt").write_text(graph)
+
+        def publish(version, lifetime):
+            execute(
+                "pool",
+                "sign",
+                "master.key",
+                "net",
+                str(version),
+                str(int(time.time()) + lifetime),
+                "mesh.txt",
+                "latest.pool",
+            )
+            server.release = (folder / "latest.pool").read_bytes()
+
+        publish(1, 6)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            fetch = ["pool", "fetch", "net", pub]
+            for path in ["/moved", "/large"]:
+                execute(*fetch, url + path, "init.pool", "ca.pem", ok=False)
+            execute(*fetch, url + "/current", "init.pool", ok=False)
+            execute(*fetch, url + "/current", "init.pool", "ca.pem")
+            p = Child(
+                target,
+                folder,
+                "client",
+                f"role entry\nprotocol tcp\nservice {LOCAL}:{port}\nkey-file service.key\nprobe-ms 75\nrule {LOCAL}/32 best all\nmesh-file init.pool\npool-source {url}/current\npool-ca ca.pem\npool-interval 1\npool-trust net {pub}\n",
+            )
+            try:
+                with contextlib.ExitStack() as stack:
+                    observer = stack.enter_context(socket.socket())
+                    observer.bind((LOCAL, origin))
+                    observer.listen()
+                    observer.settimeout(4)
+                    (folder / "exit.pool").write_bytes(server.release)
+                    other = Child(
+                        target,
+                        folder,
+                        "exit",
+                        f"role exit\nprotocol tcp\nservice {LOCAL}:{origin}\nkey-file service.key\nprobe-ms 75\nmesh-file exit.pool\npool-source {url}/current\npool-ca ca.pem\npool-interval 1\npool-trust net {pub}\n",
+                    )
+                    stack.callback(other.stop)
+                    for ch in (p, other):
+                        ch.wait("path-up id=1 ")
+                    stream = pair(stack, observer, port)
+                    exchange(stream, b"verified feed")
+                    for ch in (p, other):
+                        ch.wait("pool-expired revision=1", timeout=8)
+                        ch.traffic(1)
+                        ch.wait("health id=1 enabled=1 live=0")
+                    stream[0].sendall(b"paused")
+                    expect_quiet(stream[1])
+                    publish(2, 120)
+                    for ch in (p, other):
+                        ch.wait("pool-updated revision=2")
+                    check(read_exact(stream[1], 6) == b"paused", "pending data lost")
+                    exchange(stream, b"recovered")
+                    expect_quiet(observer)
+                check(
+                    "revision=2 " in execute("pool", "status", "client.conf"),
+                    "not cached",
+                )
+                check(
+                    (folder / "init.pool.pool-state").stat().st_mode & 0o777 == 0o600,
+                    "public cache",
+                )
+                print("TLS, stale feed, expiry, size and redirect limits verified")
+            finally:
+                if p.process.poll() is None:
+                    p.stop()
+        finally:
+            server.shutdown()
+            thread.join(timeout=4)
+
+
+if __name__ == "__main__":
+    os.environ["no_proxy"] = "*"
+    os.environ["NO_PROXY"] = "*"
+    with tempfile.TemporaryDirectory() as root:
+        run(Path(root))

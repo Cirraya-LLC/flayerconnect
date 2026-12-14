@@ -4,6 +4,12 @@ CMakeUserPresets.json
 compile_commands.json
 *.key
 *.quota
+*.pool
+*.pool.lock
+*.pool.tmp.*
+*.pool-state
+*.pool-state.lock
+*.pool-state.tmp.*
 *.permit
 *.permit.new
 *.permit-state

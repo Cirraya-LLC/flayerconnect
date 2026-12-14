@@ -222,6 +222,7 @@ Config read_config(std::istream& input, const std::filesystem::path& root) {
     Mask standby = 0;
     std::map<PathId, unsigned> weights;
     std::map<PathId, std::uint64_t> limits;
+    PoolTrust pool;
     std::set<std::string> fields;
     std::size_t n = 0;
     for (std::string line; std::getline(input, line);) {
@@ -237,9 +238,29 @@ Config read_config(std::istream& input, const std::filesystem::path& root) {
             const auto count = args.size();
             if (key != "path" && key != "via" && key != "punch" && key != "limit" &&
                 key != "quota" && key != "weight" && key != "carrier" && key != "carrier-file" &&
-                key != "rule" && key != "service" && key != "map" && !fields.insert(key).second)
+                key != "rule" && key != "service" && key != "map" && key != "pool-source" &&
+                !fields.insert(key).second)
                 throw Error("repeated option");
-            if (key == "map" && (count == 3 || count == 4)) {
+            if (key == "pool-trust" && count == 2) {
+                pool.group = args[0];
+                pool.issuer = args[1];
+            } else if (key == "pool-source" && count == 1) {
+                if (pool.sources.size() >= 4)
+                    throw Error("up to four pool sources");
+                if (args[0].starts_with("https://")) {
+                    if (args[0].size() > 2048 || args[0].find('@') != std::string::npos)
+                        throw Error("invalid HTTPS source");
+                    pool.sources.push_back(args[0]);
+                } else {
+                    if (args[0].contains("://") || args[0].size() > 2048)
+                        throw Error("pool sources require HTTPS or a local file");
+                    pool.sources.push_back((root / args[0]).lexically_normal().string());
+                }
+            } else if (key == "pool-interval" && count == 1) {
+                pool.interval = number(args[0], 1, 86400);
+            } else if (key == "pool-ca" && count == 1) {
+                pool.ca = (root / args[0]).lexically_normal();
+            } else if (key == "map" && (count == 3 || count == 4)) {
                 add_map(c.direct, args[0], args[1], args[2], count == 4 ? args[3] : "");
             } else if (key == "carrier-file" && count == 1) {
                 c.carrier_files.emplace_back(args[0]);
@@ -414,6 +435,12 @@ Config read_config(std::istream& input, const std::filesystem::path& root) {
             std::holds_alternative<asio::ip::network_v4>(scope.network))
             throw Error("punch scope address family must match path");
     }
+    if (fields.contains("pool-trust") || fields.contains("pool-interval") || !pool.ca.empty() ||
+        !pool.sources.empty()) {
+        if (!valid_label(pool.group) || pool.issuer.size() != 64 || c.mesh_file.empty())
+            throw Error("pool updates require mesh-file and pool-trust GROUP PUBLIC_KEY");
+        c.pool = std::move(pool);
+    }
     if (!c.mesh_file.empty()) {
         if (!fields.contains("role") || !fields.contains("protocol") ||
             (c.role != Role::entry && c.role != Role::exit && c.role != Role::transit) ||
@@ -423,7 +450,8 @@ Config read_config(std::istream& input, const std::filesystem::path& root) {
         if (c.role == Role::transit) {
             for (const auto& name : fields)
                 if (name != "role" && name != "protocol" && name != "self" && name != "mesh-file" &&
-                    name != "listen" && name != "identity-file")
+                    name != "listen" && name != "identity-file" && name != "pool-trust" &&
+                    name != "pool-interval" && name != "pool-ca")
                     throw Error("invalid transit directive");
             if (c.self.empty() || !limits.empty() || !weights.empty() || !c.carriers.empty() ||
                 !c.carrier_files.empty() || !c.rules.empty() || !c.services.empty() ||

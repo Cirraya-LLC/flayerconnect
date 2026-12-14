@@ -2,6 +2,7 @@
 #include "console.hpp"
 #include "mesh.hpp"
 #include "permit.hpp"
+#include "pool.hpp"
 #include "protect.hpp"
 #include "quota.hpp"
 #include "rendezvous.hpp"
@@ -27,6 +28,9 @@ constexpr auto usage =
     "       flayer explain CONFIG SOURCE_IP [SERVICE_ID]\n"
     "       flayer quota create FILE LIMIT | update FILE [OPTIONS] | show FILE\n"
     "       flayer plan MESH_FILE\n"
+    "       flayer pool sign KEY GROUP REVISION EXPIRY_UNIX MESH OUTPUT\n"
+    "       flayer pool inspect GROUP PUBLIC_KEY FILE | pool status CONFIG\n"
+    "       flayer pool fetch GROUP PUBLIC_KEY HTTPS_URL OUTPUT [CA_FILE]\n"
     "       flayer pair MANIFEST NEW_DIRECTORY\n"
     "       flayer protect MANIFEST NEW_DIRECTORY\n"
     "       flayer hardware\n"
@@ -65,6 +69,8 @@ int main(int argc, char** argv) {
         const std::string_view action(argv[1]);
         if (action == "quota")
             return quota_command(argc, argv);
+        if (action == "pool")
+            return pool_command(argc, argv);
         if (action == "menu" || action == "gui")
             launch_console(action == "gui", argc, argv);
         if (action == "ips" && argc == 2) {

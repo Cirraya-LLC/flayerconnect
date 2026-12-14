@@ -31,6 +31,10 @@ endif()
 find_package(Threads REQUIRED)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(SODIUM REQUIRED IMPORTED_TARGET libsodium>=1.0.18)
+option(FLAYER_HTTPS "Allow signed pool updates over HTTPS (libcurl)" ON)
+if(FLAYER_HTTPS)
+    pkg_check_modules(CURL IMPORTED_TARGET libcurl>=7.61.0)
+endif()
 find_path(ASIO_INCLUDE_DIR asio.hpp REQUIRED)
 option(FLAYER_SANITIZE "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
 if(FLAYER_SANITIZE)
@@ -46,6 +50,7 @@ add_library(flayer_core
     src/mesh.cpp
     src/keys.cpp
     src/permit.cpp
+    src/pool.cpp
     src/protect.cpp
     src/quota.cpp
     src/routing.cpp
@@ -60,6 +65,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND FLAYER_BATCH_UDP)
     target_compile_definitions(flayer_core PUBLIC FLAYER_BATCH_UDP=1)
 endif()
 target_link_libraries(flayer_core PUBLIC Threads::Threads PkgConfig::SODIUM)
+if(FLAYER_HTTPS AND TARGET PkgConfig::CURL)
+    target_link_libraries(flayer_core PRIVATE PkgConfig::CURL)
+    target_compile_definitions(flayer_core PRIVATE FLAYER_HTTPS=1)
+endif()
 target_compile_options(flayer_core PRIVATE -Wall -Wextra -Wpedantic -Wconversion -Wshadow)
 
 add_executable(flayer src/main.cpp src/console.cpp src/transport.cpp src/listeners.cpp src/direct.cpp src/forward.cpp src/udp.cpp src/tcp.cpp src/mesh_service.cpp src/rendezvous.cpp)
@@ -77,6 +86,14 @@ if(BUILD_TESTING)
     target_link_libraries(flayer_fast_tests PRIVATE flayer_core)
     add_test(NAME hardware COMMAND flayer_fast_tests)
     find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
+    if(FLAYER_HTTPS AND TARGET PkgConfig::CURL)
+        find_program(OPENSSL_PROGRAM openssl)
+        if(OPENSSL_PROGRAM)
+            add_test(NAME pool_https COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/pool_https.py" "$<TARGET_FILE:flayer>" "${OPENSSL_PROGRAM}")
+            set_tests_properties(pool_https PROPERTIES TIMEOUT 40 RUN_SERIAL TRUE)
+        endif()
+    endif()
     function(flayer_test name)
         add_test(NAME ${name}
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration.py"
@@ -96,7 +113,7 @@ if(BUILD_TESTING)
     flayer_test(permit)
     flayer_test(expiry)
     flayer_test(concurrent)
-    foreach(scenario IN ITEMS services reconfigure restart stripe carrier mesh punch protect ciphers ip_pool)
+    foreach(scenario IN ITEMS services reconfigure restart stripe carrier mesh pool punch protect ciphers ip_pool)
         foreach(protocol IN ITEMS tcp udp)
             add_test(NAME ${scenario}_${protocol}
                 COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/${scenario}.py"

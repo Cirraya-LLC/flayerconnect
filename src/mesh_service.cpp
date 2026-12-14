@@ -1,4 +1,6 @@
 #include "mesh.hpp"
+#include "permit.hpp"
+#include "pool.hpp"
 #include "transport.hpp"
 
 #include <algorithm>
@@ -57,6 +59,10 @@ public:
         : cfg_(std::move(cfg)), identity_(load_identity(cfg_)),
           control_(io, udp_endpoint(base(cfg_))), poll_(io) {
         control_.non_blocking(true);
+        expired_ = cfg_.pool && cfg_.mesh->expires <= unix_seconds();
+        if (expired_)
+            for (auto& link : cfg_.links)
+                link.available = false;
         if (cfg_.role == Role::transit) {
             Config leg;
             leg.role = Role::transit;
@@ -75,6 +81,11 @@ public:
     }
 
     void report() const override {
+        if (cfg_.pool)
+            std::cout << "pool group=" << cfg_.pool->group << " revision=" << cfg_.mesh->revision
+                      << " expires=" << cfg_.mesh->expires << " expired=" << expired_
+                      << " retired=" << retired_ << " pending=" << download_.pending()
+                      << " failures=" << failures_ << '\n';
         if (quotas_)
             quotas_->report(std::cout);
         std::cout << "mesh node=" << cfg_.self << " routes=" << cfg_.mesh->routes.size()
@@ -96,15 +107,30 @@ public:
         std::cout << "summary bytes=" << total << '\n';
     }
 
+    void reload() override {
+        if (!cfg_.pool)
+            return Service::reload();
+        next_fetch_ = {};
+        std::cout << "pool-refresh\n";
+    }
+
     void reconfigure(Config&& next) override {
         if (!next.mesh || next.mesh_file != cfg_.mesh_file || next.role != cfg_.role ||
+            next.pool != cfg_.pool ||
+            (cfg_.pool && (next.mesh->revision < cfg_.mesh->revision ||
+                           (next.mesh->revision == cfg_.mesh->revision &&
+                            next.mesh->signature != cfg_.mesh->signature))) ||
             next.protocol != cfg_.protocol || next.self != cfg_.self || base(next) != base(cfg_) ||
             next.mesh->slots != cfg_.mesh->slots || next.identity != cfg_.identity)
             throw std::runtime_error("mesh identity, base and slot count require a restart");
         const bool changed = next.mesh->digest != cfg_.mesh->digest;
         auto identity = load_identity(next);
+        const bool expired = next.pool && next.mesh->expires <= unix_seconds();
         if (tunnel_) {
             locate_links(next, changed ? Locations{} : locations_);
+            if (expired)
+                for (auto& link : next.links)
+                    link.available = false;
             tunnel_->reconfigure(Config(next));
         } else
             *quotas_ = Quotas(next.quotas);
@@ -114,6 +140,8 @@ public:
             locations_.clear();
         }
         cfg_ = std::move(next);
+        expired_ = expired;
+        retired_ = false;
         identity_ = std::move(identity);
         if (!tunnel_)
             configure_relays();
@@ -133,7 +161,8 @@ private:
     }
 
     void configure_relays() {
-        legs_ = transit_legs(cfg_, locations_);
+        legs_ = expired_ || retired_ ? std::vector<Leg>(cfg_.mesh->slots)
+                                     : transit_legs(cfg_, locations_);
         for (std::size_t i = 0; i < relays_.size(); ++i)
             relays_[i]->configure(legs_[i]);
     }
@@ -141,9 +170,70 @@ private:
     void refresh() {
         if (tunnel_) {
             locate_links(cfg_, locations_);
+            if (expired_)
+                for (auto& link : cfg_.links)
+                    link.available = false;
             tunnel_->relocate(cfg_.links);
         } else
             configure_relays();
+    }
+
+    void apply_update(std::shared_ptr<const Mesh> topology, const PoolUpdate* update) {
+        auto next = cfg_;
+        next.links.clear();
+        if (next.identity.empty() && next.role == Role::transit)
+            next.listen = {};
+        if (update && next.role == Role::transit && !topology->nodes.contains(next.self)) {
+            store_pool(cfg_, *update);
+            retired_ = true;
+            cfg_.mesh = std::move(topology);
+            pending_.clear();
+            expires_.clear();
+            locations_.clear();
+            neighbors_.clear();
+            configure_relays();
+            std::cout << "pool-retired revision=" << cfg_.mesh->revision << '\n';
+            return;
+        }
+        apply_mesh(next, std::move(topology), {});
+        if (next.mesh->slots != cfg_.mesh->slots || base(next) != base(cfg_))
+            throw std::runtime_error("mesh base or slot count changed");
+        for (std::size_t i = 0; i < next.links.size(); ++i) {
+            auto& link = next.links[i];
+            link.tx_limit = cfg_.links[i].tx_limit;
+            link.path.weight = cfg_.links[i].path.weight;
+            link.path.standby |= bool(next.standby_mask & bit(link.path.id));
+        }
+        if (update)
+            store_pool(cfg_, *update);
+        reconfigure(std::move(next));
+        std::cout << "mesh-updated\n";
+        if (update)
+            std::cout << "pool-updated revision=" << cfg_.mesh->revision << '\n';
+    }
+
+    void sync_pool(Time now) {
+        if (!expired_ && unix_seconds() >= cfg_.mesh->expires) {
+            expired_ = true;
+            refresh();
+            std::cout << "pool-expired revision=" << cfg_.mesh->revision << '\n';
+        }
+        try {
+            if (download_.ready()) {
+                auto next = download_.finish();
+                if (next.mesh && next.mesh->revision > cfg_.mesh->revision)
+                    apply_update(next.mesh, &next);
+                failures_ = 0;
+            }
+            if (!download_.pending() && now >= next_fetch_) {
+                next_fetch_ = now + std::chrono::seconds(cfg_.pool->interval);
+                if (!cfg_.pool->sources.empty())
+                    download_.start(cfg_);
+            }
+        } catch (const std::exception& e) {
+            ++failures_;
+            std::cerr << "pool-rejected " << e.what() << '\n';
+        }
     }
 
     void watch() {
@@ -155,21 +245,7 @@ private:
         // Reload only the topology. A file edit must not silently apply
         // unrelated, unfinished changes to local service bindings or ACLs.
         try {
-            auto next = cfg_;
-            next.links.clear();
-            if (next.identity.empty() && next.role == Role::transit)
-                next.listen = {};
-            configure_mesh(next, {});
-            if (next.mesh->slots != cfg_.mesh->slots)
-                throw std::runtime_error("slot count changed");
-            for (std::size_t i = 0; i < next.links.size(); ++i) {
-                auto& link = next.links[i];
-                link.tx_limit = cfg_.links[i].tx_limit;
-                link.path.weight = cfg_.links[i].path.weight;
-                link.path.standby |= bool(next.standby_mask & bit(link.path.id));
-            }
-            reconfigure(std::move(next));
-            std::cout << "mesh-updated\n";
+            apply_update(std::make_shared<Mesh>(read_mesh(cfg_.mesh_file)), nullptr);
         } catch (const std::exception& e) {
             std::cerr << "mesh-rejected " << e.what() << '\n';
         }
@@ -212,11 +288,13 @@ private:
 
     void pulse() {
         const auto now = Clock::now();
-        if (now >= next_watch_) {
+        if (cfg_.pool)
+            sync_pool(now);
+        else if (now >= next_watch_) {
             watch();
             next_watch_ = now + 1s;
         }
-        if (identity_ && now >= next_offer_) {
+        if (!expired_ && !retired_ && identity_ && now >= next_offer_) {
             announce();
             next_offer_ = now + cfg_.mesh->discovery_interval;
         }
@@ -310,7 +388,7 @@ private:
     void receive() {
         control_.async_receive_from(asio::buffer(buffer_), from_, [this](Error ec, std::size_t n) {
             auto* q = quotas_ ? quotas_->server() : nullptr;
-            if (!ec && (!q || q->spend(0, n))) {
+            if (!ec && !expired_ && !retired_ && (!q || q->spend(0, n))) {
                 rx_ += n;
                 Notice notice;
                 if (n == sizeof(notice))
@@ -324,6 +402,10 @@ private:
     }
 
     Config cfg_;
+    PoolDownload download_;
+    Time next_fetch_{};
+    bool expired_ = false, retired_ = false;
+    std::uint64_t failures_ = 0;
     std::shared_ptr<Quotas> quotas_;
     std::unique_ptr<Identity> identity_;
     std::unique_ptr<Tunnel> tunnel_;

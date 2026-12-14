@@ -1,5 +1,6 @@
 #include "mesh.hpp"
 #include "keys.hpp"
+#include "pool.hpp"
 
 #include <algorithm>
 #include <charconv>
@@ -180,12 +181,16 @@ void plan(Mesh& m, const Edges& edges) {
 } // namespace
 
 Mesh read_mesh(const std::filesystem::path& path) {
-    Mesh m;
-    Edges edges;
-    std::set<std::string> options;
     std::ifstream file(path);
     if (!file)
         throw Error("cannot open mesh file");
+    return parse_mesh(file);
+}
+
+Mesh parse_mesh(std::istream& file) {
+    Mesh m;
+    Edges edges;
+    std::set<std::string> options;
     crypto_generichash_state hash{};
     crypto_generichash_init(&hash, nullptr, 0, m.digest.size());
     unsigned n = 0;
@@ -311,7 +316,13 @@ std::vector<Leg> transit_legs(const Config& cfg, const Locations& locations) {
 void configure_mesh(Config& cfg, const std::filesystem::path& root) {
     if (cfg.mesh_file.is_relative())
         cfg.mesh_file = root / cfg.mesh_file;
-    cfg.mesh = std::make_shared<Mesh>(read_mesh(cfg.mesh_file));
+    apply_mesh(cfg, cfg.pool ? load_pool(cfg) : std::make_shared<Mesh>(read_mesh(cfg.mesh_file)),
+               root);
+}
+
+void apply_mesh(Config& cfg, std::shared_ptr<const Mesh> topology,
+                const std::filesystem::path& root) {
+    cfg.mesh = std::move(topology);
     const auto& mesh = *cfg.mesh;
     if (cfg.role == Role::transit) {
         if (cfg.self == "entry" || cfg.self == "exit" || !mesh.nodes.contains(cfg.self))

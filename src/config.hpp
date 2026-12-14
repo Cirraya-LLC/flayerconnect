@@ -69,6 +69,14 @@ struct PermitFile {
     std::filesystem::path state;
     bool operator==(const PermitFile&) const = default;
 };
+struct PoolTrust {
+    std::string group;
+    std::string issuer;
+    std::vector<std::string> sources;
+    unsigned interval = 300;
+    std::filesystem::path ca{};
+    bool operator==(const PoolTrust&) const = default;
+};
 struct PunchConfig {
     std::filesystem::path key;
     std::string scope;
@@ -90,6 +98,7 @@ struct Config {
     std::optional<std::uint64_t> relay_limit;
     Protocol outer() const { return transport.value_or(protocol); }
     std::filesystem::path mesh_file, identity;
+    std::optional<PoolTrust> pool;
     std::string self;
     std::shared_ptr<const Mesh> mesh;
     Mask standby_mask = 0;
