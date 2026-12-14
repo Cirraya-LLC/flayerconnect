@@ -1,0 +1,191 @@
+#include "config.hpp"
+#include "routing.hpp"
+#include "wire.hpp"
+
+#include <sodium.h>
+#include <unistd.h>
+
+#include <filesystem>
+#include <iostream>
+#include <limits>
+#include <sstream>
+#include <stdexcept>
+
+namespace {
+using namespace flayer;
+namespace fs = std::filesystem;
+
+#define CHECK(...)                                                                                 \
+    do {                                                                                           \
+        if (!(__VA_ARGS__))                                                                        \
+            throw std::runtime_error(std::string("line ") + std::to_string(__LINE__) + ": " +      \
+                                     #__VA_ARGS__);                                                \
+    } while (false)
+
+template <class F> void rejects(F test) {
+    try {
+        test();
+    } catch (const std::exception&) {
+        return;
+    }
+    throw std::runtime_error("invalid input was accepted");
+}
+
+void replay() {
+    ReplayWindow w;
+    CHECK(!w.admit(0));
+    CHECK(w.admit(7));
+    CHECK(w.admit(5));
+    CHECK(!w.admit(5));
+    CHECK(w.admit(8198));
+    CHECK(!w.admit(7));
+    CHECK(!w.admit(6));
+    CHECK(w.admit(8));
+    CHECK(w.admit(std::numeric_limits<std::uint64_t>::max()));
+    CHECK(!w.admit(8198));
+    CHECK(!w.admit(1));
+    CHECK(bit(0) == 0 && bit(32) == 0x80000000u && bit(33) == 0);
+}
+
+void routing() {
+    const Time t{};
+    const Policy dup{Mode::duplicate, 7};
+    Selector s;
+    std::array<Path, 3> p{{{1, "a", 0, true, 10}, {2, "a", 0, true, 11}, {3, "b", 0, true, 50}}};
+    CHECK(s.select(p, dup, t) == Choice{1, 3});
+    p[1].rtt_ms = 1;
+    CHECK(s.select(p, dup, t + Millis{900}) == Choice{1, 3});
+    CHECK(s.select(p, dup, t + Millis{1100}) == Choice{2, 3});
+    CHECK(s.select(p, {Mode::duplicate, 1}, t + Millis{1101}) == Choice{1, 0});
+    p[0].live = false;
+    CHECK(s.select(p, {Mode::duplicate, 1}, t + Millis{1102}) == Choice{});
+    CHECK(s.select(p, dup, t + Millis{1103}) == Choice{2, 3});
+    p[1].live = false;
+    CHECK(s.select(p, dup, t + Millis{1104}) == Choice{3, 0});
+    p[0].live = true;
+    p[0].penalty_ms = 39;
+    CHECK(s.select(p, dup, t + Millis{2200}) == Choice{3, 1});
+    p[0].penalty_ms = 0;
+    const Policy adaptive{Mode::adaptive, 7};
+    CHECK(s.select(p, adaptive, t + Millis{2300}) == Choice{1, 3});
+    CHECK(s.select(p, adaptive, t + Millis{3500}) == Choice{1, 0});
+    p[0].loss = 0.06;
+    CHECK(s.select(p, adaptive, t + Millis{3600}) == Choice{1, 3});
+    CHECK(s.select(p, {Mode::best, 7}, t + Millis{3600}) == Choice{1, 0});
+    p[0].loss = 0.9;
+    CHECK(s.select(p, {Mode::best, 7}, t + Millis{4600}) == Choice{3, 0});
+}
+
+void health() {
+    Path path{1, "a", 0};
+    Health h(Millis{100});
+    const Time t{};
+    h.probe(path, t, 1);
+    CHECK(!h.reply(path, t + Millis{1}, 99));
+    CHECK(h.reply(path, t + Millis{10}, 1));
+    CHECK(path.live && path.rtt_ms == 10);
+    CHECK(!h.reply(path, t + Millis{11}, 1));
+    for (unsigned i = 2; i <= 6; ++i)
+        h.probe(path, t + Millis{100 * (i - 1)}, i);
+    CHECK(!path.live && path.loss > 0);
+    CHECK(!h.reply(path, t + Millis{501}, 2));
+    CHECK(h.reply(path, t + Millis{510}, 6));
+    CHECK(path.live && path.rtt_ms == 10);
+    CHECK(h.reply(path, t + Millis{530}, 5));
+    CHECK(path.rtt_ms == 10);
+    h.down(path);
+    CHECK(!path.live && !h.reply(path, t + Millis{540}, 4));
+}
+
+Config parse(std::string content) {
+    std::istringstream stream(content);
+    return read_config(stream);
+}
+void configs() {
+    const std::string base = "role entry\nprotocol udp\nservice 127.0.0.1:8100\nkey-file test.key\n"
+                             "path 1 dc1 127.0.0.1:1101 127.0.0.1:1102\n"
+                             "path 32 dc2 [::1]:1101 [::1]:1102 20\n";
+    const std::string rules =
+        "rule 127.0.0.2/32 best 32\nrule 127.0.0.0/24 duplicate 1,32 # fallback\n";
+    auto c = parse(base + rules);
+    CHECK(c.policy_for(asio::ip::make_address("127.0.0.2")) == Policy{Mode::best, bit(32)});
+    CHECK(c.policy_for(asio::ip::make_address("127.0.0.1")) ==
+          Policy{Mode::duplicate, bit(1) | bit(32)});
+    CHECK(!c.policy_for(asio::ip::make_address("127.0.1.2")));
+    CHECK(!c.policy_for(asio::ip::make_address("::1")));
+    CHECK(parse(base + "rule ::1/128 best 1").policy_for(asio::ip::make_address("::1")));
+    rejects([&] { parse(base); });
+    for (const std::string extra :
+         {"path 1 dc 127.0.0.1:2 127.0.0.1:3", "rule 0.0.0.0/0 best 2", "rule ::/0 best 1,1",
+          "rule ::/0 best 1,", "role exit", "protocol tfp", "probe-ms -1", "probe-ms 0",
+          "rule 127.0.0.1/32 flood 1", "foo yes", "path 2 b ::1:201 [::1]:20",
+          "path 2 a 127.0.0.1:0 127.0.0.1:3"}) {
+        rejects([&] { parse(base + rules + extra); });
+    }
+    CHECK(parse("role relay\nprotocol tcp\nlisten 127.0.0.1:44\nleft 127.0.0.1:0\nright [::1]:33")
+              .role == Role::relay);
+    rejects(
+        [] { parse("role relay\nprotocol udp\nlisten [::]:10\nleft [::]:33\nright [::1]:35"); });
+    rejects([] {
+        parse("role exit\nprotocol tcp\nservice 0.0.0.0:80\nkey-file k\npath 1 a [::1]:22 [::1]:0");
+    });
+}
+
+void codec(const fs::path& temp) {
+    const auto key = temp / "secret.key";
+    generate_key(key);
+    rejects([&] { generate_key(key); });
+    generate_key(temp / "other.key");
+    Codec entry(key, Protocol::udp, Role::entry), exit(key, Protocol::udp, Role::exit);
+    Codec other(temp / "other.key", Protocol::udp, Role::exit), tcp(key, Protocol::tcp, Role::exit);
+    Frame f{Kind::datagram,       random_epoch(),   random_epoch(), 42, 99,
+            {Mode::duplicate, 3}, {0, 3, 0, 5, 255}};
+    auto wire = entry.seal(1, f);
+    CHECK(wire.size() == overhead + f.body.size());
+    CHECK(exit.open(1, wire) == f);
+    CHECK(entry.seal(1, f) != wire);
+    CHECK(!entry.open(1, wire) && !exit.open(2, wire) && !tcp.open(1, wire) &&
+          !other.open(1, wire));
+    for (std::size_t i = 0; i < wire.size(); ++i) {
+        CHECK(!exit.open(1, std::span(wire).first(i)));
+        wire[i] ^= 1;
+        CHECK(!exit.open(1, wire));
+        wire[i] ^= 1;
+    }
+    f.body.clear();
+    CHECK(exit.open(1, entry.seal(1, f)) == f);
+    f.body.resize(udp_payload, 1);
+    CHECK(exit.open(1, entry.seal(1, f)) == f);
+    f.body.push_back(0);
+    rejects([&] { entry.seal(1, f); });
+    f.body.clear();
+    rejects([&] { entry.seal(3, f); });
+    f.kind = Kind::fin;
+    rejects([&] { entry.seal(1, f); });
+    Codec peer(key, Protocol::tcp, Role::entry);
+    CHECK(peer.open(2, tcp.seal(2, f)) == f);
+    fs::permissions(key, fs::perms::others_read, fs::perm_options::add);
+    rejects([&] { Codec invalid(key, Protocol::udp, Role::entry); });
+}
+} // namespace
+
+int main() {
+    if (sodium_init() < 0)
+        return 1;
+    char dir[] = "/tmp/flayer-core-XXXXXX";
+    if (!mkdtemp(dir))
+        return 1;
+    try {
+        replay();
+        routing();
+        health();
+        configs();
+        codec(dir);
+        std::cout << "Replay, route selection, probes, configuration and frame checks passed\n";
+    } catch (const std::exception& e) {
+        std::cerr << e.what() << '\n';
+        fs::remove_all(dir);
+        return 1;
+    }
+    fs::remove_all(dir);
+}

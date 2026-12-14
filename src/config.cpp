@@ -1,0 +1,186 @@
+#include "config.hpp"
+
+#include <charconv>
+#include <fstream>
+#include <set>
+#include <sstream>
+#include <stdexcept>
+
+namespace flayer {
+namespace {
+using Error = std::runtime_error;
+
+unsigned number(std::string_view text, unsigned low, unsigned high) {
+    unsigned n = 0;
+    const auto [end, ec] = std::from_chars(text.data(), text.data() + text.size(), n);
+    if (ec != std::errc{} || end != text.data() + text.size() || n < low || n > high)
+        throw Error("integer missing or out of range");
+    return n;
+}
+
+Endpoint endpoint(std::string_view text) {
+    auto colon = text.rfind(':');
+    if (colon == std::string_view::npos)
+        throw Error("expected IP:port or [IPv6]:port");
+    const auto host = text.substr(0, colon);
+    const bool brackets = host.starts_with('[') && host.ends_with(']');
+    const auto ip = asio::ip::make_address(brackets ? host.substr(1, host.size() - 2) : host);
+    if (ip.is_v6() != brackets || ip.is_multicast() || (ip.is_v6() && ip.to_v6().is_v4_mapped()) ||
+        (ip.is_v4() && ip.to_v4() == asio::ip::address_v4::broadcast()))
+        throw Error("expected a unicast IP with brackets for IPv6");
+    return {ip, static_cast<unsigned short>(number(text.substr(colon + 1), 0, 65535))};
+}
+
+Rule make_rule(const std::string& network, const std::string& mode, std::string_view list) {
+    Rule r;
+    if (network.find(':') != std::string::npos)
+        r.source = asio::ip::make_network_v6(network).canonical();
+    else
+        r.source = asio::ip::make_network_v4(network).canonical();
+    if (mode == "best")
+        r.policy.mode = Mode::best;
+    else if (mode == "duplicate")
+        r.policy.mode = Mode::duplicate;
+    else if (mode == "adaptive")
+        r.policy.mode = Mode::adaptive;
+    else
+        throw Error("rule mode must be best, duplicate or adaptive");
+    for (;;) {
+        const auto comma = list.find(',');
+        const auto mask = bit(static_cast<PathId>(number(list.substr(0, comma), 1, max_paths)));
+        if (r.policy.allowed & mask)
+            throw Error("repeated path in rule");
+        r.policy.allowed |= mask;
+        if (comma == std::string_view::npos)
+            break;
+        list.remove_prefix(comma + 1);
+    }
+    return r;
+}
+} // namespace
+
+bool Rule::matches(const Address& ip) const {
+    if (const auto* net = std::get_if<asio::ip::network_v4>(&source)) {
+        return ip.is_v4() &&
+               asio::ip::network_v4(ip.to_v4(), net->prefix_length()).network() == net->network();
+    }
+    const auto& net = std::get<asio::ip::network_v6>(source);
+    return ip.is_v6() &&
+           asio::ip::network_v6(ip.to_v6(), net.prefix_length()).network() == net.network();
+}
+
+std::optional<Policy> Config::policy_for(const Address& source) const {
+    for (const auto& rule : rules) {
+        if (rule.matches(source))
+            return rule.policy;
+    }
+    return {};
+}
+
+Mask Config::mask() const {
+    Mask result = 0;
+    for (const auto& link : links)
+        result |= bit(link.path.id);
+    return result;
+}
+
+Config read_config(std::istream& input) {
+    Config c;
+    std::set<std::string> fields;
+    std::size_t n = 0;
+    for (std::string line; std::getline(input, line);) {
+        ++n;
+        std::istringstream parts(line.substr(0, line.find('#')));
+        std::string key;
+        if (!(parts >> key))
+            continue;
+        std::vector<std::string> args;
+        for (std::string s; parts >> s;)
+            args.push_back(s);
+        try {
+            const auto count = args.size();
+            if (key != "path" && key != "rule" && !fields.insert(key).second)
+                throw Error("repeated option");
+            if (key == "path" && (count == 4 || count == 5)) {
+                const auto id = static_cast<PathId>(number(args[0], 1, max_paths));
+                if (bit(id) & c.mask())
+                    throw Error("duplicate path id");
+                const unsigned cost = count == 5 ? number(args[4], 0, 60000) : 0;
+                c.links.push_back({{id, args[1], cost}, endpoint(args[2]), endpoint(args[3])});
+            } else if (key == "rule" && count == 3) {
+                c.rules.push_back(make_rule(args[0], args[1], args[2]));
+            } else if (count != 1)
+                throw Error("wrong number of arguments");
+            else if (key == "role" && args[0] == "entry")
+                c.role = Role::entry;
+            else if (key == "role" && args[0] == "exit")
+                c.role = Role::exit;
+            else if (key == "role" && args[0] == "relay")
+                c.role = Role::relay;
+            else if (key == "protocol" && args[0] == "tcp")
+                c.protocol = Protocol::tcp;
+            else if (key == "protocol" && args[0] == "udp")
+                c.protocol = Protocol::udp;
+            else if (key == "key-file")
+                c.key = args[0];
+            else if (key == "service")
+                c.service = endpoint(args[0]);
+            else if (key == "listen")
+                c.listen = endpoint(args[0]);
+            else if (key == "left")
+                c.left = endpoint(args[0]);
+            else if (key == "right")
+                c.right = endpoint(args[0]);
+            else if (key == "probe-ms")
+                c.interval = Millis{number(args[0], 50, 5000)};
+            else
+                throw Error("unknown directive or invalid value");
+        } catch (const std::exception& e) {
+            throw Error("config line " + std::to_string(n) + ": " + e.what());
+        }
+    }
+    if (input.bad())
+        throw Error("reading config failed");
+    if (!fields.contains("role") || !fields.contains("protocol"))
+        throw Error("role and protocol required");
+    const bool tcp = c.protocol == Protocol::tcp;
+    if (c.role == Role::relay) {
+        if (!c.links.empty() || !c.rules.empty() || fields.size() != 5 ||
+            !fields.contains("left") || !c.listen.port || !c.right.port ||
+            c.left.address.is_unspecified() || c.right.address.is_unspecified() ||
+            c.listen.address.is_v4() != c.left.address.is_v4() ||
+            (tcp ? c.left.port != 0
+                 : (!c.left.port || c.left == c.right ||
+                    c.left.address.is_v4() != c.right.address.is_v4())))
+            throw Error("relay requires listen, left (TCP port 0) and right only");
+        return c;
+    }
+    if (fields.contains("listen") || fields.contains("left") || fields.contains("right") ||
+        !c.service.port || !c.service.address.is_loopback() || c.links.empty() || c.key.empty())
+        throw Error("endpoint requires loopback service, key-file and paths");
+    if ((c.role == Role::entry) != !c.rules.empty())
+        throw Error("rules are required on entry and forbidden on exit");
+    for (const auto& l : c.links) {
+        const bool entry = c.role == Role::entry;
+        if (l.bind.address.is_v4() != l.peer.address.is_v4() || l.peer.address.is_unspecified() ||
+            (l.bind.port == 0) != (tcp && entry) || (l.peer.port == 0) != (tcp && !entry))
+            throw Error("bad path endpoints: TCP entry bind / exit peer use port 0, all other "
+                        "ports are fixed");
+    }
+    for (const auto& r : c.rules) {
+        if (r.policy.allowed & ~c.mask())
+            throw Error("rule refers to an unknown path");
+    }
+    return c;
+}
+
+Config load_config(const std::filesystem::path& path) {
+    std::ifstream input(path);
+    if (!input)
+        throw Error("cannot open config");
+    auto c = read_config(input);
+    if (!c.key.empty() && c.key.is_relative())
+        c.key = path.parent_path() / c.key;
+    return c;
+}
+} // namespace flayer

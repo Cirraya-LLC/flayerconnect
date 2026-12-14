@@ -1,0 +1,50 @@
+#pragma once
+
+#include "routing.hpp"
+
+#include <asio/ip/address.hpp>
+#include <asio/ip/network_v4.hpp>
+#include <asio/ip/network_v6.hpp>
+
+#include <filesystem>
+#include <istream>
+#include <string_view>
+#include <variant>
+#include <vector>
+
+namespace flayer {
+using Address = asio::ip::address;
+struct Endpoint {
+    Address address;
+    unsigned short port{};
+    bool operator==(const Endpoint&) const = default;
+};
+
+enum class Role { entry, exit, relay };
+enum class Protocol : std::uint8_t { udp = 1, tcp = 2 };
+struct Link {
+    Path path;
+    Endpoint bind;
+    Endpoint peer;
+};
+struct Rule {
+    std::variant<asio::ip::network_v4, asio::ip::network_v6> source;
+    Policy policy;
+    bool matches(const Address& address) const;
+};
+struct Config {
+    Role role{};
+    Protocol protocol{};
+    Endpoint service{};
+    std::filesystem::path key;
+    Millis interval{250};
+    std::vector<Link> links;
+    std::vector<Rule> rules;
+    Endpoint listen{}, left{}, right{};
+    std::optional<Policy> policy_for(const Address& source) const;
+    Mask mask() const;
+};
+
+Config read_config(std::istream& input);
+Config load_config(const std::filesystem::path& path);
+} // namespace flayer

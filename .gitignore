@@ -1,0 +1,8 @@
+/build/
+/out/
+CMakeUserPresets.json
+compile_commands.json
+*.key
+*.local.conf
+__pycache__/
+.DS_Store

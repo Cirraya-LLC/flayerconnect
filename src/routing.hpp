@@ -1,0 +1,84 @@
+#pragma once
+
+#include <array>
+#include <bitset>
+#include <chrono>
+#include <cstdint>
+#include <optional>
+#include <span>
+#include <string>
+
+namespace flayer {
+using Clock = std::chrono::steady_clock;
+using Time = Clock::time_point;
+using Millis = std::chrono::milliseconds;
+using Mask = std::uint32_t;
+using PathId = std::uint8_t;
+inline constexpr unsigned max_paths = 32;
+constexpr Mask bit(PathId id) {
+    return id >= 1 && id <= max_paths ? Mask{1} << (id - 1) : 0;
+}
+
+enum class Mode : std::uint8_t { best = 1, duplicate, adaptive };
+struct Policy {
+    Mode mode = Mode::best;
+    Mask allowed = 0;
+    bool operator==(const Policy&) const = default;
+};
+
+// A received serial can advance the window only after peer authentication.
+class ReplayWindow {
+public:
+    bool admit(std::uint64_t serial);
+
+private:
+    std::uint64_t top_ = 0;
+    std::bitset<8192> seen_;
+};
+
+struct Path {
+    PathId id;
+    std::string domain;
+    unsigned penalty_ms;
+    bool live = false;
+    double rtt_ms = 0;
+    double loss = 0;
+    double score() const { return rtt_ms + loss * 500.0 + penalty_ms; }
+};
+
+// A late answer is useful only once and only within the measurement horizon.
+class Health {
+public:
+    explicit Health(Millis interval) : interval_(interval) {}
+    void probe(Path& path, Time now, std::uint64_t serial);
+    bool reply(Path& path, Time now, std::uint64_t serial);
+    void down(Path& path);
+
+private:
+    struct Outstanding {
+        std::uint64_t serial = 0;
+        Time sent{};
+    };
+    std::array<Outstanding, 4> pending_{};
+    Millis interval_;
+    Time last_reply_{};
+    std::uint64_t latest_ = 0;
+};
+
+struct Choice {
+    PathId primary = 0;
+    PathId backup = 0;
+    Mask mask() const { return bit(primary) | bit(backup); }
+    bool operator==(const Choice&) const = default;
+};
+
+class Selector {
+public:
+    Choice select(std::span<const Path> paths, Policy policy, Time now);
+
+private:
+    PathId primary_ = 0;
+    Time hold_until_{};
+    Time protect_until_{};
+};
+} // namespace flayer
