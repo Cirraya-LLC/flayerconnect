@@ -24,7 +24,8 @@ struct Gateway {
 struct Plan {
     std::optional<Address> access, origin;
     std::string protocol, probes, policy, paths, cipher;
-    Lines services;
+    Lines services, addresses;
+    std::string pool, target_source;
     std::vector<Gateway> gateways;
 };
 
@@ -43,7 +44,7 @@ std::string endpoint(const Address& ip, unsigned port) {
     return host + ":" + std::to_string(port);
 }
 
-void parse_line(Plan& p, const std::string& line) {
+void parse_line(Plan& p, const std::string& line, Deployment layout) {
     std::istringstream in(line);
     std::string key;
     if (!(in >> key))
@@ -51,9 +52,21 @@ void parse_line(Plan& p, const std::string& line) {
     std::vector<std::string> v;
     for (std::string arg; in >> arg;)
         v.push_back(arg);
-    if (key == "access-ip" && v.size() == 1 && !p.access)
+    const bool paired = layout == Deployment::pair;
+    if (paired && key == "path" && (v.size() == 4 || v.size() == 5) && valid_label(v[1])) {
+        const auto prefix = "path " + v[0] + " " + v[1] + " ";
+        const auto suffix = (v.size() == 5 ? " " + v[4] : "") + "\n";
+        p.addresses.first += prefix + v[2] + " " + v[3] + suffix;
+        p.addresses.second += prefix + v[3] + " " + v[2] + suffix;
+    } else if (paired && key == "ip-pool" && p.pool.empty() && v.size() == 1)
+        p.pool = "ip-pool " + v[0] + "\n";
+    else if (paired && key == "target-source" && v.size() == 1 && p.target_source.empty())
+        p.target_source = line + "\n";
+    else if (paired && (key == "pin" || key == "transport"))
+        p.paths += line + "\n";
+    else if (!paired && key == "access-ip" && v.size() == 1 && !p.access)
         p.access = parse_ip(v[0]);
-    else if (key == "origin-ip" && v.size() == 1 && !p.origin)
+    else if (!paired && key == "origin-ip" && v.size() == 1 && !p.origin)
         p.origin = parse_ip(v[0]);
     else if (key == "protocol" && v.size() == 1 && p.protocol.empty())
         p.protocol = v[0];
@@ -69,7 +82,7 @@ void parse_line(Plan& p, const std::string& line) {
         p.policy += line + "\n";
     else if (key == "standby" || key == "weight" || key == "limit")
         p.paths += line + "\n";
-    else if (key == "gateway" && (v.size() == 5 || v.size() == 6)) {
+    else if (!paired && key == "gateway" && (v.size() == 5 || v.size() == 6)) {
         if (p.gateways.size() >= max_paths || !valid_label(v[1]))
             throw Error("invalid gateway count or domain");
         auto ingress = parse_endpoint(v[2]), egress = parse_endpoint(v[3]);
@@ -79,13 +92,49 @@ void parse_line(Plan& p, const std::string& line) {
         p.gateways.push_back({integer(v[0], max_paths), v[1], ingress, egress, integer(v[4], 65535),
                               v.size() == 6 ? v[5] : "0"});
     } else
-        throw Error("invalid or repeated protect directive");
+        throw Error("invalid or repeated deployment directive");
 }
 
 struct Pair {
     std::string entry, exit;
     Lines files;
 };
+
+std::vector<Pair> compile_pair(const Plan& p) {
+    if (p.protocol.empty() || p.addresses.first.empty())
+        throw Error("pair requires protocol and at least one path");
+    const auto common = "protocol " + p.protocol + "\nkey-file tunnel.key\n" +
+                        (p.cipher.empty() ? "cipher xchacha20-poly1305\n" : p.cipher) +
+                        (p.pool.empty() ? "ip-pool all\n" : p.pool) + p.probes + p.paths;
+    Lines result{"role entry\n" + common + p.services.first + p.policy + p.addresses.first,
+                 "role exit\n" + common + p.services.second + p.target_source + p.addresses.second};
+    std::istringstream inbound(result.first), outbound(result.second);
+    const auto entry = read_config(inbound);
+    const auto exit = read_config(outbound);
+    // If both ends share a concrete transport address these processes must
+    // be able to coexist on that host. Check for a path back to a listener.
+    std::set<Endpoint> sockets;
+    bool local = false;
+    for (const auto& l : entry.links) {
+        local |= l.bind.address == l.peer.address;
+        if (l.bind.port)
+            sockets.insert(l.bind);
+    }
+    for (const auto& l : exit.links)
+        if (l.bind.port && !sockets.insert(l.bind).second)
+            throw Error("tunnel paths overlap between endpoints");
+    if (local) {
+        std::set<Endpoint> listeners;
+        for (const auto& [id, address] : entry.services)
+            listeners.insert(address);
+        for (const auto& [id, address] : exit.services)
+            if (listeners.contains(address))
+                throw Error("target points back to a local listener");
+    }
+    std::vector<Pair> out;
+    out.push_back({"entry", "exit", std::move(result)});
+    return out;
+}
 
 // The persistent anchors speak the inner protocol. Each branch carries a
 // single framed TCP connection through a completely independent gateway pair.
@@ -161,23 +210,23 @@ void write_node(const fs::path& dir, const std::string& config, const Secret<32>
 }
 } // namespace
 
-void protect(const fs::path& manifest, const fs::path& destination) {
+void deploy(Deployment layout, const fs::path& manifest, const fs::path& destination) {
     std::ifstream in(manifest);
     if (!in)
-        throw Error("cannot open protection manifest");
+        throw Error("cannot open deployment manifest");
     Plan plan;
     std::size_t n = 0;
     for (std::string line; std::getline(in, line);) {
         ++n;
         try {
-            parse_line(plan, line.substr(0, line.find('#')));
+            parse_line(plan, line.substr(0, line.find('#')), layout);
         } catch (const std::exception& e) {
-            throw Error("protect line " + std::to_string(n) + ": " + e.what());
+            throw Error("manifest line " + std::to_string(n) + ": " + e.what());
         }
     }
     if (in.bad())
-        throw Error("reading protection manifest failed");
-    const auto pairs = compile(plan);
+        throw Error("reading deployment manifest failed");
+    const auto pairs = layout == Deployment::pair ? compile_pair(plan) : compile(plan);
     make_folder(destination);
     try {
         for (const auto& pair : pairs) {

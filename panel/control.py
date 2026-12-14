@@ -159,7 +159,7 @@ def deployment(root):
     members = [
         entry
         for entry in root.iterdir()
-        if re.fullmatch(r"(access|origin|in-[0-9]+|out-[0-9]+)", entry.name)
+        if re.fullmatch(r"(entry|exit|access|origin|in-[0-9]+|out-[0-9]+)", entry.name)
     ]
     return {
         entry.name: entry / "flayer.local.conf"
@@ -184,7 +184,7 @@ def options(web=False):
     )
     parser.add_argument("--sessions", type=Path, help="保存端口会话的私有目录")
     parser.add_argument("--demo", action="store_true", help="启动本机双线路故障演示")
-    parser.add_argument("--bundle", type=Path, help="用 protect 生成的本机部署目录")
+    parser.add_argument("--bundle", type=Path, help="用 pair 或 protect 生成的本机部署目录")
     parser.add_argument("--binary", type=Path, help="指定 flayer 可执行文件")
     parser.add_argument("--edit", action="store_true", help="允许修改本机手工线路配置")
     if web:

@@ -1,3 +1,4 @@
+#include "addresses.hpp"
 #include "console.hpp"
 #include "mesh.hpp"
 #include "permit.hpp"
@@ -24,8 +25,10 @@ constexpr auto usage =
     "       flayer forward tcp|udp|both LISTEN TARGET [SOURCE_CIDRS]\n"
     "       flayer explain CONFIG SOURCE_IP [SERVICE_ID]\n"
     "       flayer plan MESH_FILE\n"
+    "       flayer pair MANIFEST NEW_DIRECTORY\n"
     "       flayer protect MANIFEST NEW_DIRECTORY\n"
     "       flayer hardware\n"
+    "       flayer ips\n"
     "       flayer --cpu N COMMAND ... (Linux)\n"
     "       flayer signer PRIVATE_KEY\n"
     "       flayer grant PRIVATE_KEY SERVICE_ID REVISION EXPIRY_UNIX IDS|none\n";
@@ -60,6 +63,13 @@ int main(int argc, char** argv) {
         const std::string_view action(argv[1]);
         if (action == "menu" || action == "gui")
             launch_console(action == "gui", argc, argv);
+        if (action == "ips" && argc == 2) {
+            for (const auto& item : local_addresses())
+                std::cout << "interface=" << item.device << " address=" << item.address.to_string()
+                          << " family=" << (item.address.is_v4() ? 4 : 6)
+                          << " loopback=" << item.address.is_loopback() << '\n';
+            return 0;
+        }
         if (action == "hardware" && argc == 2) {
             const auto& cpu = *fc_hardware();
             const auto& tuning = *fc_runtime();
@@ -74,8 +84,13 @@ int main(int argc, char** argv) {
             return 0;
         }
         if (action == "protect" && argc == 4) {
-            protect(argv[2], argv[3]);
+            deploy(Deployment::protect, argv[2], argv[3]);
             std::cout << "Created private access, origin and gateway directories\n";
+            return 0;
+        }
+        if (action == "pair" && argc == 4) {
+            deploy(Deployment::pair, argv[2], argv[3]);
+            std::cout << "Created private entry and exit directories\n";
             return 0;
         }
         if (action == "plan" && argc == 3) {
@@ -99,6 +114,8 @@ int main(int argc, char** argv) {
             }
             const auto ip = asio::ip::make_address(argv[3]);
             auto policy = cfg.policy_for(ip, id);
+            if (policy && !(policy->allowed &= cfg.eligible()))
+                policy.reset();
             std::cout << "carrier=" << cfg.carrier_for(ip) << " service=" << id;
             if (!policy) {
                 std::cout << " rule=denied\n";

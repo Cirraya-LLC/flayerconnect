@@ -37,20 +37,58 @@ using namespace std::chrono_literals;
 class UdpLink final : public Transport {
 public:
     UdpLink(Loop& io, const Config& config, const Link& link, Receiver receiver)
-        : socket_(io, udp_endpoint(link.bind)), peer_(udp_endpoint(link.peer)),
-          receiver_(std::move(receiver)) {
+        : socket_(io), local_(udp_endpoint(link.bind)), peer_(udp_endpoint(link.peer)),
+          receiver_(std::move(receiver)), pool_id_(config.ip_pool ? link.path.id : 0) {
+        if (pool_id_)
+            return;
+        socket_.open(local_.protocol());
+        socket_.bind(local_);
         if (config.punches.contains(link.path.id))
             punch_ = std::make_unique<PunchClient>(socket_, receiver_, config, link);
         socket_.non_blocking(true);
         receive();
     }
     void set_peer(const Endpoint& peer) override { peer_ = udp_endpoint(peer); }
+    void enable(bool value) override {
+        if (!pool_id_ || enabled_ == value)
+            return;
+        enabled_ = value;
+        retry_ = {};
+        if (!enabled_) {
+            ++generation_;
+            Error ec;
+            socket_.close(ec);
+        }
+    }
     void maintain(Time now) override {
+        if (pool_id_ && enabled_ && !socket_.is_open() && now >= retry_) {
+            Error ec;
+            socket_.open(local_.protocol(), ec);
+            if (!ec)
+                socket_.bind(local_, ec);
+            if (!ec)
+                socket_.non_blocking(true, ec);
+            if (ec) {
+                if (retry_ == Time{})
+                    std::cerr << "path-bind-failed id=" << +pool_id_ << " error=" << ec.message()
+                              << '\n';
+                socket_.close(ec);
+                retry_ = now + 1s;
+                return;
+            }
+            retry_ = {};
+            if (!receiving_)
+                receive();
+        }
         if (punch_)
             punch_->maintain(now);
     }
     std::size_t extra() const override { return punch_ && punch_->relayed() ? relay_wrapper : 0; }
     bool send(Bytes packet) override {
+        if (!socket_.is_open()) {
+            receiver_.buffers.recycle(std::move(packet));
+            return false;
+        }
         Error ec;
         const bool ok =
             punch_ ? punch_->send_data(packet)
@@ -63,9 +101,12 @@ private:
     void receive() {
         // Check the current tuple on completion. An old relay's packet can
         // already be queued when the operator replaces its address.
+        receiving_ = true;
         socket_.async_receive_from(
-            asio::buffer(buffer_), from_, [this](Error ec, std::size_t size) {
-                if (!ec) {
+            asio::buffer(buffer_), from_,
+            [this, generation = generation_](Error ec, std::size_t size) {
+                receiving_ = false;
+                if (!ec && generation == generation_) {
                     const auto packet = std::span(buffer_).first(size);
                     if (punch_ && from_ == peer_)
                         punch_->receive(packet);
@@ -75,13 +116,21 @@ private:
                     } else if (size <= max_wire(Protocol::udp) && !punch_ && from_ == peer_)
                         receiver_.incoming(packet);
                 }
-                if (ec != asio::error::operation_aborted)
+                // Closing an IP can leave a completion in the event queue.
+                // Only release the receive buffer here, even if a new socket
+                // for the same address was already created.
+                if (socket_.is_open())
                     receive();
             });
     }
     Udp::socket socket_;
-    Udp::endpoint peer_, from_;
+    Udp::endpoint local_, peer_, from_;
     Receiver receiver_;
+    PathId pool_id_{};
+    bool enabled_ = true;
+    bool receiving_ = false;
+    std::uint64_t generation_ = 0;
+    Time retry_{};
     std::unique_ptr<PunchClient> punch_;
     std::array<Byte, max_wire(Protocol::udp) + relay_wrapper + 1> buffer_{};
 };
@@ -104,16 +153,27 @@ class TcpLink final : public Transport {
 public:
     TcpLink(Loop& io, const Config& config, const Link& link, Receiver receiver)
         : io_(io), link_(link), receiver_(std::move(receiver)),
-          timeout_(std::max(Millis{3000}, config.interval * 8)) {
-        if (config.role == Role::exit) {
+          timeout_(std::max(Millis{3000}, config.interval * 8)),
+          listener_(config.role == Role::exit), pooled_(config.ip_pool.has_value()) {
+        if (listener_ && !pooled_) {
             acceptor_ = Tcp::acceptor(io_, tcp_endpoint(link.bind));
             accept();
         }
     }
     void enable(bool value) override {
+        if (enabled_ == value)
+            return;
         enabled_ = value;
         if (!enabled_ && pipe_)
             close(pipe_);
+        if (pooled_) {
+            retry_ = {};
+            if (!enabled_ && acceptor_.is_open()) {
+                ++generation_;
+                Error ec;
+                acceptor_.close(ec);
+            }
+        }
     }
     void set_peer(const Endpoint& peer) override {
         link_.peer = peer;
@@ -130,6 +190,21 @@ public:
         last_probe_ = now;
         if (acceptor_.is_open() || pipe_ || now < retry_)
             return;
+        if (listener_) {
+            try {
+                acceptor_ = Tcp::acceptor(io_, tcp_endpoint(link_.bind));
+            } catch (const std::system_error& e) {
+                if (!bind_failed_)
+                    std::cerr << "path-bind-failed id=" << +link_.path.id
+                              << " error=" << e.code().message() << '\n';
+                bind_failed_ = true;
+                retry_ = now + 1s;
+                return;
+            }
+            bind_failed_ = false;
+            accept();
+            return;
+        }
         Tcp::socket s(io_);
         const auto local = tcp_endpoint(link_.bind);
         Error bind_error;
@@ -180,7 +255,9 @@ private:
         receiver_.down();
     }
     void accept() {
-        acceptor_.async_accept([this](Error ec, Tcp::socket s) {
+        acceptor_.async_accept([this, generation = generation_](Error ec, Tcp::socket s) {
+            if (generation != generation_)
+                return;
             if (!ec && enabled_ && !pipe_ &&
                 s.remote_endpoint(ec).address() == link_.peer.address && !ec) {
                 pipe_ = std::make_shared<Pipe>(std::move(s));
@@ -237,6 +314,8 @@ private:
     Link link_;
     Receiver receiver_;
     Millis timeout_;
+    bool listener_, pooled_;
+    std::uint64_t generation_ = 0;
     bool enabled_ = true;
     bool bind_failed_ = false;
     Time retry_{};

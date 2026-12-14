@@ -82,6 +82,8 @@ struct Config {
     Cipher cipher = Cipher::xchacha20;
     std::optional<Protocol> transport;
     std::optional<Address> target_source;
+    std::optional<Mask> ip_pool;
+    PathId pinned_ip = 0;
     std::map<PathId, PunchConfig> punches;
     Mask relay_paths = 0;
     std::optional<std::uint64_t> relay_limit;
@@ -110,6 +112,7 @@ struct Config {
     std::optional<Policy> policy_for(const Address& source, ServiceId service = 0) const;
     bool numbered() const { return !services.empty() && !services.contains(0); }
     Mask mask() const;
+    Mask eligible() const { return pinned_ip ? bit(pinned_ip) : ip_pool.value_or(mask()); }
 };
 
 Address parse_ip(std::string_view text);

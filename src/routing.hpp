@@ -64,8 +64,9 @@ struct Path {
     unsigned weight = 1;
     std::string chain{};
     std::vector<std::string> domains{};
+    double preference_ms = 0;
     bool independent(const Path& other) const;
-    double score() const { return rtt_ms + loss * 500.0 + penalty_ms; }
+    double score() const { return rtt_ms + loss * 500.0 + penalty_ms + preference_ms; }
 };
 
 // A late answer is useful only once and only within the measurement horizon.

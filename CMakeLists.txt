@@ -39,6 +39,7 @@ if(FLAYER_SANITIZE)
 endif()
 
 add_library(flayer_core
+    src/addresses.cpp
     src/fast.c
     src/carrier.cpp
     src/config.cpp
@@ -94,7 +95,7 @@ if(BUILD_TESTING)
     flayer_test(permit)
     flayer_test(expiry)
     flayer_test(concurrent)
-    foreach(scenario IN ITEMS services reconfigure restart stripe carrier mesh punch protect ciphers)
+    foreach(scenario IN ITEMS services reconfigure restart stripe carrier mesh punch protect ciphers ip_pool)
         foreach(protocol IN ITEMS tcp udp)
             add_test(NAME ${scenario}_${protocol}
                 COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/${scenario}.py"
@@ -102,7 +103,7 @@ if(BUILD_TESTING)
             set_tests_properties(${scenario}_${protocol} PROPERTIES TIMEOUT 45 RUN_SERIAL TRUE)
         endforeach()
     endforeach()
-    foreach(scenario IN ITEMS direct via panel menu relay)
+    foreach(scenario IN ITEMS direct via panel menu relay ip_quality)
         add_test(NAME ${scenario}
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/${scenario}.py"
                     "$<TARGET_FILE:flayer>")
@@ -114,6 +115,10 @@ if(BUILD_TESTING)
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/affinity.py"
                     "$<TARGET_FILE:flayer>")
         set_tests_properties(affinity PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 10)
+        add_test(NAME ip_events
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/ip_events.py"
+                    "$<TARGET_FILE:flayer>")
+        set_tests_properties(ip_events PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60 RUN_SERIAL TRUE)
     endif()
     add_test(NAME metered_loopback
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/path_smoke.py"

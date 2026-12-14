@@ -48,6 +48,7 @@ protected:
 private:
     void change_link(std::size_t i, const Link&);
     void apply(Mask);
+    void refresh_addresses(Time now);
     void check_expiry();
     void heartbeat();
     void probe(Time now);
@@ -73,6 +74,8 @@ private:
     std::optional<Epoch> remote_;
     std::uint64_t pinned_through_ = 0;
     Time next_wake_{};
+    Time next_interfaces_{};
+    bool interface_error_ = false;
     std::vector<Path> paths_;
     RouteTable table_;
     bool rank_dirty_ = true;

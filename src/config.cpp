@@ -1,9 +1,11 @@
 #include "config.hpp"
+#include "addresses.hpp"
 #include "keys.hpp"
 #include "mesh.hpp"
 
 #include <algorithm>
 #include <charconv>
+#include <cmath>
 #include <fstream>
 #include <set>
 #include <sstream>
@@ -356,6 +358,10 @@ Config read_config(std::istream& input, const std::filesystem::path& root) {
                 c.relay_limit = number<std::uint64_t>(args[0], 0, UINT64_MAX);
             else if (key == "standby")
                 standby = parse_paths(args[0]);
+            else if (key == "ip-pool")
+                c.ip_pool = args[0] == "all" ? Mask{} : parse_paths(args[0]);
+            else if (key == "pin")
+                c.pinned_ip = number<PathId>(args[0], 1, max_paths);
             else
                 throw Error("unknown directive or invalid value");
         } catch (const std::exception& e) {
@@ -365,6 +371,22 @@ Config read_config(std::istream& input, const std::filesystem::path& root) {
     if (input.bad())
         throw Error("reading config failed");
     c.standby_mask = standby;
+    if (c.pinned_ip && !c.ip_pool)
+        throw Error("pin requires an ip-pool");
+    if (c.ip_pool) {
+        if (!c.mesh_file.empty() || !c.punches.empty() ||
+            (c.role != Role::entry && c.role != Role::exit))
+            throw Error("ip-pool requires fixed endpoint paths");
+        if (!*c.ip_pool)
+            c.ip_pool = c.mask();
+        if (!*c.ip_pool || (*c.ip_pool & ~c.mask()))
+            throw Error("ip-pool refers to an unknown path");
+        if (c.pinned_ip && !(bit(c.pinned_ip) & *c.ip_pool))
+            throw Error("pin must be a member of ip-pool");
+        for (const auto& l : c.links)
+            if (!usable_pool_ip(l.bind.address) || !usable_pool_ip(l.peer.address))
+                throw Error("ip-pool requires explicit unicast IPs without IPv6 scopes");
+    }
     if (fields.contains("cipher") && c.role != Role::entry && c.role != Role::exit)
         throw Error("cipher applies only to tunnel endpoints");
     if (c.target_source && c.role != Role::exit)
@@ -492,8 +514,23 @@ Config read_config(std::istream& input, const std::filesystem::path& root) {
         throw Error("rules are required on entry and forbidden on exit");
     if (standby & ~c.mask())
         throw Error("standby refers to an unknown path");
+    // Every doubling of a pool weight gives that candidate a 10 ms advantage.
+    // Compute this on reload, never in the per-packet scheduler. Standby
+    // candidates compete with other standbys only.
+    unsigned regular_weight = 1, spare_weight = 1;
+    if (c.ip_pool)
+        for (const auto& l : c.links) {
+            if (!(*c.ip_pool & bit(l.path.id)))
+                continue;
+            auto& high = (standby & bit(l.path.id)) ? spare_weight : regular_weight;
+            high = std::max(high, l.path.weight);
+        }
     for (auto& l : c.links) {
         l.path.standby = l.path.standby || (standby & bit(l.path.id)) != 0;
+        if (c.ip_pool && (*c.ip_pool & bit(l.path.id))) {
+            const double high = l.path.standby ? spare_weight : regular_weight;
+            l.path.preference_ms = 10.0 * std::log2(high / l.path.weight);
+        }
         if (!l.available)
             continue;
         if (points_to_self(l.bind, l.peer))

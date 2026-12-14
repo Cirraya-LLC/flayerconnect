@@ -1,4 +1,5 @@
 #include "forward.hpp"
+#include "addresses.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -8,7 +9,11 @@ namespace flayer {
 Forwarder::Forwarder(Loop& io, const Config& cfg)
     : io_(io), cfg_(cfg), codec_(cfg.key, cfg.protocol, cfg.role, cfg.numbered(), cfg.cipher),
       timer_(io) {
-    for (const auto& l : cfg_.links) {
+    enabled_ = cfg_.eligible();
+    const auto assigned = cfg_.ip_pool ? assigned_paths(cfg_.links) : cfg_.mask();
+    for (auto& l : cfg_.links) {
+        if (cfg_.ip_pool)
+            l.available = (assigned & bit(l.path.id)) != 0;
         const auto i = paths_.size();
         paths_.push_back(l.path);
         health_.emplace_back(cfg.interval);
@@ -32,11 +37,11 @@ Forwarder::Forwarder(Loop& io, const Config& cfg)
                  usage.rx += rx;
                  usage.control_rx += rx;
              }}));
-        if (!l.available)
+        if (!l.available || !(enabled_ & bit(l.path.id)))
             links_.back()->enable(false);
     }
     table_.configure(paths_);
-    enabled_ = cfg_.mask();
+    next_interfaces_ = Clock::now() + Millis{1000};
     for (const auto& [id, address] : cfg_.services)
         ports_.try_emplace(id);
     if (cfg_.permit)
@@ -89,12 +94,46 @@ void Forwarder::relocate(const std::vector<Link>& links) {
     tick(Clock::now());
 }
 
+void Forwarder::refresh_addresses(Time now) {
+    if (!cfg_.ip_pool || now < next_interfaces_)
+        return;
+    next_interfaces_ = now + Millis{1000};
+    Mask assigned = 0;
+    try {
+        assigned = assigned_paths(cfg_.links);
+        interface_error_ = false;
+    } catch (const std::system_error&) {
+        // A failed system query is not evidence that every address disappeared.
+        if (!interface_error_)
+            std::cerr << "ip-list-failed\n";
+        interface_error_ = true;
+        return;
+    }
+    for (std::size_t i = 0; i < paths_.size(); ++i) {
+        auto& l = cfg_.links[i];
+        const auto b = bit(l.path.id);
+        const bool present = (assigned & b) != 0;
+        if (l.available == present)
+            continue;
+        l.available = present;
+        down(i);
+        links_[i]->enable(present && (enabled_ & b));
+        paths_[i].loss = paths_[i].rtt_ms = 0;
+        std::cout << (present ? "ip-found" : "ip-missing") << " id=" << +l.path.id << '\n';
+        if (enabled_ & b) {
+            warmup_probes_ = 4;
+            next_probe_ = {};
+        }
+    }
+}
+
 void Forwarder::reconfigure(Config&& next) {
     if (cfg_.role != next.role || cfg_.protocol != next.protocol || cfg_.outer() != next.outer() ||
         cfg_.cipher != next.cipher || cfg_.target_source != next.target_source ||
-        cfg_.punches != next.punches || cfg_.mesh_file != next.mesh_file ||
-        cfg_.numbered() != next.numbered() || cfg_.interval != next.interval ||
-        cfg_.key != next.key || cfg_.permit != next.permit || cfg_.mask() != next.mask())
+        cfg_.ip_pool.has_value() != next.ip_pool.has_value() || cfg_.punches != next.punches ||
+        cfg_.mesh_file != next.mesh_file || cfg_.numbered() != next.numbered() ||
+        cfg_.interval != next.interval || cfg_.key != next.key || cfg_.permit != next.permit ||
+        cfg_.mask() != next.mask())
         throw std::runtime_error("tunnel identity, probe-ms and path IDs require a restart");
     if (Codec(next.key, next.protocol, next.role, next.numbered(), next.cipher).service_id() !=
         codec_.service_id())
@@ -107,6 +146,8 @@ void Forwarder::reconfigure(Config&& next) {
             next.links, [&](const Link& link) { return link.path.id == original.path.id; });
         if (match == next.links.end() || match->bind != original.bind)
             throw std::runtime_error("path IDs and local binds require a restart");
+        if (cfg_.ip_pool)
+            match->available = original.available;
         if (cfg_.punches.contains(original.path.id) && match->peer != original.peer)
             throw std::runtime_error("changing rendezvous requires a restart");
         if (cfg_.permit &&
@@ -124,6 +165,7 @@ void Forwarder::reconfigure(Config&& next) {
         paths_[i].penalty_ms = link.path.penalty_ms;
         paths_[i].standby = link.path.standby;
         paths_[i].weight = link.path.weight;
+        paths_[i].preference_ms = link.path.preference_ms;
         const auto old = cfg_.links[i].tx_limit;
         if (usage_[i].exhausted && (!link.tx_limit || (old && *link.tx_limit > *old))) {
             usage_[i].exhausted = false;
@@ -133,6 +175,11 @@ void Forwarder::reconfigure(Config&& next) {
     table_.configure(paths_);
     rank_dirty_ = true;
     cfg_ = std::move(next);
+    if (cfg_.ip_pool) {
+        const auto grant =
+            permit_ ? (unix_seconds() < permit_->expires ? permit_->allowed : Mask{}) : cfg_.mask();
+        apply(cfg_.eligible() & grant);
+    }
     std::erase_if(ports_, [this](const auto& port) { return !cfg_.services.contains(port.first); });
     for (const auto& [id, address] : cfg_.services)
         ports_.try_emplace(id);
@@ -153,7 +200,7 @@ void Forwarder::apply(Mask enabled) {
             continue;
         if (!(enabled & path))
             down(i);
-        links_[i]->enable((enabled & path) != 0);
+        links_[i]->enable(cfg_.links[i].available && (enabled & path) != 0);
     }
 }
 
@@ -169,7 +216,7 @@ void Forwarder::reload() {
         tick(Clock::now());
     }
     permit_ = next;
-    apply(next.allowed);
+    apply(next.allowed & cfg_.eligible());
     if (replacing)
         tick(Clock::now());
     std::cout << "permit revision=" << next.revision << " mask=" << next.allowed << '\n';
@@ -247,6 +294,7 @@ bool Forwarder::transmit(std::size_t i, const Frame& frame, std::span<const Byte
 void Forwarder::heartbeat() {
     check_expiry();
     const auto now = Clock::now();
+    refresh_addresses(now);
     const bool idle = cfg_.idle_interval > cfg_.interval && !warmup_probes_ && !has_flows();
     if (idle_ != idle) {
         idle_ = idle;
@@ -454,6 +502,10 @@ void Forwarder::report() const {
                   << " rtt_ms=" << path.rtt_ms << " loss=" << path.loss
                   << " penalty_ms=" << path.penalty_ms << " score=" << path.score()
                   << " weight=" << path.weight << " available=" << cfg_.links[i].available;
+        if (cfg_.ip_pool)
+            std::cout << " in_pool=" << ((*cfg_.ip_pool & bit(path.id)) != 0)
+                      << " pinned=" << (cfg_.pinned_ip == path.id)
+                      << " preference_ms=" << path.preference_ms;
         if (!path.chain.empty())
             std::cout << " chain=" << path.chain;
         if (const auto limit = cfg_.links[i].tx_limit)
