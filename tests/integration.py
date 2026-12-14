@@ -102,13 +102,23 @@ left {LOCAL}:{client}
 right {LOCAL}:{server}""",
         )
 
-    def start(self, rules, first_budget=None, external_a=False, issuer=None, idle=None):
+    def start(
+        self,
+        rules,
+        first_budget=None,
+        external_a=False,
+        issuer=None,
+        idle=None,
+        standby=None,
+    ):
         if not external_a:
             self.a = self.relay(0, "a")
         self.b = self.relay(1, "b")
         base = "key-file test.key\nprobe-ms 75\n"
         if idle is not None:
             base += f"idle-probe-ms {idle}\n"
+        if standby is not None:
+            base += f"standby {standby}\n"
         if issuer:
             base += f"permit {issuer} test.permit\n"
         entry = f"role entry\nservice {LOCAL}:{self.app}\n{base}{rules}\n"
@@ -305,6 +315,36 @@ def quota_test(lab, target):
         "budget overflow or further probes after quota exhaustion",
     )
     print("First path stopped at", final, "of", budget, "encrypted bytes")
+
+
+def standby_test(lab, target):
+    # Path 1 would normally win on score. Even duplicate mode must keep
+    # application traffic off it while a permitted regular path exists.
+    lab.start("rule 127.0.0.1/32 duplicate 1,2", standby=1)
+    with socket.socket(socket.AF_INET, lab.kind) as client:
+        client.settimeout(2)
+        client.connect((LOCAL, lab.app))
+        first = udp_roundtrip(client, target, b"ordinary path")
+        for endpoint in (lab.entry, lab.exit):
+            endpoint.wait("primary=2 secondary=0")
+        lab.b.stop(crash=True)
+        for endpoint in (lab.entry, lab.exit):
+            endpoint.wait("primary=1 secondary=0")
+        check(
+            udp_roundtrip(client, target, b"standby") == first, "standby changed flow"
+        )
+        lab.relay(1, "b-returned")
+        for endpoint in (lab.entry, lab.exit):
+            endpoint.wait("primary=2 secondary=0", 2)
+        check(
+            udp_roundtrip(client, target, b"regular again") == first,
+            "failback changed flow",
+        )
+        expect_quiet(target)
+    for stats in lab.finish():
+        check(
+            stats["packets"] == 3 and stats["duplicated"] == 0, "extra copy on standby"
+        )
 
 
 def idle_test(lab, target):
@@ -692,6 +732,8 @@ def main(scenario):
                     latency_test(lab, target)
                 elif scenario == "quota":
                     quota_test(lab, target)
+                elif scenario == "standby":
+                    standby_test(lab, target)
                 elif scenario == "users":
                     users_test(lab, target)
                 elif scenario == "udp":

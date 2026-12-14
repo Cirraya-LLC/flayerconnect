@@ -43,6 +43,7 @@ struct Path {
     bool live = false;
     double rtt_ms = 0;
     double loss = 0;
+    bool standby = false;
     double score() const { return rtt_ms + loss * 500.0 + penalty_ms; }
 };
 

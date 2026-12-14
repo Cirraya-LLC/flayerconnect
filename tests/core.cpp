@@ -74,6 +74,14 @@ void routing() {
     CHECK(s.select(p, {Mode::best, 7}, t + Millis{3600}) == Choice{1, 0});
     p[0].loss = 0.9;
     CHECK(s.select(p, {Mode::best, 7}, t + Millis{4600}) == Choice{3, 0});
+    p[0].loss = 0;
+    p[0].standby = true;
+    CHECK(s.select(p, dup, t + Millis{5700}) == Choice{3, 0});
+    CHECK(s.select(p, {Mode::duplicate, 1}, t + Millis{5701}) == Choice{1, 0});
+    p[2].live = false;
+    CHECK(s.select(p, dup, t + Millis{5702}) == Choice{1, 0});
+    p[2].live = true;
+    CHECK(s.select(p, dup, t + Millis{5703}) == Choice{3, 0});
 }
 
 void health() {
@@ -122,6 +130,10 @@ void configs() {
     CHECK(!c.policy_for(asio::ip::make_address("127.0.1.2")));
     CHECK(!c.policy_for(asio::ip::make_address("::1")));
     CHECK(!c.links.front().tx_limit);
+    CHECK(!c.links.front().path.standby);
+    CHECK(parse(base + rules + "standby 32").links.back().path.standby);
+    rejects([&] { parse(base + rules + "standby 2"); });
+    rejects([&] { parse(base + rules + "standby 1,1"); });
     CHECK(parse(base + rules + "idle-probe-ms 30000").idle_interval == Millis{30000});
     const auto metered =
         parse(base + rules + "path 2 a 127.0.0.1:3141 127.0.0.1:3142 33 8589934592");

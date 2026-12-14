@@ -52,9 +52,12 @@ void Health::down(Path& path) {
 }
 
 Choice Selector::select(std::span<const Path> paths, Policy policy, Time now) {
-    const auto eligible = [policy](const Path& p) {
-        return p.live && (bit(p.id) & policy.allowed);
-    };
+    const auto usable = [policy](const Path& p) { return p.live && (bit(p.id) & policy.allowed); };
+    // Price penalties rank candidates. A standby path is excluded entirely,
+    // including as a redundant copy, while a permitted ordinary path is up.
+    const bool regular =
+        std::ranges::any_of(paths, [&](const Path& p) { return !p.standby && usable(p); });
+    const auto eligible = [&](const Path& p) { return usable(p) && (!regular || !p.standby); };
     const auto better = [](const Path& p, const Path* best) {
         return !best || p.score() < best->score() ||
                (p.score() == best->score() && p.id < best->id);

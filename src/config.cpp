@@ -95,6 +95,7 @@ Mask Config::mask() const {
 
 Config read_config(std::istream& input) {
     Config c;
+    Mask standby = 0;
     std::set<std::string> fields;
     std::size_t n = 0;
     for (std::string line; std::getline(input, line);) {
@@ -149,6 +150,8 @@ Config read_config(std::istream& input) {
                 c.interval = Millis{number(args[0], 50, 5000)};
             else if (key == "idle-probe-ms")
                 c.idle_interval = Millis{number(args[0], 50, 60000)};
+            else if (key == "standby")
+                standby = parse_paths(args[0]);
             else
                 throw Error("unknown directive or invalid value");
         } catch (const std::exception& e) {
@@ -178,7 +181,10 @@ Config read_config(std::istream& input) {
         throw Error("endpoint requires loopback service, key-file and paths");
     if ((c.role == Role::entry && c.rules.empty()) || (c.role == Role::exit && !c.rules.empty()))
         throw Error("rules are required on entry and forbidden on exit");
-    for (const auto& l : c.links) {
+    if (standby & ~c.mask())
+        throw Error("standby refers to an unknown path");
+    for (auto& l : c.links) {
+        l.path.standby = (standby & bit(l.path.id)) != 0;
         const bool entry = c.role == Role::entry;
         if (l.bind.address.is_v4() != l.peer.address.is_v4() || l.peer.address.is_unspecified() ||
             (l.bind.port == 0) != (tcp && entry) || (l.peer.port == 0) != (tcp && !entry))
