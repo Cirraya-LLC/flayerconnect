@@ -215,7 +215,10 @@ private:
     Time hold_until_{};
     Time protect_until_{};
     // Only flows sending striped data need the per-path counters.
-    using Credits = std::array<std::int64_t, max_paths>;
+    struct Credits {
+        std::array<std::int64_t, max_paths> balance{};
+        std::int64_t weight_sum = 0;
+    };
     std::unique_ptr<Credits> credits_;
 };
 } // namespace flayer

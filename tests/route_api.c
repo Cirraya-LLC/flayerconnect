@@ -134,6 +134,18 @@ static void stripes(flayer_table* t) {
     }
     CHECK(ones == 60);
     flayer_flow_destroy(f);
+    // Changing the numeric scale of weights must preserve byte fairness.
+    // Replacing the same telemetry repeatedly must not restart the stripe.
+    paths[0].weight = paths[1].weight = 1000;
+    f = flayer_flow_create(FLAYER_STRIPE);
+    for (uint32_t frame = 0; frame < 10; ++frame) {
+        flayer_decision d;
+        CHECK(flayer_table_replace(t, paths, 2) == FLAYER_OK);
+        CHECK(flayer_flow_select(f, t, frame, 3, 0, 1048576, 1048576, &d) == FLAYER_OK);
+        CHECK(d.transmit_mask == (frame % 2 == 0 ? 1u : 2u));
+        paths[0].weight = paths[1].weight = 1;
+    }
+    flayer_flow_destroy(f);
     f = flayer_flow_create(FLAYER_STABLE);
     CHECK(choose(t, f, 1, 3).transmit_mask == 1);
     paths[1].domain = 1;

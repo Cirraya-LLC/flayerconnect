@@ -5,6 +5,7 @@
 #include <bit>
 #include <cmath>
 #include <stdexcept>
+#include <utility>
 
 namespace flayer {
 bool ReplayWindow::admit(std::uint64_t serial) {
@@ -329,33 +330,51 @@ PathId Selector::stripe(std::span<const Path> paths, Mask pool, std::size_t byte
     if (!credits_)
         credits_ = std::make_unique<Credits>();
     else if (stripe_pool_ != pool)
-        credits_->fill(0);
+        *credits_ = {};
     stripe_pool_ = pool;
-    auto& credits = *credits_;
+    auto& credits = credits_->balance;
     unsigned fastest = 0;
     if (by_rate)
         for (const auto& p : paths)
             if (pool & bit(p.id))
                 fastest = std::max(fastest, p.speed());
+    std::array<std::int64_t, max_paths> weights{};
     std::int64_t total = 0;
-    PathId next = 0;
     for (const auto& path : paths) {
         if (!(bit(path.id) & pool))
             continue;
-        auto& credit = credits[path.id - 1];
         const auto scale =
             !fastest ? 1
             : !path.speed()
                 ? 64
                 : std::max<std::int64_t>(1, std::int64_t{1024} * path.speed() / fastest);
-        const auto share = static_cast<std::int64_t>(bytes) * path.weight * scale;
-        total += share;
-        credit += share;
+        weights[path.id - 1] = path.weight * scale;
+        total += weights[path.id - 1];
+    }
+    if (!total)
+        return 0;
+    // Credits are stored in units of bytes times the total weight. Preserve
+    // the byte balance across live weight changes and rate estimate expiry.
+    // Rescale only on a change, avoiding a division on the normal send path.
+    const auto previous = std::exchange(credits_->weight_sum, total);
+    if (previous && previous != total) {
+        const auto ratio = static_cast<double>(total) / static_cast<double>(previous);
+        for (auto bits = pool; bits; bits &= bits - 1) {
+            auto& credit = credits[static_cast<std::size_t>(std::countr_zero(bits))];
+            credit = std::llround(static_cast<double>(credit) * ratio);
+        }
+    }
+    PathId next = 0;
+    for (const auto& path : paths) {
+        if (!(bit(path.id) & pool))
+            continue;
+        auto& credit = credits[path.id - 1];
+        credit += static_cast<std::int64_t>(bytes) * weights[path.id - 1];
         if (!next || credit > credits[next - 1])
             next = path.id;
     }
     if (next)
-        credits[next - 1] -= total;
+        credits[next - 1] -= static_cast<std::int64_t>(bytes) * total;
     return next;
 }
 } // namespace flayer

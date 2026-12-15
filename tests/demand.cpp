@@ -191,6 +191,9 @@ void deadlines() {
     require(feedback_deadline(30, false, 300) == 111ms);
     require(feedback_deadline(30, true, 300) == 140ms);
     require(feedback_deadline(300, true, 30) == 495ms);
+    require(feedback_deadline(590, true, 1800) == 950ms);
+    require(feedback_deadline(610, true, 1800) == 960ms);
+    require(feedback_deadline(610, false, 1800) == 981ms);
     require(feedback_deadline(0, false) == 60ms);
     require(feedback_deadline(3000, false, 12000) == 4000ms);
 }

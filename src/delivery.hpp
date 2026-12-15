@@ -11,7 +11,10 @@ namespace flayer {
 // extra delay on a genuine outage. No extra probes or data copies.
 inline Millis feedback_deadline(double rtt_ms, bool udp, double reserve_rtt_ms = 0) {
     const auto base = std::clamp(1.5 * rtt_ms + (udp ? 45.0 : 16.0), 60.0, 4000.0);
-    const auto grace = std::clamp((reserve_rtt_ms - rtt_ms - base) / 2, 0.0, 50.0);
+    // UDP drops cached data at one second. Never consume the last 50 ms
+    // of its replay window with extra grace or shorten a pre-existing wait.
+    const double allowance = udp ? std::clamp(950.0 - base, 0.0, 50.0) : 50.0;
+    const auto grace = std::clamp((reserve_rtt_ms - rtt_ms - base) / 2, 0.0, allowance);
     return Millis{static_cast<Millis::rep>(std::min(4000.0, base + grace))};
 }
 
