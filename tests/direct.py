@@ -36,6 +36,27 @@ def ep(port):
     return f"{LOCAL}:{port}"
 
 
+def free_range(count):
+    # Hold both protocols for the whole block until the candidate is complete.
+    for _ in range(64):
+        with contextlib.ExitStack() as stack:
+            first = stack.enter_context(socket.socket())
+            first.bind((LOCAL, 0))
+            base = first.getsockname()[1]
+            if base + count > 65536:
+                continue
+            try:
+                for port in range(base, base + count):
+                    for kind in (TCP, UDP):
+                        if port != base or kind != TCP:
+                            s = stack.enter_context(socket.socket(socket.AF_INET, kind))
+                            s.bind((LOCAL, port))
+            except OSError:
+                continue
+            return base
+    raise RuntimeError("could not reserve consecutive loopback ports")
+
+
 class DirectTests(unittest.TestCase):
     def setUp(self):
         self.stack = contextlib.ExitStack()
@@ -116,6 +137,57 @@ class DirectTests(unittest.TestCase):
         log = self.child.log.read_text()
         self.assertIn("up_bytes=262144 down_bytes=262148", log)
         self.assertIn("up_bytes=4102 down_bytes=4102", log)
+
+    def test_range_command(self):
+        base = free_range(6)
+        streams = [self.sock(TCP, base + 3 + i) for i in range(3)]
+        datagrams = [self.sock(UDP, base + 3 + i) for i in range(3)]
+        self.start(
+            command=[
+                "forward",
+                "both",
+                f"{ep(base)}-{base + 2}",
+                f"{ep(base + 3)}-{base + 5}",
+                f"{LOCAL}/32",
+            ]
+        )
+        client = self.sock(UDP)
+        for index in (2, 0, 1):
+            payload = f"payload {index}".encode()
+            self.exchange(self.pair(streams[index], base + index), payload)
+            self.udp(client, base + index, datagrams[index], payload)
+        self.assertEqual(self.snapshot()["maps"], 6)
+
+    def test_range_atomic_reload(self):
+        base = free_range(6)
+        target = self.sock(TCP, base + 3)
+        middle = self.sock(TCP, base + 4)
+        first = f"role forward\nmap both {ep(base)} {ep(base + 3)}\n"
+        wider = (
+            f"role forward\nmap both {ep(base)}-{base + 2} {ep(base + 3)}-{base + 5}\n"
+        )
+        # Keep the OS from assigning the future listener ports to the
+        # initial connection or its upstream socket.
+        busy = self.sock(TCP, base + 2)
+        held = self.sock(TCP, base + 1)
+        child = self.start(first)
+        live = self.pair(target, base)
+        held.close()
+        child.replace_config(wider, "reload-rejected cannot bind")
+        self.assertEqual(self.snapshot()["maps"], 2)
+        self.exchange(live, b"failed bind")
+        for kind in (TCP, UDP):
+            self.sock(kind, base + 1).close()
+        busy.close()
+        child.replace_config(wider)
+        self.exchange(live, b"widened")
+        added = self.pair(middle, base + 1)
+        self.exchange(added, b"second")
+        self.assertEqual(self.snapshot()["maps"], 6)
+        child.replace_config(first)
+        self.closed(added[0])
+        self.exchange(live, b"narrowed")
+        self.assertEqual(self.snapshot()["maps"], 2)
 
     def test_reload(self):
         first = self.sock(TCP, self.target)

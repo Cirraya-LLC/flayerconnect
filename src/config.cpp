@@ -92,15 +92,41 @@ bool points_to_self(const Endpoint& local, const Endpoint& other) {
            (local.address.is_unspecified() && other.address.is_loopback());
 }
 
+// Only fixed mappings accept a range, never a relay, peer or service address.
+struct PortRange {
+    Endpoint first;
+    unsigned last;
+    unsigned size() const { return last - first.port + 1; }
+    Endpoint at(unsigned offset) const {
+        return {first.address, static_cast<unsigned short>(first.port + offset)};
+    }
+};
+
+PortRange parse_range(std::string_view text) {
+    const auto colon = text.rfind(':');
+    const auto dash = colon == text.npos ? text.npos : text.find('-', colon + 1);
+    const auto start = parse_endpoint(text.substr(0, dash));
+    const unsigned end = dash == text.npos ? start.port : number(text.substr(dash + 1), 1, 65535);
+    if (end < start.port || end - start.port >= 256)
+        throw Error("map ranges must be ascending and contain at most 256 ports");
+    return {start, end};
+}
+
 void add_map(DirectConfig& c, std::string_view protocol, std::string_view local,
              std::string_view target, std::string_view cidrs) {
-    const auto listen = parse_endpoint(local);
-    Mapping mapping{parse_endpoint(target), {}};
+    const auto from = parse_range(local);
+    const auto to = parse_range(target);
+    const auto& listen = from.first;
+    Mapping mapping{to.first, {}};
     if (!listen.port || !mapping.target.port || listen.address.is_unspecified() ||
         mapping.target.address.is_unspecified())
         throw Error("map requires specific listener and target addresses and ports");
     if (listen == mapping.target)
         throw Error("map points to its own listener");
+    if (from.size() != to.size())
+        throw Error("map listener and target ranges must have equal length");
+    if (listen.address == to.first.address && listen.port <= to.last && to.first.port <= from.last)
+        throw Error("map listener and target ranges overlap");
     if (cidrs.empty() && !listen.address.is_loopback())
         throw Error("provide allowed source CIDRs for a network listener");
     while (!cidrs.empty()) {
@@ -116,8 +142,11 @@ void add_map(DirectConfig& c, std::string_view protocol, std::string_view local,
             throw Error("missing source network");
     }
     const auto add = [&](Protocol p) {
-        if (!c.mappings.emplace(PortKey{p, listen}, mapping).second)
-            throw Error("duplicate map listener for this protocol");
+        for (unsigned i = 0; i < from.size(); ++i) {
+            mapping.target = to.at(i);
+            if (!c.mappings.emplace(PortKey{p, from.at(i)}, mapping).second)
+                throw Error("duplicate map listener for this protocol");
+        }
     };
     if (protocol == "tcp" || protocol == "both")
         add(Protocol::tcp);

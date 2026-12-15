@@ -117,6 +117,19 @@ the last argument. This mode connects directly to the configured destination
 and adds no encryption. Use `role forward` in a file for [multiple mappings and
 live changes](guide.zh-CN.md).
 
+For a block of ports, give the two inclusive ranges in the same order.
+This example maps 18080 to 8080, 18081 to 8081 and 18082 to 8082.
+
+```sh
+./build/flayer forward both 127.0.0.1:18080-18082 127.0.0.1:8080-8082
+```
+
+In a `role forward` file, use `map both 127.0.0.1:18080-18082 127.0.0.1:8080-8082`.
+Ranges must have the same length, use 1–256 ports per rule and stay disjoint
+on the same IP. Each protocol opens a socket per listening port. Use brackets
+around an IPv6 address, for example `[::1]:8080-8082`. If a new port is busy
+during a reload, the process keeps the previous configuration.
+
 ## Try encrypted paths locally
 
 With a service already running on `127.0.0.1:8080`, forward another local port

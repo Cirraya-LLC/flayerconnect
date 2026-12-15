@@ -434,6 +434,23 @@ void direct_config() {
     CHECK(fixed.allows(asio::ip::make_address("192.0.2.7")));
     CHECK(fixed.allows(asio::ip::make_address("198.51.100.3")));
     CHECK(!fixed.allows(asio::ip::make_address("192.0.2.200")));
+    const auto range = single_mapping("both", "[::1]:65280-65535", "127.0.0.1:1-256", "::1/128");
+    CHECK(range.direct.mappings.size() == 512);
+    for (auto protocol : {Protocol::udp, Protocol::tcp}) {
+        const auto& last = range.direct.mappings.at({protocol, parse_endpoint("[::1]:65535")});
+        CHECK(last.target == parse_endpoint("127.0.0.1:256"));
+        CHECK(last.allows(asio::ip::make_address("::1")));
+        CHECK(!last.allows(asio::ip::make_address("::2")));
+    }
+    for (auto invalid :
+         {"map both [::1]:2-1 [::1]:4-5", "map udp [::1]:2-4 [::1]:4-6",
+          "map tcp [::1]:1-2 [::1]:5", "map both [::1]:1 [::1]:2-3",
+          "map both [::1]:1-257 [::1]:301-557", "map tcp [::1]:1-2 [::1]:65535-65536",
+          "map tcp [::1]:1-2-3 [::1]:4-5", "map udp [::1]:1- [::1]:2",
+          "map tcp 192.0.2.1:1-3 [::1]:2-4", "map tcp [::1]:0-1 [::1]:2-3",
+          "map both [::1]:1-2 [::1]:3-4\nmap udp [::1]:2 [::1]:5",
+          "map both [::1]:1-2 [::1]:3-4\nmap tcp [::1]:4 [::1]:2"})
+        rejects([&] { parse(head + invalid); });
     rejects([&] { parse(head); });
     rejects([&] { parse(first); });
     rejects([&] {
