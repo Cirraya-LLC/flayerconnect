@@ -38,6 +38,7 @@ fs::path executable() {
     const auto* name = mode == Console::gui          ? "panel/run.py"
                        : mode == Console::lab        ? "panel/experiment.py"
                        : mode == Console::dns_health ? "tools/edge_health.py"
+                       : mode == Console::metrics    ? "tools/metrics.py"
                                                      : "panel/terminal.py";
     const auto resource = fs::path("share/flayer") / name;
     auto script = bin / resource;

@@ -1,0 +1,250 @@
+"""Export the last complete FlayerConnect status report from a file or stdin."""
+
+import argparse
+import json
+import math
+import os
+import re
+import stat
+import sys
+
+WINDOW = 16 * 1024 * 1024
+LINE = 16 * 1024
+MAX_PATHS = 32
+ENDPOINT = (
+    "opened delivered duplicates packets duplicated retries unsent early_switches "
+    "peer_handoffs cache_evictions idle_probe idle_ticks probe_ms rejected invalid"
+)
+SUMMARY = {
+    "entry": ENDPOINT,
+    "exit": ENDPOINT,
+    "forward": "maps tcp udp opened rejected errors",
+    "relay": "relayed rejected bytes errors batches batch_peak",
+    "rendezvous": "registrations active relayed relay_bytes relay_limit relay_exhausted answers rejected",
+    "transit": "bytes",
+}
+HEALTH = "id enabled live standby rtt_ms loss available jitter_ms queue_bytes"
+TRAFFIC = (
+    "id tx_bytes rx_bytes exhausted quota_blocked peer_blocked tx_probe_bytes "
+    "tx_flow_bytes tx_punch_bytes rx_punch_bytes tx_payload_bytes feedback_bytes "
+    "piggybacks repair_bytes repairs probes_saved"
+)
+FLAGS = {
+    "idle_probe",
+    "relay_exhausted",
+    "enabled",
+    "live",
+    "standby",
+    "available",
+    "exhausted",
+    "quota_blocked",
+    "peer_blocked",
+    "usable",
+}
+DECIMALS = {"rtt_ms", "jitter_ms", "loss"}
+GAUGES = (
+    FLAGS
+    | DECIMALS
+    | {
+        "maps",
+        "tcp",
+        "udp",
+        "active",
+        "relay_limit",
+        "batch_peak",
+        "probe_ms",
+        "queue_bytes",
+    }
+)
+
+
+class Invalid(Exception):
+    pass
+
+
+def number(key, text):
+    if key in DECIMALS:
+        if len(text) > 32 or not re.fullmatch(
+            r"[0-9]+(?:\.[0-9]+)?(?:e[+-]?[0-9]+)?", text
+        ):
+            raise Invalid
+        value = float(text)
+        if not math.isfinite(value) or (key == "loss" and value > 1):
+            raise Invalid
+        return value
+    if not (0 < len(text) <= 20 and text.isdecimal()):
+        raise Invalid
+    value = int(text)
+    if value >= 2**64 or (key in FLAGS and value > 1):
+        raise Invalid
+    return value
+
+
+def fields(row, schema):
+    # Only known numeric fields can leave this process. Never echo a bad row.
+    names = schema.split()
+    values = {}
+    for token in row.split()[1:]:
+        key, _, text = token.partition("=")
+        if key in names:
+            if key in values:
+                raise Invalid
+            values[key] = number(key, text)
+    if len(values) != len(names):
+        raise Invalid
+    return values
+
+
+def decode(header, rows, summary):
+    match = re.fullmatch(r"snapshot version=1 role=([a-z]+)", header)
+    if not match or match[1] not in SUMMARY:
+        raise Invalid
+    role = match[1]
+    schema = SUMMARY[role]
+    if role == "relay" and " active=" in summary:
+        if " relayed=" in summary:
+            raise Invalid
+        schema = "bytes active"
+    stats = fields(summary, schema)
+    if role == "relay" and stats.get("active", 0) > 1:
+        raise Invalid
+    if len(rows) % 2 or (rows and role not in ("entry", "exit")):
+        raise Invalid
+    paths = {}
+    for health, traffic in zip(rows[::2], rows[1::2]):
+        if not health.startswith("health ") or not traffic.startswith("traffic "):
+            raise Invalid
+        path = fields(health, HEALTH)
+        usage = fields(traffic, TRAFFIC)
+        slot = path["id"]
+        if slot != usage["id"] or not 1 <= slot <= MAX_PATHS or slot in paths:
+            raise Invalid
+        path.update(usage)
+        path["usable"] = int(
+            path["enabled"]
+            and path["live"]
+            and path["available"]
+            and not (path["exhausted"] or path["quota_blocked"] or path["peer_blocked"])
+        )
+        paths[slot] = path
+    return {
+        "schema_version": 1,
+        "role": role,
+        "summary": stats,
+        "paths": [paths[i] for i in sorted(paths)],
+    }
+
+
+def read_report(stream, size=None):
+    # Keep the last committed frame and one in progress, never the session rows.
+    latest = header = None
+    left = WINDOW if size is None else size
+    while left and (raw := stream.readline(min(left, LINE + 1))):
+        left -= len(raw)
+        if len(raw) > LINE:
+            raise Invalid("input exceeds size limit")
+        if not raw.endswith(b"\n"):
+            break
+        # A writer interrupted before a newline can leave a torn frame boundary.
+        if raw.find(b"snapshot version=", 1) >= 0:
+            latest = header = None
+            continue
+        if not raw.startswith(
+            (b"ready", b"cipher=", b"snapshot", b"health", b"traffic", b"summary")
+        ):
+            continue
+        line = raw.rstrip(b"\r\n").decode("ascii", errors="replace")
+        tag = line.partition(" ")[0]
+        if line == "ready" or line.startswith("cipher="):
+            latest = header = None
+        elif tag == "snapshot":
+            header, rows = line, []
+        elif header is not None:
+            if tag in ("health", "traffic"):
+                if len(rows) >= 2 * MAX_PATHS:
+                    raise Invalid
+                rows.append(line)
+            elif tag == "summary":
+                latest = header, rows, line
+                header = None
+    if size is None and not left and stream.read(1):
+        raise Invalid("input exceeds size limit")
+    if latest is None:
+        raise Invalid("no complete snapshot")
+    return decode(*latest)
+
+
+def load(path):
+    if path == "-":
+        return read_report(sys.stdin.buffer)
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK), "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise Invalid("expected a regular file")
+        if info.st_size > WINDOW:
+            stream.seek(info.st_size - WINDOW - 1)
+            if not stream.readline(LINE + 1).endswith(b"\n"):
+                raise Invalid("input exceeds size limit")
+        # Stop at the original EOF even if the producer appends another report.
+        return read_report(stream, info.st_size - stream.tell())
+
+
+def prometheus(report):
+    for prefix, rows in (("", [report["summary"]]), ("path_", report["paths"])):
+        if not rows:
+            continue
+        for key in rows[0]:
+            if key == "id":
+                continue
+            kind = "gauge" if key in GAUGES else "counter"
+            name = {"loss": "loss_ratio", "relay_limit": "relay_limit_bytes"}.get(
+                key, key
+            )
+            if key.endswith("_ms"):
+                name = key[:-3] + "_seconds"
+            if kind == "counter":
+                name += "_total"
+            name = f"flayer_{prefix}{name}"
+            print(f"# TYPE {name} {kind}")
+            for row in rows:
+                labels = f'role="{report["role"]}"'
+                if "id" in row:
+                    labels += f',path_id="{row["id"]}"'
+                value = row[key] / 1000 if key.endswith("_ms") else row[key]
+                print(f"{name}{{{labels}}} {value}")
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        self.exit(2, "flayer metrics: invalid arguments (see --help)\n")
+
+
+def main():
+    parser = Parser(prog="flayer metrics", description=__doc__, allow_abbrev=False)
+    parser.add_argument("--binary", help=argparse.SUPPRESS)
+    parser.add_argument("--format", choices=("json", "prometheus"), default="json")
+    parser.add_argument(
+        "log",
+        metavar="LOG",
+        nargs="?",
+        default="-",
+        help="file or - for stdin (default)",
+    )
+    args = parser.parse_args()
+    try:
+        report = load(args.log)
+        if args.format == "json":
+            print(json.dumps(report, separators=(",", ":"), allow_nan=False))
+        else:
+            prometheus(report)
+    except Invalid as exc:
+        print("flayer metrics:", str(exc) or "invalid snapshot", file=sys.stderr)
+        return 1
+    except (OSError, ValueError):
+        print("flayer metrics: I/O error", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

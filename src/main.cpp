@@ -28,7 +28,10 @@ constexpr auto usage =
     "flayer gui    本机图形控制台。添加 --demo 可体验双线路故障切换\n\n"
     "Usage: flayer menu|gui [--demo | --sessions DIR | --bundle DIR | NAME=CONFIG ...] [--edit]\n"
     "       flayer keygen KEY | id KEY | check CONFIG | run CONFIG\n"
+    "       flayer --version | version [--json]\n"
+    "       flayer metrics [--format json|prometheus] [LOG|-]\n"
     "       flayer forward tcp|udp|both LISTEN TARGET [SOURCE_CIDRS]\n"
+    "              IP:PORT or IP:FIRST-LAST, brackets around IPv6 addresses\n"
     "       flayer explain CONFIG SOURCE_IP [SERVICE_ID]\n"
     "       flayer drill CONFIG SOURCE_IP [SERVICE_ID]\n"
     "       flayer lab [tcp|udp] [--mode compare|auto|economy|duplicate|adaptive|best] [--json]\n"
@@ -50,11 +53,16 @@ constexpr auto usage =
     "       flayer --cpu N COMMAND ... (Linux)\n"
     "       flayer signer PRIVATE_KEY\n"
     "       flayer grant PRIVATE_KEY SERVICE_ID REVISION EXPIRY_UNIX IDS|none\n";
-}
+} // namespace
 
 int main(int argc, char** argv) {
     using namespace flayer;
     try {
+        if (argc == 2 &&
+            (std::string_view(argv[1]) == "--version" || std::string_view(argv[1]) == "version")) {
+            std::cout << "flayer " FLAYER_VERSION "\n";
+            return 0;
+        }
         if (argc == 2 && std::string_view(argv[1]) == "--help") {
             std::cout << usage;
             return 0;
@@ -79,6 +87,19 @@ int main(int argc, char** argv) {
         if (sodium_init() < 0)
             throw std::runtime_error("libsodium initialization failed");
         const std::string_view action(argv[1]);
+        if (action == "version" && argc == 3 && std::string_view(argv[2]) == "--json") {
+            std::cout << "{\"schema_version\":1,\"version\":\"" FLAYER_VERSION "\",\"pool_https\":"
+                      << std::boolalpha << pool_https_supported()
+#ifdef FLAYER_HAVE_BPF
+                      << ",\"bpf\":true"
+#else
+                      << ",\"bpf\":false"
+#endif
+                      << ",\"udp_relay_batch\":" << fc_udp_capacity() << "}\n";
+            return 0;
+        }
+        if (action == "metrics")
+            launch_console(Console::metrics, argc, argv);
         if (action == "quota")
             return quota_command(argc, argv);
         if (action == "dns") {
@@ -241,15 +262,19 @@ int main(int argc, char** argv) {
             service = make_relay(io, cfg);
         else
             service = make_forwarder(io, cfg);
+        auto report = [&] {
+            service->flush_usage();
+            std::cout << "snapshot version=1 role=" << role_name(cfg.role) << '\n';
+            kernel.report(std::cout);
+            service->report();
+        };
         asio::signal_set updates(io, SIGHUP, SIGUSR1, SIGUSR2);
         std::function<void(Error, int)> update = [&](Error ec, int signum) {
             if (ec)
                 return;
             try {
                 if (signum == SIGUSR1) {
-                    service->flush_usage();
-                    kernel.report(std::cout);
-                    service->report();
+                    report();
                 } else if (signum == SIGUSR2 || cfg.role == Role::forward) {
                     if (direct)
                         throw std::runtime_error("no configuration file in command-line mode");
@@ -271,9 +296,7 @@ int main(int argc, char** argv) {
         updates.async_wait(update);
         std::cout << "ready\n";
         io.run();
-        service->flush_usage();
-        kernel.report(std::cout);
-        service->report();
+        report();
     } catch (const std::exception& e) {
         std::cerr << "flayer: " << e.what() << '\n';
         return 1;

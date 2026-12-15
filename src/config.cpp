@@ -27,6 +27,24 @@ UInt number(std::string_view text, std::type_identity_t<UInt> low,
 }
 
 } // namespace
+std::string_view role_name(Role role) {
+    switch (role) {
+    case Role::entry:
+        return "entry";
+    case Role::exit:
+        return "exit";
+    case Role::relay:
+        return "relay";
+    case Role::forward:
+        return "forward";
+    case Role::transit:
+        return "transit";
+    case Role::rendezvous:
+        return "rendezvous";
+    }
+    throw std::logic_error("unknown role");
+}
+
 std::string_view cipher_name(Cipher cipher) {
     switch (cipher) {
     case Cipher::xchacha20:
