@@ -80,7 +80,8 @@ void parse_line(Plan& p, const std::string& line, Deployment layout) {
         p.probes += line + "\n";
     else if (key == "rule" || key == "client-rtt-ms")
         p.policy += line + "\n";
-    else if (key == "standby" || key == "weight" || key == "limit")
+    else if (key == "standby" || key == "weight" || key == "limit" || key == "capacity" ||
+             key == "cost")
         p.paths += line + "\n";
     else if (!paired && key == "gateway" && (v.size() == 5 || v.size() == 6)) {
         if (p.gateways.size() >= max_paths || !valid_label(v[1]))

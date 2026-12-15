@@ -20,6 +20,8 @@ struct Saved {
     Time sent;
     Time due;
     Bytes body;
+    bool measurable, striped;
+    Time missing{};
 };
 
 struct Recovery {
@@ -100,7 +102,7 @@ private:
     bool can_idle() const override {
         return waiting_.empty() && !cached_ && std::ranges::all_of(flows_, [](const auto& item) {
                    const auto& f = *item.second;
-                   return f.route.policy.mode == Mode::economy && f.route.choice.primary &&
+                   return uses_feedback(f.route.policy.mode) && f.route.choice.primary &&
                           (!f.recovery || !f.recovery->batch);
                });
     }
@@ -127,6 +129,7 @@ private:
 
     void forward(DatagramFlow& f, std::span<const Byte> bytes) {
         f.last = Clock::now();
+        f.route.observe(bytes.size(), f.last);
         select(f.route, f.last);
         sent(f.route.policy.service, bytes.size());
         if (entry() && !paired()) {
@@ -231,7 +234,7 @@ private:
     }
 
     void emit(DatagramFlow& f, std::span<const Byte> bytes) {
-        const bool economy = f.route.policy.mode == Mode::economy;
+        const bool economy = uses_feedback(f.route.policy.mode);
         if (serial_ == max_datagram_index) {
             // A fresh endpoint epoch is required before reusing a serial.
             ++rejected_;
@@ -243,6 +246,7 @@ private:
             serial = datagram_serial(serial, static_cast<std::uint16_t>(h.sent + 1));
             h.sent = serial;
         }
+        PathId leg{};
         // Include the receipt in a return datagram when possible. Retain
         // the original application MTU and never reattach stale feedback
         // when replaying a cached datagram.
@@ -253,12 +257,12 @@ private:
             encode(packet, h.high);
             encode(std::span(packet).subspan(8), h.recent);
             std::ranges::copy(bytes, packet.begin() + receipt_prefix);
-            send(f.route, Kind::datagram_receipt, serial,
-                 std::span(packet).first(receipt_prefix + bytes.size()));
+            leg = send(f.route, Kind::datagram_receipt, serial,
+                       std::span(packet).first(receipt_prefix + bytes.size()));
             answered(h, Clock::now());
         } else
-            send(f.route, Kind::datagram, serial, bytes);
-        const auto path = f.route.choice.primary;
+            leg = send(f.route, Kind::datagram, serial, bytes);
+        const auto path = leg ? leg : f.route.choice.primary;
         if (!economy || !path || !has_budget(f.route.policy))
             return;
         auto& h = *f.recovery;
@@ -272,7 +276,8 @@ private:
         }
         const auto now = Clock::now();
         h.pending.push_back({serial, path, now, now + std::min(1000ms, recovery_wait(path)),
-                             Bytes(bytes.begin(), bytes.end())});
+                             Bytes(bytes.begin(), bytes.end()), leg && f.route.measure(now),
+                             f.route.choice.pool != 0});
         ++cached_;
         arm(f, h);
     }
@@ -314,6 +319,17 @@ private:
         }
         if (h.reply_at != Time{} && h.reply_at <= now)
             feedback(f, h, now);
+        // A partial bitmap shows a particular gap, not a silent leg.
+        // Never replay all subsequent data because a stripe was reordered.
+        while (!h.pending.empty() && h.pending.front().due <= now &&
+               h.pending.front().missing != Time{}) {
+            const auto& p = h.pending.front();
+            if (now - p.sent < 1s && has_budget(f.route.policy)) {
+                select(f.route, now);
+                repair(f.route, Kind::datagram, p.serial, p.body);
+            }
+            pop(h);
+        }
         if (!h.pending.empty() && h.pending.front().due <= now) {
             const auto path = h.pending.front().path;
             const bool changed = recover(f.route, path, now);
@@ -374,24 +390,44 @@ private:
             return;
         auto& f = *it->second;
         auto& h = *f.recovery;
-        if (high <= h.confirmed || high > h.sent || !(bits[0] & 1))
+        // A later copy of a bitmap can fill a hole at the same high-water mark.
+        if (high < h.confirmed || high > h.sent || !(bits[0] & 1))
             return;
         h.confirmed = high;
         const auto now = Clock::now();
-        while (!h.pending.empty() && h.pending.front().serial <= high) {
-            const auto& p = h.pending.front();
+        auto keep = h.pending.begin();
+        auto current = keep;
+        for (; current != h.pending.end() && current->serial <= high; ++current) {
+            auto& p = *current;
             const auto age = datagram_distance(high, p.serial);
+            if (age >= 64)
+                continue; // An old record is outside the authenticated bitmap.
             if (high == p.serial && path == p.path)
                 received_feedback(f.route, path);
-            // Never infer a hole outside the authenticated bitmap. A repair
-            // consumes the record even when the link fails a quota check.
-            if (age < 64 && !(bits[age / 8] & (1u << (age % 8))) && now - p.sent < 1s &&
-                allowed(f.route.policy) && has_budget(f.route.policy)) {
+            if (bits[age / 8] & (1u << (age % 8))) {
+                if (p.measurable)
+                    credited(p.path, p.body.size(), p.sent, now);
+                continue;
+            }
+            // A faster stripe can report an apparent gap every few packets.
+            // Keep just the unresolved records until a later bitmap or timeout.
+            if (p.striped && now < p.due) {
+                if (p.missing == Time{})
+                    p.missing = now;
+                if (now - p.missing < 12ms) {
+                    if (keep != current)
+                        *keep = std::move(p);
+                    ++keep;
+                    continue;
+                }
+            }
+            if (now - p.sent < 1s && allowed(f.route.policy) && has_budget(f.route.policy)) {
                 select(f.route, now);
                 repair(f.route, Kind::datagram, p.serial, p.body);
             }
-            pop(h);
         }
+        cached_ -= static_cast<std::size_t>(current - keep);
+        h.pending.erase(keep, current);
         arm(f, h);
     }
 
@@ -400,7 +436,7 @@ private:
             return receipt(message, message.serial, message.body, path);
         // Check the serial before allocating a socket or touching the target.
         const auto index =
-            message.policy.mode == Mode::economy ? datagram_index(message.serial) : message.serial;
+            uses_feedback(message.policy.mode) ? datagram_index(message.serial) : message.serial;
         if (!window_.admit(index)) {
             ++duplicates_;
             return;
@@ -430,7 +466,7 @@ private:
         }
         if (success) {
             delivered(f->route.policy.service, body.size());
-            if (message.policy.mode == Mode::economy)
+            if (uses_feedback(message.policy.mode))
                 record(*f, message.serial, path);
         } else
             ++rejected_;

@@ -77,17 +77,12 @@ Source parse_source(const std::string& network) {
 
 namespace {
 Mode mode_for(std::string_view mode) {
-    if (mode == "best")
-        return Mode::best;
-    if (mode == "duplicate")
-        return Mode::duplicate;
-    if (mode == "adaptive")
-        return Mode::adaptive;
-    if (mode == "stripe")
-        return Mode::stripe;
-    if (mode == "economy")
-        return Mode::economy;
-    throw Error("rule mode must be best, economy, duplicate, adaptive or stripe");
+    for (const auto m : {Mode::best, Mode::duplicate, Mode::adaptive, Mode::stripe, Mode::economy,
+                         Mode::automatic, Mode::game, Mode::bandwidth, Mode::stable, Mode::cost})
+        if (mode == mode_name(m))
+            return m;
+    throw Error("rule mode must be auto, game, bandwidth, stable, cost, best, economy, duplicate, "
+                "adaptive or stripe");
 }
 
 bool points_to_self(const Endpoint& local, const Endpoint& other) {
@@ -222,7 +217,7 @@ Mask Config::mask() const {
 Config read_config(std::istream& input, const std::filesystem::path& root) {
     Config c;
     Mask standby = 0;
-    std::map<PathId, unsigned> weights;
+    std::map<PathId, unsigned> weights, capacities, costs;
     std::map<PathId, std::uint64_t> limits;
     PoolTrust pool;
     std::set<std::string> fields;
@@ -240,8 +235,9 @@ Config read_config(std::istream& input, const std::filesystem::path& root) {
             const auto count = args.size();
             if (key != "path" && key != "via" && key != "punch" && key != "limit" &&
                 key != "uplink" && key != "quota" && key != "weight" && key != "carrier" &&
-                key != "carrier-file" && key != "rule" && key != "service" && key != "map" &&
-                key != "pool-source" && !fields.insert(key).second)
+                key != "capacity" && key != "cost" && key != "carrier-file" && key != "rule" &&
+                key != "service" && key != "map" && key != "pool-source" &&
+                !fields.insert(key).second)
                 throw Error("repeated option");
             if (key == "kernel" && count == 1) {
                 if (args[0] == "auto")
@@ -325,11 +321,14 @@ Config read_config(std::istream& input, const std::filesystem::path& root) {
                     punch.refresh = Millis{number(args[3], 250, 30000)};
                 if (!c.punches.emplace(id, std::move(punch)).second)
                     throw Error("duplicate punch");
-            } else if (key == "weight" && count == 2) {
-                if (!weights
-                         .emplace(number<PathId>(args[0], 1, max_paths), number(args[1], 1, 1000))
-                         .second)
-                    throw Error("duplicate weight");
+            } else if ((key == "weight" || key == "capacity" || key == "cost") && count == 2) {
+                auto& values = key == "weight" ? weights : key == "capacity" ? capacities : costs;
+                const auto high = key == "weight"     ? 1000u
+                                  : key == "capacity" ? 1000000000u
+                                                      : 1000000u;
+                const auto value = number<unsigned>(args[1], key == "cost" ? 0u : 1u, high);
+                if (!values.emplace(number<PathId>(args[0], 1, max_paths), value).second)
+                    throw Error("duplicate " + key);
             } else if (key == "path" && count >= 4 && count <= 6) {
                 const auto id = static_cast<PathId>(number(args[0], 1, max_paths));
                 if (bit(id) & c.mask())
@@ -509,9 +508,9 @@ Config read_config(std::istream& input, const std::filesystem::path& root) {
                     name != "pool-interval" && name != "pool-ca" && name != "measure-key" &&
                     name != "measure-ms" && name != "access-key")
                     throw Error("invalid transit directive");
-            if (c.self.empty() || !limits.empty() || !weights.empty() || !c.carriers.empty() ||
-                !c.carrier_files.empty() || !c.rules.empty() || !c.services.empty() ||
-                !c.direct.mappings.empty())
+            if (c.self.empty() || !limits.empty() || !weights.empty() || !costs.empty() ||
+                !capacities.empty() || !c.carriers.empty() || !c.carrier_files.empty() ||
+                !c.rules.empty() || !c.services.empty() || !c.direct.mappings.empty())
                 throw Error("transit expects only its mesh and local identity");
         } else if (!c.self.empty() || !c.identity.empty())
             throw Error("only a transit node may declare self and identity-file");
@@ -564,9 +563,15 @@ Config read_config(std::istream& input, const std::filesystem::path& root) {
         }
         if (auto weight = weights.extract(link.path.id); !weight.empty())
             link.path.weight = weight.mapped();
+        if (auto value = capacities.extract(link.path.id); !value.empty())
+            link.path.capacity_kbps = value.mapped();
+        if (auto value = costs.extract(link.path.id); !value.empty())
+            link.path.cost = value.mapped();
     }
     if (!weights.empty() || !limits.empty())
         throw Error("weight or limit refers to an unknown path");
+    if (!capacities.empty() || !costs.empty())
+        throw Error("capacity or cost refers to an unknown path");
     if ((!c.carriers.empty() || !c.carrier_files.empty() || c.client_rtt_ms) &&
         c.role != Role::entry)
         throw Error("carrier rules and client measurements require an entry");

@@ -87,6 +87,15 @@ void Forwarder::sent(ServiceId id, std::size_t bytes) {
     ports_.at(id).sent += bytes;
 }
 
+void Forwarder::credited(PathId id, std::size_t bytes, Time sent, Time now) {
+    const auto i = table_.index(id);
+    auto& usage = usage_[i];
+    if (paths_[i].live && sent >= usage.reset && usage.delivery.confirm(bytes, sent, now)) {
+        paths_[i].goodput_kbps = usage.delivery.rate(now);
+        rank_dirty_ = true;
+    }
+}
+
 void Forwarder::change_link(std::size_t i, const Link& link, Mask active) {
     auto& original = cfg_.links[i];
     if (link.bind == original.bind && link.peer == original.peer &&
@@ -233,6 +242,8 @@ void Forwarder::reconfigure(Config&& next) {
         paths_[i].penalty_ms = link.path.penalty_ms;
         paths_[i].standby = link.path.standby;
         paths_[i].weight = link.path.weight;
+        paths_[i].capacity_kbps = link.path.capacity_kbps;
+        paths_[i].cost = link.path.cost;
         paths_[i].preference_ms = link.path.preference_ms;
         paths_[i].segment_penalty_ms = paths_[i].segment_loss = 0;
         const auto old = cfg_.links[i].tx_limit;
@@ -319,6 +330,10 @@ void Forwarder::down(std::size_t i) {
             wake_probes();
     }
     health_[i].down(path);
+    path.goodput_kbps = 0;
+    path.queue_bytes = 0;
+    usage_[i].delivery = {};
+    usage_[i].reset = Clock::now();
     rank_dirty_ = true;
 }
 
@@ -477,14 +492,14 @@ bool Forwarder::room(std::size_t i, std::size_t size) {
     return true;
 }
 
-bool Forwarder::transmit(std::size_t i, const Frame& frame, std::span<const Byte> data,
-                         bool repair) {
+bool Forwarder::transmit(std::size_t i, const Frame& frame, std::span<const Byte> data, bool repair,
+                         Priority priority) {
     const auto size = wire_bytes(overhead + data.size()) + links_[i]->extra();
     if (!room(i, size) || !claim(i, size, 0))
         return false;
     auto packet = buffers_.acquire(size - links_[i]->extra());
     codec_.seal_into(paths_[i].id, frame, data, packet, cfg_.outer() == Protocol::tcp);
-    if (!links_[i]->send(std::move(packet))) {
+    if (!links_[i]->send(std::move(packet), priority)) {
         if (auto* q = quotas_[paths_[i].id])
             q->refund(size);
         return false;
@@ -552,6 +567,16 @@ void Forwarder::heartbeat() {
                     !(peer_paused_ & bit(id)) && room(i, 0))
                     links_[i]->maintain(now);
             }
+        }
+    }
+    for (std::size_t i = 0; i < paths_.size(); ++i) {
+        auto& path = paths_[i];
+        const auto queued = links_[i]->queued_bytes();
+        const auto speed = usage_[i].delivery.rate(now);
+        if (queued != path.queue_bytes || speed != path.goodput_kbps) {
+            path.queue_bytes = queued;
+            path.goodput_kbps = speed;
+            rank_dirty_ = true;
         }
     }
     // Never slow down authorization, retransmissions or flow cleanup.
@@ -635,7 +660,7 @@ void Forwarder::probe(Time now) {
         const bool sent = transmit(i, Frame{Kind::ping, local_, {}, 0, ping_, {}, {}});
         health_[i].probe(path, now, ping_, sent);
         if (was_live && !path.live) {
-            suspect_ &= ~bit(path.id);
+            down(i);
             links_[i]->lost_probes();
             std::cout << "path-down id=" << +path.id << '\n';
         }
@@ -781,10 +806,20 @@ bool Forwarder::select(Route& flow, Time now, Trigger trigger) {
         table_.rank(paths_);
         rank_dirty_ = false;
     }
-    const Choice next = flow.selector.select(table_, effective, now, overdue_);
+    const auto previous = flow.demand;
+    if (flow.policy.mode == Mode::automatic) {
+        if (flow.tracker)
+            flow.demand = flow.tracker->current(now);
+        if (flow.demand != previous)
+            ++flow.class_changes;
+    } else if (smart(flow.policy.mode))
+        flow.demand = flow.policy.mode == Mode::bandwidth ? Demand::bulk
+                      : flow.policy.mode == Mode::game    ? Demand::interactive
+                                                          : Demand::balanced;
+    const Choice next = flow.selector.select(table_, effective, now, overdue_, flow.demand);
     // One non-economy user keeps the configured cadence for shared paths.
     // Shared masks avoid a per-frame walk over large pools.
-    if (flow.policy.mode == Mode::economy) {
+    if (uses_feedback(flow.policy.mode)) {
         economical_ |= effective.allowed;
         busy_ |= next.mask();
     } else
@@ -815,6 +850,8 @@ bool Forwarder::select(Route& flow, Time now, Trigger trigger) {
             flow.reason = "offline";
         else if (paths_[i].standby)
             flow.reason = "preferred";
+        else if (previous != flow.demand)
+            flow.reason = "demand";
         else
             flow.reason = "quality";
     }
@@ -886,89 +923,82 @@ bool Forwarder::recover(Route& route, PathId delayed, Time now, Trigger trigger)
     return true;
 }
 
-void Forwarder::send(Route& route, Kind kind, std::uint64_t serial, std::span<const Byte> data,
-                     PathId reply_on, bool repair) {
-    if (route.policy.mode == Mode::stripe) {
-        // Opening, acknowledgement and close records prefer the best RTT.
-        // Charge only a selected leg, then try another on a full queue or cap.
-        Mask attempted = 0;
-        while (remote_ && (route.choice.pool & ~attempted)) {
-            const auto mask = route.choice.pool & ~attempted;
-            const auto id =
-                ((kind == Kind::data || kind == Kind::datagram) ||
-                 !(bit(route.choice.primary) & mask))
-                    ? route.selector.stripe(paths_, mask, wire_bytes(overhead + data.size()))
-                    : route.choice.primary;
-            if (!id)
-                break;
-            attempted |= bit(id);
-            const auto i = table_.index(id);
-            if (notices_)
-                notify_peer(Clock::now());
-            if (paths_[i].live &&
-                transmit(i, Frame{kind, local_, *remote_, route.id, serial, route.policy, {}},
-                         data)) {
-                ++packets_;
-                return;
-            }
-            select(route, Clock::now());
-        }
-        ++failed_;
-        return;
-    }
-    // Preflight all copies. Each failed check removes a path from consideration
-    // so the datagram crossing a budget boundary can still use another route.
-    auto mask = route.choice.mask();
-    if (route.policy.mode == Mode::economy && reply_on && reply_on == route.choice.reserve)
-        mask = bit(reply_on);
-    for (;;) {
-        bool reselect = false;
-        for (Mask b = mask; b; b &= b - 1) {
-            const auto i = table_.index(static_cast<PathId>(std::countr_zero(b) + 1));
-            if (!paths_[i].live ||
-                !room(i, wire_bytes(overhead + data.size()) + links_[i]->extra()))
-                reselect = true;
-        }
-        if (!reselect)
-            break;
-        select(route, Clock::now());
-        mask = route.choice.mask();
-    }
-    if (!remote_ || !mask) {
-        ++failed_;
-        return;
-    }
-    if (notices_)
-        notify_peer(Clock::now());
-    Frame f{kind, local_, *remote_, route.id, serial, route.policy, {}};
-    unsigned sent = 0;
-    for (Mask b = mask; b; b &= b - 1) {
-        const auto i = table_.index(static_cast<PathId>(std::countr_zero(b) + 1));
-        if (paths_[i].live && transmit(i, f, data, repair))
-            ++sent;
-    }
-    // Another local worker may claim the last bytes after preflight.
-    // Retry only when a quota actually removed a candidate. The set
-    // shrinks on each retry, even for a collection of exhausted pools.
-    Mask attempted = mask;
-    while (!sent && (mask & paused_)) {
-        select(route, Clock::now());
-        mask = route.choice.mask() & ~attempted;
+PathId Forwarder::send(Route& route, Kind kind, std::uint64_t serial, std::span<const Byte> data,
+                       PathId reply_on, bool repair) {
+    const bool payload =
+        kind == Kind::data || kind == Kind::datagram || kind == Kind::datagram_receipt;
+    const bool optimize = smart(route.policy.mode);
+    const bool urgent = kind != Kind::fin && (!payload || route.demand == Demand::interactive);
+    const auto priority = !optimize                                 ? Priority::normal
+                          : urgent                                  ? Priority::interactive
+                          : payload && route.demand == Demand::bulk ? Priority::bulk
+                                                                    : Priority::normal;
+    const auto size = wire_bytes(overhead + data.size());
+    Mask attempted = 0;
+    while (remote_) {
+        // A quota transition can change a single path into a stripe (or back).
+        // Re-evaluate the send plan on every retry and charge only actual copies.
+        const bool split = route.choice.pool != 0;
+        auto mask = route.choice.mask() & ~attempted;
+        if (!split && !attempted && uses_feedback(route.policy.mode) && reply_on &&
+            reply_on == route.choice.reserve)
+            mask = bit(reply_on);
         if (!mask)
             break;
-        attempted |= mask;
-        notify_peer(Clock::now());
-        for (Mask b = mask; b; b &= b - 1) {
-            const auto i = table_.index(static_cast<PathId>(std::countr_zero(b) + 1));
-            if (paths_[i].live && transmit(i, f, data, repair))
-                ++sent;
+        if (split) {
+            const auto preferred =
+                (optimize && (mask & bit(reply_on))) ? reply_on : route.choice.primary;
+            const auto id = ((payload && !repair) || !(bit(preferred) & mask))
+                                ? route.selector.stripe(paths_, mask, size, optimize)
+                                : preferred;
+            if (!id)
+                break;
+            mask = bit(id);
         }
+        if (notices_)
+            notify_peer(Clock::now());
+        // Preflight both copies before sending. An exhausted path can be
+        // replaced while the other copy is still eligible for this frame.
+        if (!std::has_single_bit(mask)) {
+            Mask blocked = 0;
+            for (Mask b = mask; b; b &= b - 1) {
+                const auto id = static_cast<PathId>(std::countr_zero(b) + 1);
+                const auto i = table_.index(id);
+                if (!paths_[i].live || !room(i, size + links_[i]->extra()))
+                    blocked |= bit(id);
+            }
+            if (blocked) {
+                attempted |= blocked;
+                select(route, Clock::now());
+                continue;
+            }
+        }
+        attempted |= mask;
+        Frame frame{kind, local_, *remote_, route.id, serial, route.policy, {}};
+        unsigned sent = 0;
+        PathId actual{};
+        bool retry = split;
+        for (Mask b = mask; b; b &= b - 1) {
+            const auto id = static_cast<PathId>(std::countr_zero(b) + 1);
+            const auto i = table_.index(id);
+            if (paths_[i].live && transmit(i, frame, data, repair, priority)) {
+                ++sent;
+                actual = id;
+            } else if (!eligible(id))
+                retry = true;
+        }
+        if (sent) {
+            packets_ += sent;
+            if (sent > 1)
+                ++copies_;
+            return sent == 1 ? actual : PathId{};
+        }
+        if (!retry)
+            break;
+        select(route, Clock::now());
     }
-    if (!sent)
-        ++failed_;
-    packets_ += sent;
-    if (sent > 1)
-        ++copies_;
+    ++failed_;
+    return 0;
 }
 
 void Forwarder::report_route(const Route& r, const Address& client) const {
@@ -976,10 +1006,16 @@ void Forwarder::report_route(const Route& r, const Address& client) const {
               << " mode=" << mode_name(r.policy.mode) << " main_path=" << +r.choice.primary
               << " copy_path=" << +r.choice.backup << " selected_mask=" << r.choice.mask();
     std::cout << " allowed_mask=" << (r.policy.allowed & enabled_ & ~paused_ & ~peer_paused_);
+    if (smart(r.policy.mode))
+        std::cout << " class=" << demand_name(r.demand) << " class_reason="
+                  << (r.policy.mode != Mode::automatic ? "manual"
+                      : r.tracker                      ? r.tracker->reason(Clock::now())
+                                                       : "startup")
+                  << " class_changes=" << r.class_changes;
     if (r.previous)
         std::cout << " from_path=" << +r.previous << " reason=" << r.reason
                   << " switches=" << r.switches;
-    if (r.policy.mode == Mode::economy) {
+    if (uses_feedback(r.policy.mode)) {
         std::cout << " reserve_path=" << +r.choice.reserve
                   << " recovery_ms=" << recovery_wait(r.choice.primary).count();
         if (auto remaining = r.selector.cooldown(Clock::now()); remaining.count() > 0)
@@ -1011,7 +1047,10 @@ void Forwarder::report() const {
                   << " live=" << path.live << " standby=" << path.standby
                   << " rtt_ms=" << path.rtt_ms << " loss=" << path.loss
                   << " penalty_ms=" << path.penalty_ms << " score=" << path.score()
-                  << " weight=" << path.weight << " available=" << cfg_.links[i].available;
+                  << " weight=" << path.weight << " available=" << cfg_.links[i].available
+                  << " capacity_kbps=" << path.capacity_kbps
+                  << " goodput_kbps=" << path.goodput_kbps << " cost=" << path.cost
+                  << " jitter_ms=" << path.jitter_ms << " queue_bytes=" << path.queue_bytes;
         if (cfg_.ip_pool)
             std::cout << " in_pool=" << ((*cfg_.ip_pool & bit(path.id)) != 0)
                       << " pinned=" << (cfg_.pinned_ip == path.id)

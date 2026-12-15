@@ -5,6 +5,7 @@
 #include <asio/write.hpp>
 
 #include <algorithm>
+#include <bit>
 #include <deque>
 #include <iostream>
 #include <map>
@@ -24,6 +25,7 @@ struct Segment {
     Time deadline{};
     PathId path{};
     bool requested{};
+    Time sent_at{};
 };
 
 struct Stream {
@@ -39,7 +41,7 @@ struct Stream {
     std::map<std::uint64_t, Segment> waiting;
     Time progress = Clock::now(), last_path = progress, retry{};
     Millis backoff{500};
-    std::unique_ptr<asio::steady_timer> recovery;
+    std::unique_ptr<asio::steady_timer> recovery, reorder;
     Time armed{};
     PathId reply_on{};
     std::uint64_t requested{};
@@ -142,7 +144,7 @@ private:
     bool can_idle() const override {
         return std::ranges::all_of(flows_, [](const auto& item) {
             const auto& f = *item.second;
-            return f.route.policy.mode == Mode::economy && f.route.choice.primary && f.connected &&
+            return uses_feedback(f.route.policy.mode) && f.route.choice.primary && f.connected &&
                    f.pending.empty() && !f.writing && f.waiting.empty();
         });
     }
@@ -229,10 +231,14 @@ private:
             f->retry = now + f->backoff;
         }
         auto& segment = f->pending.emplace_back(kind, ++f->tx, std::move(bytes));
+        if (kind == Kind::data)
+            f->route.observe(segment.data.size(), now);
         select(f->route, now);
-        send(f->route, segment.kind, segment.serial, segment.data);
-        if (f->route.policy.mode == Mode::economy && f->route.choice.primary) {
-            segment.path = f->route.choice.primary;
+        const auto leg = send(f->route, segment.kind, segment.serial, segment.data);
+        segment.path = leg ? leg : f->route.choice.primary;
+        if (leg && kind == Kind::data && f->route.measure(now))
+            segment.sent_at = now;
+        if (uses_feedback(f->route.policy.mode) && f->route.choice.primary) {
             if (f->route.choice.reserve ||
                 (cfg_.outer() == Protocol::udp && f->route.policy.allowed == bit(segment.path))) {
                 const auto wait = recovery_wait(segment.path);
@@ -297,6 +303,7 @@ private:
                 const auto kind = item.kind == Kind::data ? Kind::handoff : item.kind;
                 repair(stream->route, kind, item.serial, item.data);
                 item.deadline = {};
+                item.sent_at = {};
                 item.path = stream->route.choice.primary;
             }
             stream->retry =
@@ -309,16 +316,19 @@ private:
             return abort(f);
         if (f->pending.empty() || serial < f->pending.front().serial)
             return;
+        const auto now = Clock::now();
         while (!f->pending.empty() && f->pending.front().serial <= serial) {
             const auto& item = f->pending.front();
+            if (item.sent_at != Time{} && !item.requested)
+                credited(item.path, item.data.size(), item.sent_at, now);
             if (item.serial == serial && item.path == path && !item.requested)
                 received_feedback(f->route, path);
             f->pending.pop_front();
         }
-        f->progress = Clock::now();
+        f->progress = now;
         f->backoff = Millis{500};
         f->retry = f->progress + f->backoff;
-        if (f->route.policy.mode == Mode::economy)
+        if (uses_feedback(f->route.policy.mode))
             arm(f);
         if (entry())
             f->connected = true;
@@ -340,11 +350,30 @@ private:
         if (next == f->waiting.end()) {
             // One authenticated negative acknowledgement per actual hole.
             // A queued application write is not a missing packet.
-            if (f->route.policy.mode == Mode::economy && !f->waiting.empty() &&
+            if (uses_feedback(f->route.policy.mode) && !f->waiting.empty() &&
                 f->requested != f->rx + 1) {
                 f->requested = f->rx + 1;
-                select(f->route, Clock::now());
-                send(f->route, Kind::gap, f->requested, {}, f->reply_on);
+                if (f->route.policy.mode != Mode::automatic ||
+                    std::has_single_bit(f->route.policy.allowed)) {
+                    select(f->route, Clock::now());
+                    send(f->route, Kind::gap, f->requested, {}, f->reply_on);
+                    return;
+                }
+                // Auto may split this direction even if the return path is
+                // interactive. Give the slower leg a short head start before
+                // declaring a gap. Deliver an arriving segment immediately.
+                if (!f->reorder)
+                    f->reorder = std::make_unique<asio::steady_timer>(io_);
+                f->reorder->expires_after(12ms);
+                f->reorder->async_wait(
+                    [this, weak = std::weak_ptr<Stream>(f), missing = f->requested](Error ec) {
+                        const auto stream = weak.lock();
+                        if (ec || !stream || stream->closed || stream->rx + 1 != missing ||
+                            stream->waiting.contains(missing) || stream->waiting.empty())
+                            return;
+                        select(stream->route, Clock::now());
+                        send(stream->route, Kind::gap, missing, {}, stream->reply_on);
+                    });
             }
             return;
         }
@@ -457,6 +486,7 @@ private:
         closed(f->route.policy.service);
         f->closed = true;
         f->recovery.reset();
+        f->reorder.reset();
         Error ignored;
         f->socket.close(ignored);
         if (closed_.size() >= 2048)
@@ -465,6 +495,7 @@ private:
         // but release the data scheduling counters before caching the route.
         const auto id = f->route.id;
         f->route.selector.drop_credits();
+        f->route.tracker.reset();
         closed_.emplace(
             id, Closed{std::move(f->route), complete ? f->rx : 0, Clock::now() + stall_limit});
         flows_.erase(id);
@@ -481,7 +512,8 @@ private:
             if (entry())
                 sample_client(*f, cfg_.client_rtt_ms, now);
             const auto old = f->route.choice.primary;
-            const bool economy = f->route.policy.mode == Mode::economy;
+            const bool economy = uses_feedback(f->route.policy.mode);
+            const bool intelligent = smart(f->route.policy.mode);
             const bool changed =
                 select(f->route, now) && (!economy || old != f->route.choice.primary);
             if (f->route.choice.primary)
@@ -491,12 +523,22 @@ private:
                 abort(f);
                 continue;
             }
-            if (f->pending.empty() || !f->route.choice.primary || (!changed && now < f->retry))
+            if (f->pending.empty() || !f->route.choice.primary)
                 continue;
+            // A change in objective leaves packets on healthy paths in
+            // flight. An outage can affect a secondary stripe independently.
+            const bool due = now >= f->retry;
+            if (!intelligent && !changed && !due)
+                continue;
+            bool retried = false;
             for (auto& segment : f->pending) {
-                if (economy) {
-                    if (changed && segment.path == f->route.choice.primary)
+                if (intelligent) {
+                    if (!due && eligible(segment.path))
                         continue;
+                } else if (economy && changed && segment.path == f->route.choice.primary)
+                    continue;
+                segment.sent_at = {};
+                if (economy || intelligent) {
                     repair(f->route, segment.kind, segment.serial, segment.data);
                     segment.deadline = {};
                     segment.path = f->route.choice.primary;
@@ -504,7 +546,10 @@ private:
                     send(f->route, segment.kind, segment.serial, segment.data);
                     ++retries_;
                 }
+                retried = true;
             }
+            if (!retried)
+                continue;
             f->retry = now + f->backoff;
             f->backoff = std::min(f->backoff * 2, Millis{4000});
         }

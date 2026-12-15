@@ -85,7 +85,7 @@ Profile parse_profile(const std::string& raw) {
         for (std::string v; words >> v;)
             args.push_back(v);
         if (k != "rule" && k != "service" && k != "pool-source" && k != "uplink" && k != "limit" &&
-            k != "weight" && k != "standby" && seen.contains(k))
+            k != "weight" && k != "capacity" && k != "cost" && k != "standby" && seen.contains(k))
             throw Error("duplicate profile option");
         seen.insert(k);
         if (k == "group" && args.size() == 1 && valid_label(args[0]))
@@ -107,7 +107,7 @@ Profile parse_profile(const std::string& raw) {
         } else if (k == "protocol" || k == "pool-interval" || k == "measure-ms")
             p.common += line + "\n";
         else if (k == "cipher" || k == "probe-ms" || k == "idle-probe-ms" || k == "standby" ||
-                 k == "limit" || k == "weight")
+                 k == "limit" || k == "weight" || k == "capacity" || k == "cost")
             p.endpoints += line + "\n";
         else if (k == "service" && (args.size() == 2 || args.size() == 3)) {
             const auto prefix =

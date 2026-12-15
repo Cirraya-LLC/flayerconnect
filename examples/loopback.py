@@ -162,7 +162,18 @@ def main():
     parser.add_argument("target", type=int, help="port of an existing local service")
     parser.add_argument(
         "--mode",
-        choices=["best", "duplicate", "adaptive", "stripe", "economy"],
+        choices=[
+            "auto",
+            "game",
+            "bandwidth",
+            "stable",
+            "cost",
+            "best",
+            "duplicate",
+            "adaptive",
+            "stripe",
+            "economy",
+        ],
         default="duplicate",
     )
     parser.add_argument("--binary", type=Path, default=DEFAULT_BINARY)

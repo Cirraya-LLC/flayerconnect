@@ -50,9 +50,9 @@ std::set<std::string> client_files(const std::string& config) {
                                                       {"key-file", "tunnel.key"},
                                                       {"pool-ca", "pool-ca.pem"}};
     const std::set<std::string> options = {
-        "protocol",      "pool-trust",    "pool-interval", "measure-ms", "probe-ms",
-        "idle-probe-ms", "client-rtt-ms", "rule",          "cipher",     "weight",
-        "limit",         "standby",       "uplink",        "access-bind"};
+        "protocol",      "pool-trust",  "pool-interval", "measure-ms", "probe-ms", "idle-probe-ms",
+        "client-rtt-ms", "rule",        "cipher",        "weight",     "limit",    "standby",
+        "uplink",        "access-bind", "capacity",      "cost"};
     std::istringstream input(config);
     std::set<std::string> needed;
     unsigned mirrors = 0;

@@ -257,6 +257,8 @@ private:
             auto& link = next.links[i];
             link.tx_limit = cfg_.links[i].tx_limit;
             link.path.weight = cfg_.links[i].path.weight;
+            link.path.capacity_kbps = cfg_.links[i].path.capacity_kbps;
+            link.path.cost = cfg_.links[i].path.cost;
             link.path.standby |= bool(next.standby_mask & bit(link.path.id));
         }
         if (update)

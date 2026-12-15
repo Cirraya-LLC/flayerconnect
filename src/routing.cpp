@@ -1,7 +1,9 @@
 #include "routing.hpp"
+#include "demand.hpp"
 
 #include <algorithm>
 #include <bit>
+#include <cmath>
 #include <stdexcept>
 
 namespace flayer {
@@ -48,6 +50,7 @@ bool Health::reply(Path& path, Time now, std::uint64_t serial) {
         return true;
     latest_ = serial;
     last_reply_ = found->tick;
+    path.jitter_ms = path.live ? path.jitter_ms * 0.8 + std::abs(path.rtt_ms - sample) * 0.2 : 0;
     path.rtt_ms = path.live ? path.rtt_ms * 0.8 + sample * 0.2 : sample;
     path.loss *= 0.8;
     path.live = true;
@@ -101,7 +104,7 @@ void RouteTable::configure(std::span<const Path> paths) {
 }
 
 void RouteTable::rank(std::span<const Path> paths) {
-    live_ = regular_ = 0;
+    live_ = regular_ = measured_ = 0;
     order_.fill(0);
     std::array<std::pair<double, Mask>, max_paths> candidates;
     std::size_t n = 0;
@@ -116,6 +119,20 @@ void RouteTable::rank(std::span<const Path> paths) {
             regular_ |= b;
         score_[p.id - 1] = p.score();
         loss_[p.id - 1] = std::max({p.loss, p.segment_loss, p.kernel_penalty_ms > 0 ? 0.05 : 0.0});
+        const auto i = p.id - 1u;
+        cost_[i] = p.cost;
+        speed_[i] = p.speed();
+        if (p.speed())
+            measured_ |= b;
+        // Kilobits per second are also bits per millisecond. Only price
+        // the local queue once; the delay of the network is in the RTT.
+        const double queued =
+            static_cast<double>(p.queue_bytes) * 8 / (p.speed() ? p.speed() : 10000u);
+        latency_[i] = p.score() + 2 * p.jitter_ms + std::min(queued, 2000.0);
+        // Estimate completion of a sustained 2 MiB run. This is a ranking
+        // horizon, never a test payload or a data allocation.
+        bulk_[i] = p.score() + std::min(queued, 2000.0) + p.jitter_ms +
+                   (p.speed() ? (2.0 * 1024 * 1024 * 8) / p.speed() : 0.0);
         candidates[n++] = {p.score(), b};
     }
     std::ranges::sort(std::span(candidates).first(n));
@@ -159,11 +176,98 @@ void Selector::bypass(PathId id, Time now, Millis initial) {
     bypass_until_ = now + std::min(Millis{30000}, initial * (1 << repeats_));
 }
 
-Choice Selector::select(const RouteTable& table, Policy policy, Time now, Mask overdue) {
+PathId Selector::optimize(const RouteTable& t, Mask pool, Mode mode, Demand demand, Time now) {
+    const bool bulk =
+        mode == Mode::bandwidth || (mode == Mode::automatic && demand == Demand::bulk);
+    const bool changed = last_demand_ != demand;
+    last_demand_ = demand;
+    if (!bulk) {
+        learning_ = 0;
+        tried_ = 0;
+    }
+    auto score = [&](PathId id) {
+        const auto i = id - 1u;
+        if (!bulk)
+            return t.latency_[i];
+        // Cost is a relative preference, not a bill. An explicit bandwidth
+        // policy ignores it. Strict budgets and standby still apply.
+        return t.bulk_[i] + (mode == Mode::automatic ? std::min(250u, t.cost_[i]) : 0u);
+    };
+    const auto known = pool & t.measured_;
+    const Mask candidates = bulk && known ? known : pool;
+    PathId winner = 0;
+    for (auto b = candidates; b; b &= b - 1) {
+        const auto id = static_cast<PathId>(std::countr_zero(b) + 1);
+        if (!winner || (mode == Mode::cost && t.cost_[id - 1] != t.cost_[winner - 1]
+                            ? t.cost_[id - 1] < t.cost_[winner - 1]
+                            : score(id) < score(winner)))
+            winner = id;
+    }
+    // A small ping cannot discover throughput. Give an unmeasured, healthy
+    // alternative a bounded turn with real data, without sending replicas
+    // or spending a more expensive link's budget to run a speed test.
+    if (bulk && mode == Mode::automatic && known) {
+        const auto can_sample = [&](PathId id) {
+            return t.loss_[id - 1] < 0.05 && t.cost_[id - 1] <= t.cost_[winner - 1] &&
+                   t.latency_[id - 1] <= t.latency_[winner - 1] + 150;
+        };
+        if ((pool & bit(learning_)) && now < trial_until_ && can_sample(learning_))
+            return learning_;
+        const bool finished = learning_ != 0;
+        learning_ = 0;
+        if (std::popcount(tried_) < 2) {
+            for (Mask todo = pool & ~known & ~tried_; todo;) {
+                const auto id = t.best(todo);
+                todo &= ~bit(id);
+                if (!can_sample(id))
+                    continue;
+                tried_ |= bit(id);
+                learning_ = id;
+                const double ms = std::clamp(120.0 + t.latency_[id - 1] * 2, 120.0, 600.0);
+                trial_until_ = now + Millis{static_cast<Millis::rep>(ms)};
+                return id;
+            }
+        }
+        if (finished)
+            return winner;
+    }
+    // A new demand or a cheaper eligible tier is an explicit change in
+    // objective. Within the same objective, suppress transient oscillation.
+    if (!changed && (candidates & bit(primary_)) && winner != primary_ &&
+        (mode != Mode::cost || t.cost_[primary_ - 1] == t.cost_[winner - 1])) {
+        const auto old = score(primary_);
+        if (now < hold_until_ || old - score(winner) <= std::max(3.0, old * 0.12))
+            return primary_;
+    }
+    return winner;
+}
+
+Mask Selector::combine(const RouteTable& t, Mask pool, Mode mode) const {
+    Mask selected = bit(primary_);
+    const auto first = primary_ - 1u;
+    for (auto b = pool & t.overlap_[first][0]; b; b &= b - 1) {
+        const auto i = static_cast<unsigned>(std::countr_zero(b));
+        if ((selected & ~t.overlap_[i][0]) || t.loss_[i] >= 0.05)
+            continue;
+        // Do not let a distant leg hold an interactive stream behind a
+        // reordered chunk. Auto only combines comparable measured paths.
+        if (mode == Mode::automatic &&
+            (learning_ || !t.speed_[i] || !t.speed_[first] || t.speed_[i] * 2 < t.speed_[first] ||
+             t.cost_[i] > t.cost_[first] || std::abs(t.latency_[i] - t.latency_[first]) > 12))
+            continue;
+        if (t.latency_[i] > t.latency_[first] + 120)
+            continue;
+        selected |= b & (0u - b);
+    }
+    return std::has_single_bit(selected) ? 0 : selected;
+}
+
+Choice Selector::select(const RouteTable& table, Policy policy, Time now, Mask overdue,
+                        Demand demand) {
     const Mask regular = policy.allowed & table.regular_;
     Mask pool = regular ? regular : (policy.allowed & table.live_);
     Mask alternatives = pool;
-    if (policy.mode == Mode::economy) {
+    if (uses_feedback(policy.mode)) {
         const bool bypass = bypass_ && now < bypass_until_ && (pool & ~bit(bypass_));
         if (bypass)
             pool &= ~bit(bypass_);
@@ -177,12 +281,13 @@ Choice Selector::select(const RouteTable& table, Policy policy, Time now, Mask o
         if (bypass)
             pool = table.least_shared(bypass_, pool);
     }
-    auto best = table.best(pool);
-    if (!best)
+    if (!pool)
         return {};
+    auto best =
+        smart(policy.mode) ? optimize(table, pool, policy.mode, demand, now) : table.best(pool);
     // Hysteresis applies only to eligible paths. A revoked or failed path
     // never gets a grace period.
-    if (bit(primary_) & pool) {
+    if (!smart(policy.mode) && (bit(primary_) & pool)) {
         const double score = table.score_[primary_ - 1];
         if (now < hold_until_ || score - table.score_[best - 1] <= std::max(3.0, score * 0.12))
             best = primary_;
@@ -194,8 +299,19 @@ Choice Selector::select(const RouteTable& table, Policy policy, Time now, Mask o
     }
     if (table.loss_[best - 1] >= 0.05)
         protect_until_ = now + Millis{1000};
-    if (policy.mode == Mode::economy)
-        return {primary_, 0, 0, table.best(table.least_shared(primary_, alternatives))};
+    if (uses_feedback(policy.mode)) {
+        const auto reserve = table.best(table.least_shared(primary_, alternatives));
+        const bool protect = (policy.mode == Mode::game ||
+                              (policy.mode == Mode::automatic && demand == Demand::interactive)) &&
+                             table.loss_[best - 1] >= 0.05 &&
+                             (bit(reserve) & table.overlap_[best - 1][0]);
+        const auto split = policy.mode == Mode::automatic && demand == Demand::bulk
+                               ? combine(table, pool, policy.mode)
+                               : 0u;
+        return {primary_, protect ? reserve : PathId{}, split, reserve};
+    }
+    if (policy.mode == Mode::bandwidth)
+        return {primary_, 0, combine(table, pool, policy.mode)};
     if (policy.mode == Mode::stripe)
         return {primary_, 0, pool};
     if (policy.mode == Mode::best || (policy.mode == Mode::adaptive && now >= protect_until_))
@@ -203,7 +319,7 @@ Choice Selector::select(const RouteTable& table, Policy policy, Time now, Mask o
     return {primary_, table.best(pool & table.overlap_[primary_ - 1][0])};
 }
 
-PathId Selector::stripe(std::span<const Path> paths, Mask pool, std::size_t bytes) {
+PathId Selector::stripe(std::span<const Path> paths, Mask pool, std::size_t bytes, bool by_rate) {
     // Each frame earns every eligible leg its weighted share in bytes.
     // Never build up credit on a path while it is unavailable or on standby.
     if (!pool || std::has_single_bit(pool)) {
@@ -216,13 +332,23 @@ PathId Selector::stripe(std::span<const Path> paths, Mask pool, std::size_t byte
         credits_->fill(0);
     stripe_pool_ = pool;
     auto& credits = *credits_;
+    unsigned fastest = 0;
+    if (by_rate)
+        for (const auto& p : paths)
+            if (pool & bit(p.id))
+                fastest = std::max(fastest, p.speed());
     std::int64_t total = 0;
     PathId next = 0;
     for (const auto& path : paths) {
         if (!(bit(path.id) & pool))
             continue;
         auto& credit = credits[path.id - 1];
-        const auto share = static_cast<std::int64_t>(bytes) * path.weight;
+        const auto scale =
+            !fastest ? 1
+            : !path.speed()
+                ? 64
+                : std::max<std::int64_t>(1, std::int64_t{1024} * path.speed() / fastest);
+        const auto share = static_cast<std::int64_t>(bytes) * path.weight * scale;
         total += share;
         credit += share;
         if (!next || credit > credits[next - 1])

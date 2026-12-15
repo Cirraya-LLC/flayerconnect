@@ -64,7 +64,7 @@ def trial(stack, lab, mode, probe):
         "slow path held up fast delivery",
     )
     check(245 < result["slow_rtt_ms"] < 450, "unexpected backup RTT")
-    if lab.protocol == "tcp" or mode in ("duplicate", "economy"):
+    if lab.protocol == "tcp" or mode in ("duplicate", "economy", "auto"):
         check(
             result["up_missing"] == result["echo_missing"] == 0,
             "loss on protected stream",
@@ -74,11 +74,12 @@ def trial(stack, lab, mode, probe):
             result["backup_bytes"] >= result["steady_payload"] * 0.8,
             "duplicate not active",
         )
-    if mode == "economy":
+    if mode in ("economy", "auto"):
         check(
             result["backup_bytes"] < result["steady_payload"] * 0.08,
             "too much standby traffic",
         )
+    if mode == "economy":
         check(result["drop_ms"] < 135, "isolated hole was not repaired on fast path")
         check(result["gap_ms"] < 460, "slow handover")
     return result
@@ -89,7 +90,7 @@ if __name__ == "__main__":
     parser.add_argument("binary")
     parser.add_argument(
         "--mode",
-        choices=["best", "duplicate", "adaptive", "economy", "all"],
+        choices=["auto", "best", "duplicate", "adaptive", "economy", "all"],
         default="economy",
     )
     parser.add_argument("--protocol", choices=["udp", "tcp", "both"], default="both")
@@ -97,7 +98,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     for protocol in ["tcp", "udp"] if args.protocol == "both" else [args.protocol]:
         for mode in (
-            ["best", "duplicate", "adaptive", "economy"]
+            ["best", "duplicate", "adaptive", "economy", "auto"]
             if args.mode == "all"
             else [args.mode]
         ):

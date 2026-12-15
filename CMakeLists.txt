@@ -47,6 +47,7 @@ add_library(flayer_core
     src/fast.c
     src/carrier.cpp
     src/config.cpp
+    src/demand.cpp
     src/drill.cpp
     src/mesh.cpp
     src/network.cpp
@@ -89,6 +90,9 @@ if(BUILD_TESTING)
     add_executable(flayer_bench EXCLUDE_FROM_ALL tests/bench.cpp)
     target_link_libraries(flayer_bench PRIVATE flayer_core)
     add_test(NAME core COMMAND flayer_tests)
+    add_executable(flayer_demand_tests tests/demand.cpp)
+    target_link_libraries(flayer_demand_tests PRIVATE flayer_core)
+    add_test(NAME demand COMMAND flayer_demand_tests)
     add_executable(flayer_fast_tests tests/fast.c)
     target_link_libraries(flayer_fast_tests PRIVATE flayer_core)
     add_test(NAME hardware COMMAND flayer_fast_tests)
@@ -120,7 +124,7 @@ if(BUILD_TESTING)
     flayer_test(permit)
     flayer_test(expiry)
     flayer_test(concurrent)
-    foreach(scenario IN ITEMS services reconfigure restart stripe carrier mesh pool layers punch protect ciphers ip_pool)
+    foreach(scenario IN ITEMS services reconfigure restart stripe carrier mesh pool layers punch protect ciphers ip_pool auto_routing)
         foreach(protocol IN ITEMS tcp udp)
             add_test(NAME ${scenario}_${protocol}
                 COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/${scenario}.py"
@@ -138,7 +142,7 @@ if(BUILD_TESTING)
         set_tests_properties(client_${protocol} client_economy_${protocol} gateway_economy_${protocol}
                              PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
     endforeach()
-    foreach(scenario IN ITEMS direct via panel menu relay ip_quality udp_startup tunnels quotas kernel xdp publisher subscriptions recovery path_cost drill quiet local_net loopback_lab)
+    foreach(scenario IN ITEMS direct via panel menu relay ip_quality udp_startup tunnels quotas kernel xdp publisher subscriptions recovery path_cost drill quiet local_net loopback_lab auto_capacity)
         add_test(NAME ${scenario}
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/${scenario}.py"
                     "$<TARGET_FILE:flayer>")

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "wire.hpp"
+#include "output_queue.hpp"
 
 #include <asio/io_context.hpp>
 #include <asio/ip/tcp.hpp>
@@ -56,7 +56,8 @@ struct Receiver {
 class Transport {
 public:
     virtual ~Transport() = default;
-    virtual bool send(Bytes packet) = 0;
+    virtual bool send(Bytes packet, Priority priority) = 0;
+    virtual std::size_t queued_bytes() const { return 0; }
     virtual std::size_t extra() const { return 0; }
     virtual void set_peer(const Endpoint&) = 0;
     // Reserve replacement sockets before changing any live service. Discarding

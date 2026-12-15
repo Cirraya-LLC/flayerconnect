@@ -24,7 +24,27 @@ constexpr Mask bit(PathId id) {
     return id >= 1 && id <= max_paths ? Mask{1} << (id - 1) : 0;
 }
 
-enum class Mode : std::uint8_t { best = 1, duplicate, adaptive, stripe, economy };
+// These numbers are authenticated on the wire. A change in demand never
+// changes the policy, the service ID, or the set of authorized paths.
+enum class Mode : std::uint8_t {
+    best = 1,
+    duplicate,
+    adaptive,
+    stripe,
+    economy,
+    automatic,
+    game,
+    bandwidth,
+    stable,
+    cost
+};
+constexpr bool uses_feedback(Mode m) {
+    return m == Mode::economy || m == Mode::automatic || m == Mode::game || m == Mode::cost;
+}
+constexpr bool smart(Mode m) {
+    return m >= Mode::automatic && m <= Mode::cost;
+}
+enum class Demand : std::uint8_t;
 constexpr const char* mode_name(Mode mode) {
     switch (mode) {
     case Mode::best:
@@ -37,6 +57,16 @@ constexpr const char* mode_name(Mode mode) {
         return "stripe";
     case Mode::economy:
         return "economy";
+    case Mode::automatic:
+        return "auto";
+    case Mode::game:
+        return "game";
+    case Mode::bandwidth:
+        return "bandwidth";
+    case Mode::stable:
+        return "stable";
+    case Mode::cost:
+        return "cost";
     }
     return "unknown";
 }
@@ -71,6 +101,11 @@ struct Path {
     double segment_penalty_ms = 0;
     double segment_loss = 0;
     double kernel_penalty_ms = 0;
+    unsigned capacity_kbps = 0, cost = 0;
+    unsigned goodput_kbps = 0;
+    double jitter_ms = 0;
+    std::size_t queue_bytes = 0;
+    unsigned speed() const { return capacity_kbps ? capacity_kbps : goodput_kbps; }
     unsigned shared_count(const Path& other) const;
     bool independent(const Path& other) const { return shared_count(other) == 0; }
     double score() const {
@@ -127,6 +162,9 @@ private:
     alignas(128) std::array<Mask, max_paths> order_{};
     std::array<std::array<Mask, max_relay_hops + 1>, max_paths> overlap_{};
     std::array<double, max_paths> score_{}, loss_{};
+    std::array<double, max_paths> latency_{}, bulk_{};
+    std::array<unsigned, max_paths> cost_{}, speed_{};
+    Mask measured_ = 0;
     std::array<unsigned, max_paths> indices_{};
     Mask live_ = 0, regular_ = 0;
     fc_find_fn find_ = fc_rank_kernel();
@@ -134,14 +172,15 @@ private:
 
 class Selector {
 public:
-    Choice select(const RouteTable& paths, Policy policy, Time now, Mask overdue = 0);
+    Choice select(const RouteTable& paths, Policy policy, Time now, Mask overdue = 0,
+                  Demand demand = {});
     Choice select(std::span<const Path> paths, Policy policy, Time now) {
         RouteTable table;
         table.configure(paths);
         table.rank(paths);
         return select(table, policy, now);
     }
-    PathId stripe(std::span<const Path> paths, Mask pool, std::size_t bytes);
+    PathId stripe(std::span<const Path> paths, Mask pool, std::size_t bytes, bool by_rate = false);
     void bypass(PathId id, Time now, Millis initial);
     void confirmed(PathId id) {
         if (id == bypass_)
@@ -163,7 +202,13 @@ public:
     }
 
 private:
+    PathId optimize(const RouteTable&, Mask, Mode, Demand, Time);
+    Mask combine(const RouteTable&, Mask, Mode) const;
     PathId primary_ = 0, bypass_ = 0;
+    Demand last_demand_{};
+    PathId learning_ = 0;
+    Time trial_until_{};
+    Mask tried_ = 0;
     std::uint8_t repeats_ = 0;
     Mask stripe_pool_ = 0;
     Time bypass_until_{};

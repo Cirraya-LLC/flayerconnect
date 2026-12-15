@@ -125,7 +125,7 @@ public:
             punch_->maintain(now);
     }
     std::size_t extra() const override { return punch_ && punch_->relayed() ? relay_wrapper : 0; }
-    bool send(Bytes packet) override {
+    bool send(Bytes packet, Priority) override {
         if (!socket_.is_open()) {
             receiver_.buffers.recycle(std::move(packet));
             return false;
@@ -187,8 +187,7 @@ class TcpLink final : public Transport {
         Time last_received = Clock::now();
         std::array<Byte, 2> prefix{};
         Bytes input;
-        std::deque<Bytes> output;
-        std::size_t queued = 0;
+        OutputQueue output;
     };
     using Ptr = std::shared_ptr<Pipe>;
 
@@ -303,14 +302,14 @@ public:
                 start(p);
         });
     }
-    bool send(Bytes packet) override {
-        if (!pipe_ || !pipe_->connected || pipe_->queued + packet.size() > 1024 * 1024) {
+    std::size_t queued_bytes() const override { return pipe_ ? pipe_->output.bytes() : 0; }
+    bool send(Bytes packet, Priority priority) override {
+        const bool start_write = pipe_ && pipe_->output.empty();
+        if (!pipe_ || !pipe_->connected || !pipe_->output.push(std::move(packet), priority)) {
             receiver_.buffers.recycle(std::move(packet));
             return false;
         }
-        pipe_->queued += packet.size();
-        pipe_->output.push_back(std::move(packet));
-        if (pipe_->output.size() == 1)
+        if (start_write)
             write(pipe_);
         return true;
     }
@@ -372,14 +371,12 @@ private:
     }
     void write(const Ptr& p) {
         asio::async_write(p->socket, asio::buffer(p->output.front()),
-                          [this, p](Error ec, std::size_t size) {
+                          [this, p](Error ec, std::size_t) {
                               if (pipe_ != p)
                                   return;
                               if (ec)
                                   return close(p);
-                              p->queued -= size;
-                              receiver_.buffers.recycle(std::move(p->output.front()));
-                              p->output.pop_front();
+                              receiver_.buffers.recycle(p->output.complete());
                               if (!p->output.empty())
                                   write(p);
                           });

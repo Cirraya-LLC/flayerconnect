@@ -64,21 +64,21 @@ bool valid(const Frame& f, Protocol p, PathId path, bool numbered, std::size_t s
     if (numbered != (f.policy.service != 0) || (numbered && f.flow > flow_mask))
         return false;
     if (!f.flow || f.destination == Epoch{} || !(f.policy.allowed & bit(path)) ||
-        f.policy.mode < Mode::best || f.policy.mode > Mode::economy)
+        f.policy.mode < Mode::best || f.policy.mode > Mode::cost)
         return false;
-    if (f.policy.mode == Mode::economy && p == Protocol::udp && !datagram_index(f.serial))
+    if (uses_feedback(f.policy.mode) && p == Protocol::udp && !datagram_index(f.serial))
         return false;
     if (f.kind == Kind::handoff)
-        return f.policy.mode == Mode::economy && f.serial &&
+        return uses_feedback(f.policy.mode) && f.serial &&
                (p == Protocol::udp ? size <= udp_payload : size && size <= tcp_chunk);
     if (f.kind == Kind::gap || f.kind == Kind::receipt)
-        return f.policy.mode == Mode::economy && f.serial &&
+        return uses_feedback(f.policy.mode) && f.serial &&
                ((p == Protocol::tcp && f.kind == Kind::gap && !size) ||
                 (p == Protocol::udp && f.kind == Kind::receipt && size == 8));
     if (p == Protocol::udp)
         return f.serial && size <= udp_payload &&
                (f.kind == Kind::datagram ||
-                (f.kind == Kind::datagram_receipt && f.policy.mode == Mode::economy &&
+                (f.kind == Kind::datagram_receipt && uses_feedback(f.policy.mode) &&
                  size >= receipt_prefix));
     if (f.kind == Kind::data)
         return f.serial && size != 0 && size <= tcp_chunk;

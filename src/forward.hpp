@@ -1,5 +1,7 @@
 #pragma once
 
+#include "delivery.hpp"
+#include "demand.hpp"
 #include "permit.hpp"
 #include "transport.hpp"
 
@@ -14,6 +16,18 @@ struct Route {
     const char* reason = "initial";
     std::uint32_t switches = 0;
     PathId previous = 0;
+    std::unique_ptr<DemandTracker> tracker{};
+    Demand demand = Demand::interactive;
+    unsigned class_changes{};
+    void observe(std::size_t bytes, Time now) {
+        if (policy.mode != Mode::automatic && policy.mode != Mode::bandwidth)
+            return;
+        if (!tracker)
+            tracker = std::make_unique<DemandTracker>();
+        tracker->observe(bytes, now);
+    }
+    // A low-rate user should not set a speed limit for the next download.
+    bool measure(Time now) const { return tracker && tracker->current(now) == Demand::bulk; }
 };
 
 class Forwarder : public Tunnel {
@@ -45,8 +59,14 @@ protected:
         check_expiry();
         return (policy.allowed & enabled_) != 0;
     }
-    void send(Route& flow, Kind kind, std::uint64_t serial, std::span<const Byte> data = {},
-              PathId reply_on = 0, bool repair = false);
+    bool eligible(PathId id) const {
+        return (bit(id) & enabled_ & ~paused_ & ~peer_paused_) && paths_[table_.index(id)].live &&
+               !usage_[table_.index(id)].exhausted;
+    }
+    void credited(PathId path, std::size_t bytes, Time sent, Time now);
+    // A single, unambiguous send can be credited when its receipt arrives.
+    PathId send(Route& flow, Kind kind, std::uint64_t serial, std::span<const Byte> data = {},
+                PathId reply_on = 0, bool repair = false);
     Millis recovery_wait(PathId id) const;
     void received_feedback(Route& route, PathId path) {
         confirmed_ |= bit(path);
@@ -97,7 +117,7 @@ private:
     bool incoming(std::size_t index, std::span<const Byte> packet);
     void down(std::size_t index);
     bool transmit(std::size_t index, const Frame& frame, std::span<const Byte> data = {},
-                  bool repair = false);
+                  bool repair = false, Priority priority = Priority::normal);
     bool room(std::size_t index, std::size_t size);
     std::size_t wire_bytes(std::size_t size) const;
     struct Usage {
@@ -108,6 +128,8 @@ private:
         std::uint64_t verify_after{};
         Time protect_until{}, probed{};
         bool exhausted = false;
+        DeliveryRate delivery;
+        Time reset{};
     };
     struct PortUsage {
         std::uint64_t opened = 0, active = 0, sent = 0, delivered = 0;
