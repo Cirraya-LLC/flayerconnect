@@ -20,10 +20,10 @@ configuration expiry and local traffic budgets still apply.
 
 ## Priorities before a stable release
 
-1. **Make upgrades reproducible.** Exercise a previous release against the
-   candidate in both directions, including rejected mode changes, rolling
-   relay replacement and preserved local quota state. Publish the exact
-   build options, checksums and compatibility results for each release.
+1. **Make upgrades reproducible.** Run the [mixed-build checks](releasing.md#check-upgrades-and-rollback)
+   against the previous release in both directions. Extend coverage to signed
+   pool state and rejected mode changes. Publish the exact build options,
+   checksums and compatibility results for each release.
 2. **Make failure behavior measurable.** Reproduce high jitter, asymmetric
    loss, outages, queue pressure and route changes using synthetic topologies.
    Report application-level missing and duplicate records, latency

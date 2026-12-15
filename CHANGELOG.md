@@ -27,6 +27,8 @@ The development version is 0.1.0. No release date has been set.
   example and a CMake package. Library-only builds skip CLI dependencies.
 - Added the [tunnel record specification](docs/protocol.md) and known-answer
   tests. The public test nonces and keys are for fixtures only.
+- Added an optional [upgrade check](docs/releasing.md#check-upgrades-and-rollback)
+  for mixed builds, relay replacement and persisted quota state.
 - Added an Apache-2.0 [license](LICENSE), [dependency notices](THIRD_PARTY.md),
   [contribution guide](CONTRIBUTING.md), [security policy](SECURITY.md),
   CI, installation checks and [source packaging](docs/releasing.md).

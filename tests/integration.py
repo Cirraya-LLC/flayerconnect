@@ -101,6 +101,7 @@ class Child:
 class Lab:
     def __init__(self, root, protocol, binary, extra=0, *, path_count=2):
         self.binary = Path(binary).resolve()
+        self.programs = {}  # Optional per-process overrides for upgrade tests.
         self.root = Path(root)
         self.protocol = protocol
         self.kind = socket.SOCK_DGRAM if protocol == "udp" else socket.SOCK_STREAM
@@ -114,7 +115,10 @@ class Lab:
 
     def child(self, name, config):
         child = Child(
-            self.binary, self.root, name, f"protocol {self.protocol}\n{config}\n"
+            self.programs.get(name, self.binary),
+            self.root,
+            name,
+            f"protocol {self.protocol}\n{config}\n",
         )
         self.children.append(child)
         child.wait("ready")
@@ -238,6 +242,39 @@ def udp_roundtrip(client, target, payload):
     target.sendto(received, peer)
     check(client.recv(2048) == payload, "wrong reply at client")
     return peer
+
+
+@contextlib.contextmanager
+def stream(lab, target):
+    with socket.socket(socket.AF_INET, lab.kind) as client:
+        client.settimeout(6)
+        client.connect((LOCAL, lab.app))
+        if lab.protocol == "tcp":
+            server, _ = target.accept()
+            with server:
+                server.settimeout(6)
+
+                def transfer(data):
+                    client.sendall(data)
+                    check(
+                        read_exact(server, len(data)) == data, "forward stream changed"
+                    )
+                    server.sendall(data)
+                    check(
+                        read_exact(client, len(data)) == data, "return stream changed"
+                    )
+
+                yield transfer
+                expect_quiet(target)
+        else:
+            seen = set()
+
+            def exchange(data):
+                seen.add(udp_roundtrip(client, target, data))
+                check(len(seen) == 1, "UDP mapping changed")
+
+            yield exchange
+            expect_quiet(target)
 
 
 def udp_test(lab, target):

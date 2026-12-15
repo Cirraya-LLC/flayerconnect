@@ -59,6 +59,29 @@ python3 "$src/tests/installed.py" "$work/install"
 
 The last command checks the version, console commands, installed assets and
 license files from an empty working directory. It starts no network listeners.
+
+## Check upgrades and rollback
+
+When an earlier build is available, keep its executable and record the
+source revision and compiler options for both builds. Use two trusted
+executables built for the same host. Set `baseline` to the earlier executable.
+The test prints both SHA-256 digests and rejects identical binaries.
+
+```sh
+python3 "$src/tests/upgrade.py" "$baseline" "$work/install/bin/flayer"
+```
+
+The test runs on loopback with disposable keys and a temporary quota file.
+It pairs the earlier entry with the candidate exit, then swaps their roles,
+for both TCP and UDP. Each run checks that the endpoints reject an in-place
+change to plaintext, replaces one relay with the candidate and stops the
+other relay. The same TCP connection or UDP mapping must keep working.
+Both builds must agree on the usage and read a limit updated by the candidate.
+
+Record the four results alongside the digests. Call out any unsupported
+features in the baseline. This check covers the default tunnel cipher and
+the tested quota format. It does not restart a live endpoint, migrate
+production state or establish compatibility with other releases.
 Remove the temporary directory after review.
 
 ## CI and manual artifacts

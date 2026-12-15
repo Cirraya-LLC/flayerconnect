@@ -15,7 +15,7 @@ from integration import (
     Lab,
     check,
     expect_quiet,
-    read_exact,
+    stream,
     udp_roundtrip,
 )
 
@@ -110,39 +110,6 @@ def environment(protocol, *, path_count=2):
             failed = False
         finally:
             lab.cleanup(failed)
-
-
-@contextlib.contextmanager
-def stream(lab, target):
-    with socket.socket(socket.AF_INET, lab.kind) as client:
-        client.settimeout(6)
-        client.connect((LOCAL, lab.app))
-        if lab.protocol == "tcp":
-            server, _ = target.accept()
-            with server:
-                server.settimeout(6)
-
-                def transfer(data):
-                    client.sendall(data)
-                    check(
-                        read_exact(server, len(data)) == data, "forward stream changed"
-                    )
-                    server.sendall(data)
-                    check(
-                        read_exact(client, len(data)) == data, "return stream changed"
-                    )
-
-                yield transfer
-                expect_quiet(target)
-        else:
-            seen = set()
-
-            def exchange(data):
-                seen.add(udp_roundtrip(client, target, data))
-                check(len(seen) == 1, "UDP mapping changed")
-
-            yield exchange
-            expect_quiet(target)
 
 
 def path_handover(protocol):
