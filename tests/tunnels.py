@@ -39,6 +39,8 @@ def verify(binary, root, protocol):
                 "port": second,
                 "entry_port": third,
                 "weight": "1",
+                "capacity": "90000",
+                "cost": "3",
             },
         ],
         "probe": "75",
@@ -100,6 +102,16 @@ def verify(binary, root, protocol):
         create(paths=[])
         create(paths=[{**params["paths"][0], "use": "off"}])
         create(paths=[{**params["paths"][0], "weight": "0"}])
+        for key, invalid in (
+            ("capacity", "0"),
+            ("capacity", "1000000001"),
+            ("cost", "-1"),
+            ("cost", "1000001"),
+            ("cost", "1\npin 1"),
+        ):
+            create(paths=[{**params["paths"][0], key: invalid}])
+        create(policy="unknown")
+        create(policy=[])
         create(paths=[{**params["paths"][0], "domain": "a\ncipher none"}])
         create(paths=[{**params["paths"][0], "exit": "::1"}])
         create(cipher="none")
@@ -112,8 +124,36 @@ def verify(binary, root, protocol):
         bundle = root / "tunnels" / name
         check(
             Path(info["directory"]) == bundle
-            and info["cipher"] == "xchacha20-poly1305",
-            "default cipher or location",
+            and info["cipher"] == "xchacha20-poly1305"
+            and info["policy"] == "auto",
+            "default cipher, policy or location",
+        )
+        if protocol == "tcp":
+            for policy in (
+                "game",
+                "stable",
+                "bandwidth",
+                "cost",
+                "best",
+                "adaptive",
+                "stripe",
+                "duplicate",
+                "economy",
+            ):
+                label = name + "-" + policy
+                create(200, label, policy=policy)
+                saved = ui.command("tunnel-info", name=label)
+                check(saved["policy"] == policy, f"saved policy changed for {policy}")
+        for role in ("entry", "exit"):
+            text = (bundle / role / "flayer.local.conf").read_text()
+            check(
+                "capacity 2 90000\n" in text and "cost 2 3\n" in text,
+                "pair omitted hints",
+            )
+        # A manually tuned return direction must survive synchronized weight edits.
+        peer_config = bundle / "exit" / "flayer.local.conf"
+        peer_config.write_text(
+            peer_config.read_text().replace("capacity 2 90000", "capacity 2 40000")
         )
         key = (bundle / "entry" / "tunnel.key").read_bytes()
         create()
@@ -137,10 +177,10 @@ def verify(binary, root, protocol):
             ui.command("refresh", node)
             return ui.request("/api/state?node=" + quote(node))["current"]
 
-        def ready(count):
+        def ready(count, node=chosen):
             end = time.monotonic() + 5
             while time.monotonic() < end:
-                result = state()
+                result = state(node)
                 if result["live"] == count:
                     return result
                 time.sleep(0.04)
@@ -172,6 +212,40 @@ def verify(binary, root, protocol):
                 )
 
         send()
+        current = state()
+        session = current["session"][0]
+        check(
+            session["mode"] == "auto"
+            and session["class"] in {"interactive", "balanced", "bulk"}
+            and session["class_reason"]
+            in {"startup", "idle", "small", "mixed", "sustained"}
+            and session["class_changes"] >= 0
+            and session["selected_mask"],
+            "missing demand or routing data",
+        )
+        check(
+            all(
+                (session["class"] in p["classes"])
+                == bool(session["selected_mask"] & (1 << (p["id"] - 1)))
+                for p in current["paths"]
+            ),
+            "topology does not reflect the selected demand paths",
+        )
+        english = ui.request(
+            "/api/state?node=" + quote(chosen), **{"Accept-Language": "en"}
+        )["current"]
+        check(
+            any(row["item"] == "Smart routing" for row in english["diagnostics"]),
+            "untranslated demand diagnostics",
+        )
+        check(
+            all(
+                {"jitter_ms", "capacity_kbps", "goodput_kbps", "cost", "queue_bytes"}
+                <= p.keys()
+                for p in current["paths"]
+            ),
+            "missing path metrics",
+        )
 
         def adjust(current, expected=200, **extra):
             settings = {
@@ -207,13 +281,18 @@ def verify(binary, root, protocol):
         adjust(current)
         adjust(current, 409)
         changed = ready(1)
-        for n in (changed, state(other)):
+        for n, capacity in ((changed, 90000), (state(other), 40000)):
             check(
                 n["paths"][1]["pinned"] and not n["paths"][0]["enabled"],
                 "unsynchronized pin",
             )
+            check(
+                n["paths"][1]["capacity_kbps"] == capacity
+                and n["paths"][1]["cost"] == 3,
+                "pin edit replaced directional hints",
+            )
         send()
-        adjust(changed, pinned=False, in_pool=False)
+        adjust(changed, pinned=False, in_pool=False, capacity="120000", cost="1")
         single = ready(1)
         check(
             single["paths"][0]["enabled"] and not single["paths"][1]["in_pool"],
@@ -270,7 +349,10 @@ def verify(binary, root, protocol):
         replace(current, addr, 200)
         current = ready(2)
         check(
-            current["paths"][1]["weight"] == 5 and current["paths"][1]["standby"],
+            current["paths"][1]["weight"] == 5
+            and current["paths"][1]["standby"]
+            and current["paths"][1]["capacity_kbps"] == 120000
+            and state(other)["paths"][1]["cost"] == 1,
             "address change overwrote path settings",
         )
         send()
@@ -368,13 +450,39 @@ def verify(binary, root, protocol):
             (bundle / "entry" / "tunnel.key").read_bytes() == key,
             "closing deleted credentials",
         )
-        duplicate = {**params, "port": unused, "cipher": "none"}
+        # A pre-auto tunnel with no capacity or cost directives keeps its policy.
+        duplicate = {
+            **params,
+            "port": unused,
+            "cipher": "none",
+            "policy": "economy",
+            "paths": params["paths"][:1],
+        }
         ui.command(
             "tunnel-create", values=duplicate, name=name + "明文", plaintext=True
         )
         ui.command("tunnel-open", expected=409, side="both", name=name + "明文")
-        ui.command("tunnel-open", side="both", name=name + "明文", plaintext=True)
-        check(ui.request()["current"]["cipher"] == "none", "missing plaintext warning")
+        legacy = ui.command(
+            "tunnel-open", side="both", name=name + "明文", plaintext=True
+        )["name"]
+        check(ready(1, legacy)["cipher"] == "none", "missing plaintext warning")
+        if protocol == "tcp":
+            exchange(pair(stack, server, int(unused)), b"legacy")
+        else:
+            with socket.socket(type=kind) as client:
+                client.settimeout(4)
+                client.connect((LOCAL, int(unused)))
+                udp_roundtrip(client, server, b"legacy")
+        old = state(legacy)
+        session = old["session"][0]
+        check(
+            session["mode"] == "economy"
+            and "recovery_ms" in session
+            and "class" not in session
+            and not old["paths"][0]["cost"]
+            and not old["paths"][0]["capacity_kbps"],
+            "opening a legacy tunnel changed the policy or supplied new hints",
+        )
     with contextlib.ExitStack() as stack:
         ui = Session(stack, binary, "--sessions", root)
         check(

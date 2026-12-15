@@ -98,7 +98,12 @@
                   </select></label
                 >
                 <label
-                  >选路策略<select id="t-policy">
+                  >选路策略<select id="t-policy" aria-describedby="t-policy-note">
+                    <option value="auto">自动智能</option>
+                    <option value="game">游戏优先</option>
+                    <option value="bandwidth">极速带宽</option>
+                    <option value="stable">极致稳定</option>
+                    <option value="cost">最低成本</option>
                     <option value="economy">省流补发</option>
                     <option value="best">自动优选</option>
                     <option value="adaptive">自适应双发</option>
@@ -107,6 +112,7 @@
                   </select></label
                 >
               </div>
+              <p class="note" id="t-policy-note" aria-live="polite"></p>
               <p class="note" id="t-protection">加密范围为入口到出口。应用两侧沿用原协议。</p>
               <div class="t-paths">
                 <label for="t-path-list">候选线路（入口 IP → 出口 IP）</label>
@@ -293,6 +299,20 @@
                     placeholder="不限"
                 /></label>
               </div>
+              <div class="split">
+                <label
+                  >参考带宽 (kbit/s)<input
+                    name="capacity"
+                    type="number"
+                    min="1"
+                    max="1000000000"
+                    placeholder="未知"
+                /></label>
+                <label
+                  >相对成本<input name="cost" type="number" min="0" max="1000000" placeholder="0"
+                /></label>
+              </div>
+              <p class="note">选填。1 Mbit/s = 1000 kbit/s。相对成本越低，线路越便宜。</p>
               <div class="path-options">
                 <label><input name="standby" type="checkbox" /> 仅作备用</label>
                 <span id="edit-info"></span>
@@ -479,6 +499,20 @@
             >权重<input id="ip-weight" type="number" min="1" max="1000" required value="1"
           /></label>
         </div>
+        <div class="split">
+          <label
+            >参考带宽 (kbit/s)<input
+              id="ip-capacity"
+              type="number"
+              min="1"
+              max="1000000000"
+              placeholder="未知"
+          /></label>
+          <label
+            >相对成本<input id="ip-cost" type="number" min="0" max="1000000" placeholder="0"
+          /></label>
+        </div>
+        <p class="note">选填。1 Mbit/s = 1000 kbit/s。相对成本越低，线路越便宜。</p>
         <label
           >故障域<input
             id="ip-domain"
@@ -497,6 +531,7 @@
     <dialog id="t-options" aria-labelledby="options-title">
       <form id="t-options-form">
         <h2 id="options-title">隧道高级选项</h2>
+        <p class="note">客户免安装。监听可达的本机 IP，限定来源网段，客户直连该 IP 和端口。</p>
         <label
           >允许的来源网段<input
             id="t-sources"

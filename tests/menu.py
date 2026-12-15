@@ -189,6 +189,7 @@ def tunnels(binary, root):
         ui.wait("选择 [8]")
         ui.send("", app, target, "", "", "", "", "", "加密会话", "")
         ui.wait("XChaCha20-Poly1305")
+        ui.wait("自动智能")
         ui.wait("已创建私有目录")
         ui.wait("已通过探测")
         ui.send(3, "i")
@@ -198,7 +199,10 @@ def tunnels(binary, root):
         backend.settimeout(4)
         backend.sendall(b"keep")
         check(client.recv(4, socket.MSG_WAITALL) == b"keep", "new terminal tunnel")
-        ui.send(3, 1, "", 7, "-", "n", 2, "y", "y")
+        ui.send("r", 2)
+        ui.wait("发送需求")
+        ui.wait("分类变化")
+        ui.send(3, 1, "", "b", 7, 80000, 12, "-", "n", 2, "y", "y")
         ui.wait("线路设置已生效")
         client.sendall(b"same")
         check(backend.recv(4, socket.MSG_WAITALL) == b"same", "live tunnel edit")
@@ -227,6 +231,7 @@ def tunnels(binary, root):
         ui.wait("线路 1   生效中")
         ui.wait("仅发送")
         ui.wait("UTC+08:00 重置")
+        ui.wait("参考带宽 80000 kbit/s")
         ui.send("b", 1, 2, "y")
         ui.wait("已解除流量包")
         ui.send("b", 1, 2, "monthly", "1", "y")
@@ -245,10 +250,15 @@ def tunnels(binary, root):
         for role in ("entry", "exit"):
             text = (folder / role / "flayer.local.conf").read_text()
             check("pin 1\n" in text and "weight 1 7" in text, "paired changes")
+            check(
+                "capacity 1 80000\n" in text and "cost 1 12\n" in text,
+                "paired path hints",
+            )
         ui.send(0, 0, "y")
         ui.finish()
         other = Menu(stack, binary, "--sessions", root)
         other.send(9, 1, 1)
+        other.wait("选路策略  自动智能")
         other.wait("已通过探测")
         other.send(0, "y")
         other.finish()
@@ -311,12 +321,21 @@ def tunnels(binary, root):
             "",
             2,
             2,
-            "n",
+            "y",
+            1,
+            "g",
+            "",
+            "",
+            "",
+            "",
             "192.0.2.1，192.0.2.2",
             "198.51.100.1",
             24001,
             24002,
+            "b",
             5,
+            100000,
+            6,
             1,
             "shared",
             "n",
@@ -329,12 +348,20 @@ def tunnels(binary, root):
         ui.wait("已创建私有目录")
         ui.finish()
         folder = root / "tunnels" / "批量配置"
+        check(
+            "game all" in (folder / "entry" / "flayer.local.conf").read_text(),
+            "shortcut did not select gaming mode",
+        )
         for side, part in (
             ("entry", "192.0.2.2:24004 198.51.100.1:24003"),
             ("exit", "198.51.100.1:24003 192.0.2.2:24004"),
         ):
             text = (folder / side / "flayer.local.conf").read_text()
             check(part in text and "weight 2 5" in text, "wrong batch deployment")
+            check(
+                "capacity 2 100000\n" in text and "cost 2 6\n" in text,
+                "batch path hints missing",
+            )
         ui = Menu(stack, binary, "--sessions", root)
         ui.send(
             8,
@@ -375,7 +402,12 @@ def wizard(binary, root):
             1,
             1,
             3,
+            "b",
             24101,
+            30000,
+            4,
+            "-",
+            0,
             bundle,
             "y",
             "n",
@@ -394,6 +426,12 @@ def wizard(binary, root):
             "duplicate all" in (bundle / "access" / "flayer.local.conf").read_text(),
             "bad mode",
         )
+        for side in ("access", "origin"):
+            text = (bundle / side / "flayer.local.conf").read_text()
+            check(
+                "capacity 1 30000\n" in text and "cost 1 4\n" in text,
+                "gateway path hints missing",
+            )
         ui = Menu(stack, binary, "--sessions", root)
         ui.send(4)
         ui.wait("可用线路 2/2")

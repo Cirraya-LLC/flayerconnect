@@ -89,8 +89,8 @@ def late_registration(root):
 def bundle(root, app, target):
     owner = root / "owner"
     check(
-        "economy all" in (owner / "v1/entry/flayer.local.conf").read_text(),
-        "missing recovery default",
+        "auto all" in (owner / "v1/entry/flayer.local.conf").read_text(),
+        "missing smart routing default",
     )
     graph = owner / "topology.local.conf"
     previous = graph.read_text()

@@ -21,6 +21,7 @@ from monitor import Node, Problem
 
 LOCAL = "127.0.0.1"
 MODES = {
+    "auto": "自动智能",
     "economy": "省流补发",
     "duplicate": "持续双发",
     "best": "单路优选",

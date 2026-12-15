@@ -7,6 +7,18 @@ const cipherLabels = localLabels({
   "aes-256-gcm": "AES-256-GCM",
   none: "明文，仅认证",
 });
+const policyNotes = localLabels({
+  auto: "各会话按发送需求选路。交互优先低延迟，持续传输优先带宽。",
+  game: "优先低延迟、低抖动的线路。线路不稳时可短暂双发。",
+  bandwidth: "优先高吞吐线路，条件合适时可多路分流。",
+  stable: "尽量通过两条独立线路双发，会增加流量。",
+  cost: "优先使用相对成本低的线路。可在编辑线路时设置成本。",
+  economy: "平时单路发送，缺包时按需补发。",
+  best: "按线路质量选择一条主路。",
+  adaptive: "线路不稳时短暂双发。",
+  duplicate: "持续双发会增加流量。",
+  stripe: "按设置的权重在多条线路上分配流量。",
+});
 function tunnelEditor() {
   const t = (name) => byId("t-" + name);
   const ip = (name) => byId("ip-" + name);
@@ -15,12 +27,24 @@ function tunnelEditor() {
   const advanced = t("options");
   const stored = byId("stored-dialog");
   const list = t("path-list");
-  const fields = ["entry", "exit", "weight", "use", "domain", "port", "entry_port"];
+  const fields = [
+    "entry",
+    "exit",
+    "weight",
+    "use",
+    "domain",
+    "port",
+    "entry_port",
+    "capacity",
+    "cost",
+  ];
   const basic = ["listen", "port", "target", "destination", "protocol", "cipher", "policy", "pin"];
   const blank = (host) => ({
     entry: host,
     exit: host,
     weight: "1",
+    capacity: "",
+    cost: "",
     use: "auto",
     domain: "",
     port: "",
@@ -41,6 +65,7 @@ function tunnelEditor() {
     ["listen", "target"].some((id) => t(id).value.trim() && !local(t(id).value.trim()));
   const scopeNotice = () => tr("两端都在本机，跨机传输的应用数据不受隧道加密保护。请检查 IP 池。");
   function details() {
+    put("t-policy-note", policyNotes[t("policy").value]);
     const clear = t("cipher").value === "none";
     t("protection").classList.toggle("warn", clear);
     put(
@@ -217,6 +242,7 @@ function tunnelEditor() {
   };
   t("side").onchange = details;
   t("cipher").onchange = details;
+  t("policy").onchange = details;
   t("target").oninput = details;
   t("listen").oninput = details;
   function showStored(info, open) {
@@ -224,7 +250,8 @@ function tunnelEditor() {
     put("stored-title", info.name);
     put(
       "stored-summary",
-      tr`${info.protocol.toUpperCase()}　${cipherLabels[info.cipher]}　${info.paths} 条线路`,
+      tr`${info.protocol.toUpperCase()}　${cipherLabels[info.cipher]}　${info.paths} 条线路` +
+        (modes[info.policy] ? "　" + modes[info.policy] : ""),
     );
     byId("stored-location").value = info.directory;
     const choices = [];

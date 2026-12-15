@@ -314,10 +314,37 @@ async function verify(demo, root) {
       await page.waitForSelector("#tunnel-form");
       assert.equal(await page.inputValue("#language"), "en");
       await visible("Tunnel settings");
+      assert.equal(await page.inputValue("#t-policy"), "auto");
+      const policies = [
+        ["game", "游戏优先", "Gaming"],
+        ["bandwidth", "极速带宽", "High bandwidth"],
+        ["stable", "极致稳定", "Maximum stability"],
+        ["cost", "最低成本", "Lowest cost"],
+        ["economy", "省流补发", "Economy"],
+        ["best", "自动优选", "Best path"],
+        ["adaptive", "自适应双发", "Adaptive duplication"],
+        ["duplicate", "持续双发", "Always duplicate"],
+        ["stripe", "按权重分流", "Weighted split"],
+        ["auto", "自动智能", "Smart routing"],
+      ];
+      const checkPolicies = async (english) => {
+        const notes = new Set();
+        for (const [value, zh, en] of policies) {
+          await page.selectOption("#t-policy", value);
+          assert.equal(await page.textContent("#t-policy option:checked"), english ? en : zh);
+          const note = await page.innerText("#t-policy-note");
+          assert.match(note, english ? /^[^\p{Script=Han}]+$/u : /\p{Script=Han}/u, value);
+          notes.add(note);
+        }
+        assert.equal(notes.size, policies.length, "repeated policy explanation");
+      };
+      await checkPolicies(true);
       await englishView();
       await capture("tunnel-en");
       for (const width of widths) await checkWidth(width);
       await click("Add…");
+      assert.match(await page.innerText("#address-dialog"), /Capacity \(kbit\/s\)/);
+      assert.match(await page.innerText("#address-dialog"), /Relative cost/);
       await page.fill("#ip-exit", "127.0.0.1,::1");
       await page.fill("#ip-port", "65535");
       await page.locator("#address-dialog button.default").click();
@@ -327,6 +354,8 @@ async function verify(demo, root) {
         .waitFor();
       await page.keyboard.press("Escape");
       await language("zh-CN");
+      assert.match(await page.innerText("#t-policy-note"), /发送需求/);
+      await checkPolicies(false);
       await checkWidth(1280);
       await capture("tunnel");
       assert.equal(await page.inputValue("#t-cipher"), "xchacha20-poly1305");
@@ -401,7 +430,7 @@ async function verify(demo, root) {
         await visible("已删除 文件测试");
         await ready();
         await view("tunnel");
-        assert.equal(await page.inputValue("#t-policy"), "economy");
+        assert.equal(await page.inputValue("#t-policy"), "auto");
         await page.fill("#t-port", String(port));
         await page.fill("#t-destination", String(dest));
         await page.fill("#t-name", "本机双路");
@@ -432,6 +461,8 @@ async function verify(demo, root) {
         await click("填入入口");
         await click("填入出口");
         await page.fill("#ip-weight", "3");
+        await page.fill("#ip-capacity", "50000");
+        await page.fill("#ip-cost", "8");
         await page.fill("#ip-domain", "ipv6");
         await page.locator("#address-dialog button.default").click();
         await page.waitForSelector("#address-dialog", { state: "hidden" });
@@ -443,6 +474,10 @@ async function verify(demo, root) {
         assert.equal(await page.inputValue("#t-port"), String(port));
         assert.equal(await page.inputValue("#t-destination"), String(dest));
         assert.match(await page.innerText("#t-selected"), /Path 2 .*Weight 3/);
+        await click("Edit…");
+        assert.equal(await page.inputValue("#ip-capacity"), "50000");
+        assert.equal(await page.inputValue("#ip-cost"), "8");
+        await page.keyboard.press("Escape");
         await click("Advanced…");
         assert.equal(await page.inputValue("#t-probe"), "80");
         await page.keyboard.press("Escape");
@@ -469,6 +504,10 @@ async function verify(demo, root) {
         await visible("本机 127.0.0.1");
         await click("隐藏 IP");
         assert.equal(await page.locator("#path-endpoints").innerText(), "");
+        await page.locator("tr[data-id='2']").click();
+        assert.equal(await page.inputValue('[name="capacity"]'), "50000");
+        assert.equal(await page.inputValue('[name="cost"]'), "8");
+        await page.locator("tr[data-id='1']").click();
         const live = net.createConnection(port, "127.0.0.1");
         try {
           live.setTimeout(15000, () => live.destroy(new Error("tunnel timed out")));
@@ -492,6 +531,8 @@ async function verify(demo, root) {
           await ready();
           await capture("ip-active");
           assert(await page.locator('[name="partner"]').isChecked());
+          await page.fill('[name="capacity"]', "90000");
+          await page.fill('[name="cost"]', "3");
           await page.locator('[name="pinned"]').check();
           await click("应用");
           await page.locator("#confirm").click();
@@ -504,6 +545,8 @@ async function verify(demo, root) {
             document.querySelector("#title").textContent.includes("出口"),
           );
           assert(await page.locator('[name="pinned"]').isChecked());
+          assert.equal(await page.inputValue('[name="capacity"]'), "90000");
+          assert.equal(await page.inputValue('[name="cost"]'), "3");
           await page.locator('[name="pinned"]').uncheck();
           await click("应用");
           await visible("线路设置已生效");
@@ -532,14 +575,35 @@ async function verify(demo, root) {
           await click("隐藏 IP");
           await echo("replaced");
           await view("services");
-          await visible("省流补发");
+          await visible("自动智能");
+          await visible("发送需求");
+          await visible("分类变化");
           await visible("补发候选");
+          await language("en");
+          await visible("Smart routing");
+          await visible("Outbound demand");
+          await visible("Class changes");
+          assert.doesNotMatch(await page.innerText("#view"), /\p{Script=Han}/u);
           await view("traffic");
+          await visible("Outbound path metrics");
+          await visible("Goodput (kbit/s)");
+          await visible("Relative cost");
+          await visible("Repairs and acknowledgments");
+          await language("zh-CN");
+          await visible("发送方向选路指标");
+          await visible("有效吞吐 (kbit/s)");
           await visible("随包确认");
           await view("diagnosis");
-          await visible("省流补发");
+          await visible("本端发送需求");
+          await visible("补发与确认");
           await visible("最近换路");
-          await capture("economy-live");
+          await capture("auto-live");
+          await language("en");
+          await visible("Each end classifies its own traffic.");
+          await visible("Repairs and acknowledgments");
+          assert.doesNotMatch(await page.innerText("#view"), /\p{Script=Han}/u);
+          await language("zh-CN");
+          await echo("diagnosed");
           await view("paths");
           await checkWidth(320);
           await checkWidth(1280);
@@ -554,6 +618,7 @@ async function verify(demo, root) {
         await page.waitForSelector("#tunnel-form");
         await click("打开…");
         await page.waitForSelector("#stored-role");
+        assert.match(await page.innerText("#stored-summary"), /自动智能/);
         await page.selectOption("#stored-side", "entry");
         await page.locator("#stored-start").click();
         await page.waitForSelector("#ip-options");
@@ -568,7 +633,7 @@ async function verify(demo, root) {
       "OK",
       demo
         ? "two gateways, live path editing, topology, samples and keyboard"
-        : "saved mappings, default encryption, IP picker, live pin, identical TCP connection, reopen",
+        : "saved mappings, default encryption, bilingual policies, live hints, same TCP flow, reopen",
       "12 widths, no external requests",
     );
   } finally {

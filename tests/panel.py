@@ -123,9 +123,35 @@ class Session:
 def demo(binary):
     with contextlib.ExitStack() as stack:
         ui = Session(stack, binary, "--demo")
-        check("FlayerConnect" in ui.request("/", Authorization=""), "no public shell")
-        check("api/" in ui.request("/app.js"), "missing JS")
-        check("setupLanguage" in ui.request("/i18n.js"), "missing language support")
+        shell = ui.request("/", Authorization="")
+        app = ui.request("/app.js")
+        labels = ui.request("/i18n.js")
+        check("FlayerConnect" in shell, "no public shell")
+        check("api/" in app, "missing JS")
+        check("setupLanguage" in labels, "missing language support")
+        policy = shell.split('id="t-policy"', 1)[1].split("</select>", 1)[0]
+        check(
+            policy.split("<option", 1)[1].startswith(' value="auto"'),
+            "unexpected GUI default",
+        )
+        for mode, title in (
+            ("auto", "自动智能"),
+            ("game", "游戏优先"),
+            ("bandwidth", "极速带宽"),
+            ("stable", "极致稳定"),
+            ("cost", "最低成本"),
+        ):
+            check(
+                f'value="{mode}">{title}<' in policy
+                and title in app
+                and title in labels,
+                f"missing GUI labels for {mode}",
+            )
+        for key in ("capacity", "cost"):
+            check(
+                f'id="ip-{key}"' in shell and f'name="{key}"' in shell,
+                "path hint input missing",
+            )
         ui.request("/translations.py", 404)
         english = {"Accept-Language": "en-US,en;q=0.9"}
         error = ui.request(
@@ -205,6 +231,9 @@ path 1 west {LOCAL}:{left} {LOCAL}:{peer1} 25 999999 # preserve
 path 2 east {LOCAL}:{right} {LOCAL}:{peer2} # keep
 standby 1,2
 weight 1 10
+capacity 1 50000 # keep capacity
+cost 1 24
+cost 2 12
 rule {LOCAL}/32 stripe all
 """
         path.write_text(baseline)
@@ -224,6 +253,10 @@ rule {LOCAL}/32 stripe all
 
         change({**settings, "weight": "1\nrule"}, 409)
         change({**settings, "limit": "18446744073709551616"}, 409)
+        change({**settings, "capacity": "0"}, 409)
+        change({**settings, "capacity": "1000000001"}, 409)
+        change({**settings, "cost": "1000001"}, 409)
+        change({**settings, "cost": "0\nrule"}, 409)
         check(path.read_text() == baseline, "invalid edit changed file")
         original_conf = path.with_suffix(".original")
         path.rename(original_conf)
@@ -245,6 +278,12 @@ rule {LOCAL}/32 stripe all
         )
         check(first["limit"] == "0", "zero byte limit was lost")
         check(
+            first["capacity_kbps"] == 50000
+            and first["cost"] == 24
+            and "capacity 1 50000 # keep capacity" in path.read_text(),
+            "unrelated edit replaced path hints",
+        )
+        check(
             second["standby"] and not first["standby"],
             "standby mask changed other path",
         )
@@ -254,16 +293,33 @@ rule {LOCAL}/32 stripe all
         )
         change(settings, 409)
         revision = current["revision"]
-        change({**settings, "limit": None}, 200)
+        change(
+            {**settings, "limit": None, "capacity": "1000000000", "cost": "1000000"},
+            200,
+        )
+        first = ui.request()["current"]["paths"][0]
         check(
-            ui.request()["current"]["paths"][0]["exhausted"] == 0, "limit did not clear"
+            first["exhausted"] == 0
+            and first["capacity_kbps"] == 1000000000
+            and first["cost"] == 1000000,
+            "limit did not clear or path hints did not update",
         )
         revision = ui.request()["current"]["revision"]
-        change({**settings, "limit": "18446744073709551615"}, 200)
+        change(
+            {**settings, "limit": "18446744073709551615", "capacity": "", "cost": None},
+            200,
+        )
         maximum = ui.request()["current"]
         check(
             maximum["paths"][0]["limit"] == "18446744073709551615",
             "byte limit lost precision",
+        )
+        check(
+            maximum["paths"][0]["capacity_kbps"] == 0
+            and maximum["paths"][0]["cost"] == 0
+            and maximum["paths"][1]["cost"] == 12
+            and "# keep capacity" in path.read_text(),
+            "clearing path hints changed the other path or dropped a comment",
         )
         revision = maximum["revision"]
         external = path.read_text() + "# external\n"

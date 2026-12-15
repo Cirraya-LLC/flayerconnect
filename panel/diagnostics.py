@@ -14,6 +14,7 @@ REASON = {
     "policy": "授权或 IP 策略变更",
     "preferred": "优先使用普通线路",
     "quality": "线路评分或优先级变化",
+    "demand": "发送需求变化",
     "restored": "线路恢复可用",
 }
 LEVEL = {"error": "需处理", "warn": "留意", "info": "信息", "good": "正常"}
@@ -422,13 +423,27 @@ def diagnose(node, now=None, tr=str):
             tr("故障域"),
             description + tr("同一机房或同一中继失效时，可能一起离线。"),
         )
-    if any(s["mode"] == "economy" for s in sessions):
+    demand = Counter(
+        s["class"] for s in sessions if s["mode"] == "auto" and "class" in s
+    )
+    if demand:
+        add(
+            "info",
+            tr("自动智能"),
+            tr(
+                "本端发送需求为交互 {0} 个、均衡 {1} 个、大流量 {2} 个。两端分别判断。"
+            ).format(demand["interactive"], demand["balanced"], demand["bulk"]),
+        )
+    feedback_modes = {
+        s["mode"] for s in sessions if "recovery_ms" in s or s["mode"] == "economy"
+    }
+    if feedback_modes:
         repair = sum(p["repair_bytes"] for p in paths)
         feedback = sum(p["feedback_bytes"] for p in paths)
         saved = sum(p["probes_saved"] for p in paths)
         add(
             "info",
-            tr("省流补发"),
+            tr("省流补发") if feedback_modes == {"economy"} else tr("补发与确认"),
             tr("本进程累计补发 {0}，反馈 {1}，省去 {2} 次探测。").format(
                 size(repair), size(feedback), saved
             ),

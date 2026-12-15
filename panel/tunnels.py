@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 
 from budget import FILENAME
-from monitor import Problem, number, rows
+from monitor import PATH_HINTS, Problem, number, path_hints, rows
 from sessions import PARAMETERS, endpoint, mapping, session_name
 
 DEFAULT_CIPHER = "xchacha20-poly1305"
@@ -20,7 +20,19 @@ CIPHERS = {
     "none": "明文，仅认证",
 }
 SIDES = {"entry": "入口", "exit": "出口"}
-FIELDS = {"entry", "exit", "port", "entry_port", "weight", "use", "domain"}
+MODE = {
+    "auto": "自动智能",
+    "game": "游戏优先",
+    "bandwidth": "极速带宽",
+    "stable": "极致稳定",
+    "cost": "最低成本",
+    "best": "优选",
+    "adaptive": "自适应",
+    "duplicate": "双发",
+    "stripe": "分流",
+    "economy": "省流补发",
+}
+FIELDS = {"entry", "exit", "port", "entry_port", "weight", "use", "domain", *PATH_HINTS}
 # Only adjacent private key and quota files are allowed in a saved tunnel.
 DIRECTIVES = {
     "role",
@@ -31,6 +43,7 @@ DIRECTIVES = {
     "pin",
     "standby",
     "weight",
+    *PATH_HINTS,
     "path",
     "limit",
     "quota",
@@ -190,8 +203,8 @@ def manifest(values, hardware, plaintext):
         raise Problem("本机不支持 AES-256-GCM，请使用默认加密")
     if cipher == "none" and plaintext is not True:
         raise Problem("关闭加密后内容可被读取，需要明确确认")
-    policy = values.get("policy", "best")
-    if policy not in ("best", "adaptive", "duplicate", "stripe", "economy"):
+    policy = values.get("policy", "auto")
+    if not isinstance(policy, str) or policy not in MODE:
         raise Problem("请指定选路策略")
     probe = number(str(values.get("probe", "250")), 50, 5000)
     idle = number(str(values.get("idle", "10000")), probe, 60000)
@@ -252,6 +265,7 @@ def manifest(values, hardware, plaintext):
         weight = number(row.get("weight", "1"), 1, 1000)
         if weight != 1:
             lines.append(f"weight {i} {weight}")
+        lines.extend(path_hints(i, row))
         use = row.get("use", "auto")
         if use not in ("auto", "standby", "off"):
             raise Problem("请选择自动、备用或禁用")
@@ -427,11 +441,13 @@ class Tunnels:
                 or cfg["protocol"][0][0] != protocol
             ):
                 raise Problem("两端的加密方式和应用协议必须一致")
+        policies = {args[-2] for args in data.get("rule", [])}
         return {
             "name": name,
             "directory": str(root.absolute()),
             "sides": roles,
             "cipher": cipher,
             "protocol": protocol,
+            "policy": policies.pop() if len(policies) == 1 else None,
             "paths": len(data["path"]),
         }, configs

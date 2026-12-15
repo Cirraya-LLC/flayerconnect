@@ -30,11 +30,25 @@ const duration = (v) =>
 const ms = (v) => (Number.isFinite(v) ? `${Number(v).toFixed(v < 1 ? 2 : 1)} ms` : "—");
 const loss = (v) => (v > 0 && v < 0.001 ? "<0.1%" : `${(100 * (v || 0)).toFixed(1)}%`);
 const modes = localLabels({
+  auto: "自动智能",
+  game: "游戏优先",
+  bandwidth: "极速带宽",
+  stable: "极致稳定",
+  cost: "最低成本",
   best: "优选",
   duplicate: "双发",
   stripe: "分流",
   adaptive: "自适应",
   economy: "省流补发",
+});
+const demand = localLabels({ interactive: "交互", balanced: "均衡", bulk: "大流量" });
+const demandReason = localLabels({
+  startup: "等待首包",
+  idle: "暂时空闲",
+  small: "低负载",
+  mixed: "混合流量",
+  sustained: "持续传输",
+  manual: "手动策略",
 });
 const roles = localLabels({
   entry: "入口",
@@ -149,6 +163,15 @@ async function api(path, data) {
   }
 }
 
+function striped(s) {
+  return !s.copy_path && (s.selected_mask & (s.selected_mask - 1)) !== 0;
+}
+function sendingPaths(s) {
+  if (!striped(s)) return s.main_path || "—";
+  const paths = [];
+  for (let i = 0; i < 32; i++) if (s.selected_mask & (1 << i)) paths.push(i + 1);
+  return tr("分流") + " " + paths.join(", ");
+}
 function selectedAs(n, p) {
   const rows = n.session || [];
   if (p.in_pool === 0) return [tr("已排除"), "muted"];
@@ -159,7 +182,7 @@ function selectedAs(n, p) {
   if (p.exhausted) return [tr("额度用尽"), "warn"];
   if (!p.available) return [n.ip_pool ? tr("本机无此 IP") : tr("等待发现"), "muted"];
   if (!p.live) return [n.ip_pool ? tr("等待探测") : tr("离线"), "warn"];
-  if (rows.some((r) => r.mode === "stripe" && r.selected_mask & (1 << (p.id - 1))))
+  if (rows.some((r) => striped(r) && r.selected_mask & (1 << (p.id - 1))))
     return [tr("分流"), "info"];
   if (rows.some((r) => r.main_path === p.id)) return [tr("主路"), "good"];
   if (rows.some((r) => r.copy_path === p.id)) return [tr("副本"), "info"];
@@ -467,13 +490,15 @@ function services(n) {
     tr("未配置服务"),
     "compact",
   );
+  const classified = n.session?.some((s) => s.class);
   const b = table(
     tr("活跃会话"),
     [
       tr("会话"),
       tr("服务"),
       tr("策略"),
-      tr("主路"),
+      tr("发送线路"),
+      ...(classified ? [tr("发送需求"), tr("分类变化")] : []),
       tr("副本"),
       tr("补发候选"),
       tr("确认等待"),
@@ -486,7 +511,19 @@ function services(n) {
       "#" + esc(s.flow),
       s.service || tr("默认"),
       badge(modes[s.mode] || s.mode, "info"),
-      s.main_path || "—",
+      sendingPaths(s),
+      ...(classified
+        ? [
+            s.class
+              ? esc(
+                  [demand[s.class] || tr("未知"), demandReason[s.class_reason]]
+                    .filter(Boolean)
+                    .join(" · "),
+                )
+              : "—",
+            s.class_changes == null ? "—" : format(s.class_changes),
+          ]
+        : []),
       s.copy_path || "—",
       s.reserve_path || "—",
       s.recovery_ms ? s.recovery_ms + " ms" : "—",
@@ -576,12 +613,14 @@ function diagram(n, compact = false) {
   );
 }
 function pathList(n) {
+  const classified = n.paths.some((p) => p.classes?.length);
   return table(
     tr("线路"),
     [
       tr("编号"),
       tr("名称"),
       tr("用途"),
+      ...(classified ? [tr("发送需求")] : []),
       tr("时延"),
       tr("探测丢失"),
       tr("累计发送"),
@@ -593,6 +632,7 @@ function pathList(n) {
         p.id,
         `<span title="${esc(nameOf(p))}">${esc(nameOf(p))}</span>`,
         badge(use, color),
+        ...(classified ? [esc(p.classes?.map((key) => demand[key]).join(" / ") || "—")] : []),
         p.live ? ms(p.rtt_ms) : "—",
         p.available && p.enabled ? esc(loss(p.loss)) : "—",
         bytes(p.tx_bytes),
@@ -627,6 +667,8 @@ function pathForm(n, p) {
     dirty = false;
     form.elements.penalty.value = p.penalty_ms;
     form.elements.weight.value = p.weight;
+    form.elements.capacity.value = p.capacity_kbps || "";
+    form.elements.cost.value = p.cost || "";
     form.elements.limit.value = p.limit ?? "";
     form.elements.standby.checked = !!p.standby;
     form.elements.in_pool.checked = !!p.in_pool;
@@ -712,6 +754,29 @@ function chart(n) {
 
 function traffic(n) {
   const s = n.summary || {};
+  const quality = n.paths.some((p) => p.goodput_kbps != null || p.capacity_kbps || p.cost)
+    ? table(
+        tr("发送方向选路指标"),
+        [
+          tr("线路"),
+          tr("抖动"),
+          tr("发送队列"),
+          tr("有效吞吐 (kbit/s)"),
+          tr("参考带宽 (kbit/s)"),
+          tr("相对成本"),
+        ],
+        n.paths.map((p) => [
+          p.id,
+          ms(p.jitter_ms),
+          p.queue_bytes == null ? "—" : bytes(p.queue_bytes),
+          p.goodput_kbps == null ? "—" : format(p.goodput_kbps),
+          p.capacity_kbps ? format(p.capacity_kbps) : tr("未知"),
+          p.cost == null ? "—" : format(p.cost),
+        ]),
+        "",
+        "compact",
+      )
+    : "";
   const detail = n.paths.length
     ? table(
         tr("线路使用量"),
@@ -742,11 +807,12 @@ function traffic(n) {
   return (
     quotaTable(n) +
     chart(n) +
+    quality +
     detail +
     (n.paths.some((p) => p.repairs || p.feedback_bytes || p.probes_saved) ||
-    n.session?.some((s) => s.mode === "economy")
+    n.session?.some((s) => s.recovery_ms != null)
       ? table(
-          tr("省流补发（计入线路使用量）"),
+          tr("补发与确认（计入线路使用量）"),
           [
             tr("线路"),
             tr("缺包反馈"),
@@ -1251,6 +1317,11 @@ async function perform(action, target = selected, argument = "") {
       if (current.partner && values.has("partner")) params.partner = editKey.split("/")[3];
     }
     const p = current.paths.find((p) => p.id === currentId);
+    // The two directions can have different limits. Send only modified hints.
+    if (Number(values.get("capacity")) !== (p.capacity_kbps || 0))
+      params.settings.capacity = values.get("capacity") || null;
+    if (Number(values.get("cost")) !== (p.cost || 0))
+      params.settings.cost = values.get("cost") || null;
     if (
       current.ip_pool &&
       ((params.settings.pinned && !p.pinned) || (!params.settings.in_pool && p.in_pool)) &&

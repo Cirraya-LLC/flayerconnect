@@ -30,7 +30,7 @@ constexpr auto usage =
     "       flayer forward tcp|udp|both LISTEN TARGET [SOURCE_CIDRS]\n"
     "       flayer explain CONFIG SOURCE_IP [SERVICE_ID]\n"
     "       flayer drill CONFIG SOURCE_IP [SERVICE_ID]\n"
-    "       flayer lab [tcp|udp] [--mode compare|economy|duplicate|adaptive|best] [--json]\n"
+    "       flayer lab [tcp|udp] [--mode compare|auto|economy|duplicate|adaptive|best] [--json]\n"
     "       flayer quota create FILE LIMIT | update FILE [OPTIONS] | show FILE\n"
     "       flayer plan MESH_FILE\n"
     "       flayer pool init PROFILE MESH DIRECTORY | pool stage DIRECTORY MESH [REVISION]\n"

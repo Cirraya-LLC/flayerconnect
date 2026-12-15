@@ -17,11 +17,12 @@ from pathlib import Path
 from control import options, workspace
 from experiment import MEASUREMENT_NOTE
 from experiment import report as lab_report
-from monitor import Problem, number
+from monitor import PATH_HINTS, Problem, number, path_hints
 from sessions import LIMITS, endpoint, mapping, session_name
 from tunnels import (
     CIPHERS,
     DEFAULT_CIPHER,
+    MODE,
     SIDES,
     address_list,
     address_pairs,
@@ -45,12 +46,14 @@ STATUS = {
     "starting": "启动中",
     "failed": "启动或运行失败",
 }
-MODE = {
-    "best": "优选",
-    "adaptive": "自适应",
-    "duplicate": "双发",
-    "stripe": "分流",
-    "economy": "省流补发",
+DEMAND = {"interactive": "交互", "balanced": "均衡", "bulk": "大流量"}
+DEMAND_REASON = {
+    "startup": "等待首包",
+    "idle": "暂时空闲",
+    "small": "低负载",
+    "mixed": "混合流量",
+    "sustained": "持续传输",
+    "manual": "手动策略",
 }
 DEMO = {
     "access": "接入端",
@@ -138,6 +141,66 @@ def integer(label, lo, hi, default=None):
             print(f"请输入 {lo} 到 {hi} 之间的整数。")
 
 
+def choose_policy(*legacy):
+    # The existing wizards intentionally keep their original numeric shortcuts.
+    options = dict(zip("agbsc", ("auto", "game", "bandwidth", "stable", "cost")))
+    print("    ".join(f"{key} {MODE[mode]}" for key, mode in options.items()))
+    print(
+        "    ".join(
+            f"{i} {MODE.get(mode, '仅故障备用')}" for i, mode in enumerate(legacy, 1)
+        )
+    )
+    print("自动智能按会话的发送需求选择低延迟或高带宽。极致稳定尽量双发，会增加流量。")
+    options.update({str(i): mode for i, mode in enumerate(legacy, 1)})
+    return options[choice("选路", options, "a")]
+
+
+def path_number(label, lo, hi, default):
+    """Keep the usual numeric shortcut while offering optional path settings."""
+    while True:
+        raw = prompt(label + "，输入 b 可设置带宽和成本", default)
+        if raw.lower() == "b":
+            return integer(label, lo, hi, default), True
+        try:
+            return str(number(raw, lo, hi)), False
+        except Problem:
+            print(f"请输入 {lo} 到 {hi} 之间的整数。")
+
+
+def edit_hints(path=None):
+    path = path or {}
+    hints = {}
+    for key, field, label in (
+        (
+            "capacity",
+            "capacity_kbps",
+            "参考带宽 kbit/s，1 Mbit/s = 1000 kbit/s，- 表示未知",
+        ),
+        ("cost", "cost", "相对成本，越小越便宜，默认 0"),
+    ):
+        original = path.get(field, 0)
+        while True:
+            raw = prompt(label, "-" if key == "capacity" and not original else original)
+            try:
+                value = (
+                    0
+                    if key == "capacity" and raw == "-"
+                    else number(raw, *PATH_HINTS[key])
+                )
+                if value != original:
+                    hints[key] = str(value) if value else ""
+                break
+            except Problem:
+                lo, hi = PATH_HINTS[key]
+                print(f"请输入 {lo} 到 {hi} 之间的整数。")
+    return hints
+
+
+def hint_summary(capacity, cost):
+    speed = f"{capacity} kbit/s" if capacity else "未知"
+    return f"参考带宽 {speed}  相对成本 {cost or 0}"
+
+
 def address(label, default=LOCAL):
     while True:
         try:
@@ -184,7 +247,9 @@ def status(path, node):
         return "等待探测" if node["ip_pool"] else "离线"
     sessions = node.get("session", [])
     if any(
-        r["mode"] == "stripe" and r["selected_mask"] & (1 << (path["id"] - 1))
+        not r["copy_path"]
+        and r["selected_mask"].bit_count() > 1
+        and r["selected_mask"] & (1 << (path["id"] - 1))
         for r in sessions
     ):
         return "分流"
@@ -302,7 +367,9 @@ def topology(state):
             else:
                 chain = "入口 → " + safe(p.get("domain", "线路")) + " → 出口"
             fixed = "（固定）" if p.get("pinned") else ""
-            print(f"  {line}. {status(p, n)}{fixed}  {chain}")
+            classes = " / ".join(DEMAND[c] for c in p.get("classes", []))
+            use = status(p, n) + fixed + (f" · {classes}" if classes else "")
+            print(f"  {line}. {use}  {chain}")
             if p["live"]:
                 print(
                     f"     往返 {p['rtt_ms']:.2f} ms   探测丢失 {p['loss']:.1%}   已发送 {amount(p['tx_bytes'])}"
@@ -354,10 +421,23 @@ def services(n):
             ",".join(str(i + 1) for i in range(32) if s["selected_mask"] & (1 << i))
             or "无"
         )
-        print(
-            f"  会话 {s['flow']}  服务 {s['service'] or '默认'}  {mode}  使用线路 {paths}"
+        method = (
+            "双发"
+            if s["copy_path"]
+            else "分流"
+            if s["selected_mask"].bit_count() > 1
+            else "使用"
         )
-        if s.get("mode") == "economy":
+        print(
+            f"  会话 {s['flow']}  服务 {s['service'] or '默认'}  {mode}  {method}线路 {paths}"
+        )
+        if "class" in s:
+            demand = DEMAND.get(s["class"], "未知")
+            reason = DEMAND_REASON.get(s.get("class_reason"), "未知")
+            print(
+                f"    发送需求 {demand}（{reason}）  分类变化 {s.get('class_changes', 0)} 次"
+            )
+        if "recovery_ms" in s:
             reserve = s.get("reserve_path") or "无"
             print(f"    补发候选 {reserve}  确认等待 {s['recovery_ms']} ms")
             if s.get("cooldown_ms"):
@@ -568,6 +648,15 @@ def traffic(n):
         print(
             f"线路 {p['id']}  已发 {amount(p['tx_bytes'])} / {amount(p.get('limit'))}  已收 {amount(p['rx_bytes'])}"
         )
+        if "goodput_kbps" in p or p.get("capacity_kbps") or p.get("cost"):
+            print(
+                f"  发送有效吞吐 {p.get('goodput_kbps', '—')} kbit/s  "
+                + hint_summary(p.get("capacity_kbps"), p.get("cost"))
+            )
+            if "jitter_ms" in p and "queue_bytes" in p:
+                print(
+                    f"  抖动 {p['jitter_ms']:.2f} ms  发送队列 {amount(p['queue_bytes'])}"
+                )
         print(
             f"  探测 {amount(p['tx_probe_bytes'])}  登记 {amount(p['tx_punch_bytes'])}  业务封装 {amount(p['tx_flow_bytes'])}  载荷 {amount(p['tx_payload_bytes'])}"
         )
@@ -795,7 +884,10 @@ def change_path(console, n):
     print(
         f"线路 {p['id']}  惩罚 {p['penalty_ms']} ms  权重 {p['weight']}  已用 {p['tx_bytes']} B / {p.get('limit', '不限')}"
     )
-    print("仅作备用" if p["standby"] else "普通线路")
+    print(
+        "仅作备用" if p["standby"] else "普通线路",
+        hint_summary(p.get("capacity_kbps"), p.get("cost")),
+    )
     if not n["edit"]:
         print(
             "该线路由组网文件管理。"
@@ -803,10 +895,11 @@ def change_path(console, n):
             else "当前为只读，重新启动菜单时加 --edit 可编辑手工线路。"
         )
         return
-    cost = integer("惩罚毫秒数，越大越不优先", 0, 60000, p["penalty_ms"])
-    weight = integer(
+    penalty = integer("惩罚毫秒数，越大越不优先", 0, 60000, p["penalty_ms"])
+    weight, custom = path_number(
         "优选和分流权重" if n["ip_pool"] else "分流时的相对权重", 1, 1000, p["weight"]
     )
+    hints = edit_hints(p) if custom else {}
     raw = prompt("累计发送上限，单位 B。- 表示不限，0 表示停发", p.get("limit", "-"))
     limit = None if raw == "-" else str(number(raw, 0, 2**64 - 1))
     standby = yes("仅在普通线路全部不可用时启用？", bool(p["standby"]))
@@ -825,8 +918,15 @@ def change_path(console, n):
     if limit is not None and int(limit) <= p["tx_bytes"]:
         print("上限已达到，应用后会停止这条线路的发送和探测。")
     print(
-        f"惩罚 {cost} ms　权重 {weight}　上限 {amount(limit)}　{'仅作备用' if standby else '普通线路'}"
+        f"惩罚 {penalty} ms　权重 {weight}　上限 {amount(limit)}　{'仅作备用' if standby else '普通线路'}"
     )
+    if hints:
+        print(
+            hint_summary(
+                hints.get("capacity", p.get("capacity_kbps")),
+                hints.get("cost", p.get("cost")),
+            )
+        )
     if yes("写入本机配置并立即应用？"):
         console.action(
             {
@@ -836,10 +936,11 @@ def change_path(console, n):
                 **partner,
                 "settings": {
                     "id": p["id"],
-                    "penalty": cost,
+                    "penalty": penalty,
                     "weight": weight,
                     "limit": limit,
                     "standby": standby,
+                    **hints,
                     **options,
                 },
             }
@@ -1203,7 +1304,8 @@ def pool_wizard(console, protocol, remote):
             if protocol == "udp"
             else ""
         )
-        weight = integer("权重，越大越优先", 1, 1000, 1)
+        weight, custom = path_number("权重，越大越优先", 1, 1000, 1)
+        hints = edit_hints() if custom else {}
         use = {"1": "auto", "2": "standby", "3": "off"}[
             choice("1 自动    2 只作备用    3 排除并停止探测", list("123"), "1")
         ]
@@ -1214,7 +1316,9 @@ def pool_wizard(console, protocol, remote):
                 print(
                     f"  {len(paths) + 1}  {endpoint(item['entry'], item['entry_port'] or 0)} → {endpoint(item['exit'], item['port'])}"
                 )
-            paths.append({**item, "weight": weight, "use": use, "domain": domain})
+            paths.append(
+                {**item, "weight": weight, "use": use, "domain": domain, **hints}
+            )
         if len(paths) == 32 or not yes("继续添加 IP 线路？"):
             break
     enabled = [str(i) for i, p in enumerate(paths, 1) if p["use"] != "off"]
@@ -1275,6 +1379,8 @@ def saved_tunnel(console):
     print(
         f"{name}   {info['protocol'].upper()}   {CIPHERS[info['cipher']]}   {info['paths']} 条线路"
     )
+    if info.get("policy") in MODE:
+        print("选路策略  " + MODE[info["policy"]])
     print("私有目录  " + safe(info["directory"]))
     options = {}
     if len(info["sides"]) == 2:
@@ -1290,6 +1396,7 @@ def saved_tunnel(console):
 
 def new_tunnel(console):
     print("\n新建隧道   入口 → 加密线路 → 出口 → 目标服务")
+    print("客户免安装时，选择自定义设置，填写客户可达的入口 IP 和允许的来源网段。")
     port = integer("应用连接的本地端口", 1, 65535)
     dest = integer("出口侧目标服务端口", 1, 65535)
     target = address("出口侧目标 IP")
@@ -1304,27 +1411,20 @@ def new_tunnel(console):
         "destination": dest,
         "sources": "",
         "cipher": DEFAULT_CIPHER,
-        "policy": "economy",
+        "policy": "auto",
     }
     if custom:
         values["cipher"] = choose_cipher(console.binary)
-        values["policy"] = list(MODE)[
-            int(
-                choice(
-                    "1 自动优选   2 自适应   3 双发   4 分流   5 省流补发",
-                    list("12345"),
-                    "5",
-                )
-            )
-            - 1
-        ]
+        values["policy"] = choose_policy(
+            "best", "adaptive", "duplicate", "stripe", "economy"
+        )
         values["listen"] = address("入口监听 IP")
         values["sources"] = prompt("允许的来源网段，回环可留空，多个用逗号分隔")
         values["probe"] = integer("探测间隔，毫秒", 50, 5000, 250)
         values["idle"] = integer(
             "空闲探测间隔，毫秒", int(values["probe"]), 60000, 10000
         )
-    if remote or yes("手动设置 IP 池、权重或固定线路？"):
+    if remote or yes("手动设置 IP 池、权重、带宽、成本或固定线路？"):
         values["paths"], values["pin"] = pool_wizard(console, protocol, remote)
     else:
         values["paths"] = [{"entry": LOCAL, "exit": LOCAL, "port": ""}]
@@ -1336,6 +1436,8 @@ def new_tunnel(console):
         f"{CIPHERS[values['cipher']]}   {MODE[values['policy']]}   {len(values['paths'])} 条线路"
     )
     print("隧道的范围是入口到出口。应用到入口、出口到目标沿用原协议。")
+    if not ipaddress.ip_address(values["listen"]).is_loopback:
+        print("允许的客户可直接连接 " + endpoint(values["listen"], port))
     key = choice(
         "1 创建并启动两端    2 启动入口    3 启动出口    4 只生成配置    0 取消",
         list("12340"),
@@ -1383,14 +1485,10 @@ def protected_wizard(binary):
     cipher = choose_cipher(binary)
     if cipher == "none" and not yes("两层流量都会明文传输，仍要关闭加密？"):
         return
-    policy = choice(
-        "1 自动优选   2 自适应   3 双发   4 分流   5 仅故障备用   6 省流补发",
-        list("123456"),
-        "6",
+    policy = choose_policy(
+        "best", "adaptive", "duplicate", "stripe", "standby", "economy"
     )
-    mode = ("best", "adaptive", "duplicate", "stripe", "best", "economy")[
-        int(policy) - 1
-    ]
+    mode = "best" if policy == "standby" else policy
     lines = [
         f"access-ip {access}",
         f"origin-ip {origin}",
@@ -1400,15 +1498,21 @@ def protected_wizard(binary):
         f"rule 1 {LOCAL}/32 {mode} all",
         "idle-probe-ms 10000",
     ]
-    if policy == "5":
+    if policy == "standby":
         lines.append("standby 2")
-    base = int(integer("网关端口起点，连续使用 6 个 TCP 端口", 1024, 65530, 24101))
+    port, custom = path_number(
+        "网关端口起点，连续使用 6 个 TCP 端口", 1024, 65530, 24101
+    )
+    base = int(port)
     for i in (1, 2):
         front = address(f"第 {i} 组入口网关 IP", access) if lan else LOCAL
         back = address(f"第 {i} 组出口网关 IP", origin) if lan else LOCAL
         lines.append(
             f"gateway {i} route-{i} {endpoint(front, base)} {endpoint(back, base + 1)} {base + 2}"
         )
+        if custom:
+            print(f"第 {i} 组网关")
+            lines.extend(path_hints(i, edit_hints()))
         base += 3
     folder = local_path("新目录路径（使用仓库外尚不存在的目录）")
     print(
@@ -1516,10 +1620,7 @@ def initial_profile():
     local = integer("客户应用要连的本地端口", 1, 65535, 10801)
     remote = address("从业务端访问的目标 IP")
     port = integer("目标端口", 1, 65535)
-    print("1 自适应   2 优选   3 双发（增加流量）   4 分流   5 省流补发")
-    mode = ("adaptive", "best", "duplicate", "stripe", "economy")[
-        int(integer("选路", 1, 5, 5)) - 1
-    ]
+    mode = choose_policy("adaptive", "best", "duplicate", "stripe", "economy")
     print("只有本机演练可选 local。跨机器时请填固定的 HTTPS 清单地址。")
     while True:
         feed = prompt("清单地址", "local")

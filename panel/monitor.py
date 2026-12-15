@@ -32,8 +32,11 @@ class Problem(RuntimeError):
 
 
 NAME = re.compile(r"[a-zA-Z0-9_-]{1,40}")
+PATH_HINTS = {"capacity": (1, 1_000_000_000), "cost": (0, 1_000_000)}
 TEXT_FIELDS = {
     "mode",
+    "class",
+    "class_reason",
     "reason",
     "protocol",
     "chain",
@@ -107,6 +110,12 @@ def number(text, low, high):
     return int(text)
 
 
+def path_hints(path, settings):
+    for name, bounds in PATH_HINTS.items():
+        if settings.get(name) not in ("", None):
+            yield f"{name} {path} {number(str(settings[name]), *bounds)}"
+
+
 def fields(words):
     row = {}
     for word in words:
@@ -133,6 +142,7 @@ def fields(words):
             "client_rtt_ms",
             "preference_ms",
             "jitter_ms",
+            "goodput_kbps",
             "kernel_rtt_ms",
             "kernel_penalty_ms",
             "segment_penalty_ms",
@@ -175,6 +185,9 @@ def describe(text):
             path["domain"] = args[1][:64]
             if len(args) == 6:
                 path["limit"] = args[5]
+        elif key in PATH_HINTS and len(args) == 2:
+            path = meta["paths"].setdefault(int(args[0]), {})
+            path["capacity_kbps" if key == "capacity" else key] = int(args[1])
         elif key in ("limit", "punch", "via") and len(args) >= 2:
             path = meta["paths"].setdefault(int(args[0]), {})
             if key == "limit":
@@ -250,7 +263,8 @@ def update_path(text, settings):
     required = {"id", "penalty", "standby", "weight", "limit"}
     if (
         not isinstance(settings, dict)
-        or set(settings) not in (required, required | {"in_pool", "pinned"})
+        or set(settings).difference(PATH_HINTS)
+        not in (required, required | {"in_pool", "pinned"})
         or type(settings["standby"]) is not bool
     ):
         raise Problem("线路参数不完整")
@@ -271,10 +285,14 @@ def update_path(text, settings):
     result = []
     found = False
     standby = set()
+    # Editing another field must not overwrite a different hint on the peer.
+    edited = {"standby", "limit", "weight", "path"} | (
+        settings.keys() & PATH_HINTS.keys()
+    )
     for original in text.splitlines(keepends=True):
         line, _, comment = original.rstrip("\r\n").partition("#")
         words = line.split()
-        if not words or words[0] not in ("standby", "limit", "weight", "path"):
+        if not words or words[0] not in edited:
             result.append(original)
             continue
         tail = " #" + comment if "#" in original else ""
@@ -300,6 +318,7 @@ def update_path(text, settings):
         suffix.append("standby " + ",".join(map(str, sorted(standby))))
     if weight != 1:
         suffix.append(f"weight {path} {weight}")
+    suffix.extend(path_hints(path, settings))
     if limit is not None:
         suffix.append(f"limit {path} {limit}")
     return "".join(result).rstrip("\r\n") + "\n" + "".join(row + "\n" for row in suffix)
@@ -681,6 +700,21 @@ class Node:
                 "active": len(self.snapshot.get("session", [])) if up else 0,
             }
             if detail:
+                # A single path may be serving multiple demand classes at once.
+                selected = {}
+                for session in self.snapshot.get("session", []):
+                    if kind := session.get("class"):
+                        selected[kind] = (
+                            selected.get(kind, 0) | session["selected_mask"]
+                        )
+                if selected:
+                    for path in paths.values():
+                        bit = 1 << (path["id"] - 1)
+                        path["classes"] = [
+                            kind
+                            for kind in ("interactive", "balanced", "bulk")
+                            if selected.get(kind, 0) & bit
+                        ]
                 info.update(self.snapshot)
                 tx, rx = counters(self.snapshot)
                 info.update(
