@@ -1,0 +1,173 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+     width="1200" height="870" viewBox="0 0 1200 870" role="img" aria-labelledby="title description" lang="zh-CN">
+  <title id="title">FlayerConnect 免安装接入与动态选路</title>
+  <desc id="description">手机用原有 DNS 解析服务域名，权威 DNS 按来源提示和入口状态返回入口 A 的 IP。手机直连入口 A，两条不同的流可以分别经低延迟中继和高吞吐中继到达同一出口。中继失效时可换路，两端保持连接。持有连接的入口宕机时，普通 TCP 客户端需要重连。</desc>
+  <defs>
+    <style>
+      text { font-family:"PingFang SC","Hiragino Sans GB",Arial,"Microsoft YaHei","Noto Sans CJK SC",sans-serif; fill:#112f42 }
+      .brand { font-size:28px; font-weight:700 }
+      .section { font-size:25px; font-weight:700 }
+      .node { font-size:22px; font-weight:700 }
+      .plain { font-size:18px; fill:#435d70 }
+      .small { font-size:16px; fill:#445f73 }
+      .center { text-anchor:middle }
+      .bold { font-weight:700 }
+      .white { fill:white }
+      .on-dark { fill:#d1e6ec }
+      .blue { fill:#245eaa }
+      .teal { fill:#007c6a }
+      .purple { fill:#6543b2 }
+      .red { fill:#ad402d }
+      .wire { fill:none; stroke-linejoin:round; stroke-linecap:round }
+      .dns { stroke:#4274b1; stroke-width:2.5; stroke-dasharray:6 6; marker-end:url(#d) }
+      .business { stroke:#305164; stroke-width:3; marker-start:url(#br); marker-end:url(#b) }
+      .quick { stroke:#048573; stroke-width:4 }
+      .wide { stroke:#7651c4; stroke-width:4 }
+      .dnsbox { fill:#f3f7ff; stroke:#bdcfe8; stroke-width:1.5 }
+      .divider { stroke:#d8e3e9; stroke-width:1.5 }
+    </style>
+    <marker id="d" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="12" refX="9" refY="6" orient="auto">
+      <path d="M0 0 10 6 0 12Z" fill="#4274b1"/>
+    </marker>
+    <marker id="b" markerUnits="userSpaceOnUse" markerWidth="11" markerHeight="14" refX="10" refY="7" orient="auto">
+      <path d="M0 0 11 7 0 14Z" fill="#305164"/>
+    </marker>
+    <marker id="br" markerUnits="userSpaceOnUse" markerWidth="11" markerHeight="14" refX="1" refY="7" orient="auto">
+      <path d="M11 0 0 7 11 14Z" fill="#305164"/>
+    </marker>
+    <marker id="green" markerUnits="userSpaceOnUse" markerWidth="12" markerHeight="15" refX="11" refY="7.5" orient="auto">
+      <path d="M0 0 12 7.5 0 15Z" fill="#048573"/>
+    </marker>
+    <marker id="violet" markerUnits="userSpaceOnUse" markerWidth="12" markerHeight="15" refX="11" refY="7.5" orient="auto">
+      <path d="M0 0 12 7.5 0 15Z" fill="#7651c4"/>
+    </marker>
+    <g id="phone" class="wire" stroke="currentColor" stroke-width="2.8">
+      <rect x="-15" y="-24" width="30" height="48" rx="6"/>
+      <path d="M-5 -18H5M-4 18H4"/>
+    </g>
+    <g id="server" class="wire" stroke="currentColor" stroke-width="2.6">
+      <rect x="-23" y="-18" width="46" height="15" rx="3"/>
+      <rect x="-23" y="3" width="46" height="15" rx="3"/>
+      <path d="M-15 -10.5H-13M-15 10.5H-13M5 -10.5H15M5 10.5H15"/>
+    </g>
+    <g id="gate" class="wire" stroke="#fff" stroke-width="2.6">
+      <path d="M-18 -7H17L10 -14M18 7H-17L-10 14"/>
+    </g>
+  </defs>
+  <rect width="1200" height="870" fill="white"/>
+  <g>
+    <rect x="38" y="26" width="42" height="42" rx="10" fill="#008878"/>
+    <path d="M51 59V35H68V40H56V45H66V50H56V59Z" fill="white"/>
+    <text class="brand" style="font-family:Arial,sans-serif" x="94" y="57">FlayerConnect</text>
+    <line x1="323" x2="323" y1="31" y2="62" class="divider"/>
+    <text class="brand" x="349" y="57">免安装接入与动态选路</text>
+    <path class="wire dns" d="M864 47H906"/>
+    <text class="small" x="921" y="53">解析与状态</text>
+    <path class="wire business" d="M1033 47H1074"/>
+    <text class="small" x="1086" y="53">业务流量</text>
+    <path class="divider" d="M38 88H1162"/>
+  </g>
+
+  <!-- The DNS lookup and its response follow the same resolver chain. -->
+  <g>
+    <text class="section blue" x="38" y="131">01</text>
+    <text class="section" x="91" y="131">解析域名，选择入口</text>
+    <text class="plain" x="1162" y="130" text-anchor="end">示例域名　play.edge.example</text>
+    <g class="center">
+      <rect class="dnsbox" x="38" y="160" width="175" height="94" rx="12"/>
+      <text class="node" x="125.5" y="199">手机应用</text>
+      <text class="small" x="125.5" y="229">沿用原 DNS 设置</text>
+      <rect class="dnsbox" x="345" y="160" width="174" height="94" rx="12"/>
+      <text class="node" x="432" y="199">递归 DNS</text>
+      <text class="small" x="432" y="229">可缓存解析结果</text>
+      <rect class="dnsbox" x="655" y="160" width="215" height="94" rx="12"/>
+      <text class="node" x="762.5" y="199">权威 DNS</text>
+      <text class="small blue" x="762.5" y="229">PowerDNS + flayer</text>
+      <rect class="dnsbox" x="979" y="160" width="183" height="94" rx="12"/>
+      <text class="node" x="1070.5" y="199">入口状态</text>
+      <text class="small" x="1070.5" y="229">健康 · 负载 · 额度</text>
+      <path class="wire dns" d="M528 194H646"/>
+      <path class="wire dns" d="M222 194H336"/>
+      <path class="wire dns" d="M336 221H222"/>
+      <path class="wire dns" d="M646 221H528"/>
+      <path class="wire dns" d="M970 207H879"/>
+      <text class="small blue" x="279" y="183">查询域名</text>
+      <text class="small blue" x="587" y="183">缓存未命中</text>
+      <text class="small blue" x="279" y="245">入口 A 的 IP</text>
+      <text class="small blue" x="587" y="245">入口 A 的 IP</text>
+      <text class="small blue" x="925" y="195">读取快照</text>
+    </g>
+    <text class="plain" x="38" y="292">权威 DNS 根据来源网段提示和入口状态，从 A、B 中选一个地址。后续业务数据直接发给入口。</text>
+    <path class="divider" d="M38 317H1162"/>
+  </g>
+
+  <!-- The two examples are independent application flows, not duplicate packets. -->
+  <g>
+    <text class="section teal" x="38" y="362">02</text>
+    <text class="section" x="91" y="362">连上同一端口，按流选路</text>
+    <text class="plain" x="1162" y="361" text-anchor="end">示例连接　play.edge.example:443</text>
+    <rect x="245" y="388" width="710" height="253" rx="19" fill="#f3f8fa" stroke="#cedfe5" stroke-width="1.5"/>
+    <g class="center">
+      <g color="#123d53">
+        <use xlink:href="#phone" x="90" y="488"/>
+        <use xlink:href="#server" x="1107" y="488"/>
+      </g>
+      <text class="node" x="90" y="550">手机</text>
+      <text class="small" x="90" y="580">无需安装</text>
+      <text class="node" x="1107" y="550">业务服务</text>
+      <text class="small" x="1107" y="580">目标进程</text>
+
+      <path class="wire business" d="M125 514H256"/>
+      <path class="wire business" d="M944 514H1069"/>
+      <text class="small bold" x="190" y="497">TCP / UDP</text>
+      <text class="small" x="190" y="544">原应用协议</text>
+      <text class="small bold" x="1006" y="497">TCP / UDP</text>
+      <text class="small" x="1006" y="544">固定目标</text>
+
+      <rect x="265" y="450" width="148" height="129" rx="13" fill="#133c50"/>
+      <rect x="787" y="450" width="148" height="129" rx="13" fill="#133c50"/>
+      <use xlink:href="#gate" x="339" y="480"/>
+      <use xlink:href="#gate" x="861" y="480"/>
+      <text class="node white" x="339" y="526">入口 A</text>
+      <text class="small on-dark" x="339" y="555">保持客户连接</text>
+      <text class="node white" x="861" y="526">出口</text>
+      <text class="small on-dark" x="861" y="555">保持后端连接</text>
+
+      <path class="wire quick" d="M413 483H431Q446 483 446 468V461Q446 442 464 442H482" marker-end="url(#green)"/>
+      <path class="wire quick" d="M709 442H736Q754 442 754 461V468Q754 483 770 483H782" marker-end="url(#green)"/>
+      <rect x="491" y="405" width="218" height="74" rx="12" fill="#e1f6ef" stroke="#64bca8" stroke-width="1.6"/>
+      <text class="node teal" x="600" y="436">中继 1 · 低延迟</text>
+      <text class="small teal" x="600" y="462">交互流　游戏操作</text>
+
+      <g class="wire" stroke="#46687a" stroke-width="2">
+        <rect x="497" y="510" width="16" height="13" rx="2"/>
+        <path d="M500 510V506a5 5 0 0 1 10 0V510M505 515V518"/>
+      </g>
+      <text class="plain bold" x="616" y="520">入口到出口默认加密</text>
+
+      <path class="wire wide" d="M787 545H770Q754 545 754 560V568Q754 587 736 587H718" marker-end="url(#violet)"/>
+      <path class="wire wide" d="M491 587H464Q446 587 446 568V560Q446 545 431 545H418" marker-end="url(#violet)"/>
+      <rect x="491" y="550" width="218" height="74" rx="12" fill="#f0eafe" stroke="#b198e4" stroke-width="1.6"/>
+      <text class="node purple" x="600" y="581">中继 2 · 高吞吐</text>
+      <text class="small purple" x="600" y="607">持续传输　视频下载</text>
+    </g>
+    <text class="plain" x="38" y="679">同一端口有两条独立连接。两端各自根据数据量和读取间隔判断需求，再结合延迟、抖动和传输速率选路。</text>
+    <path class="divider" d="M38 705H1162"/>
+  </g>
+
+  <g>
+    <text class="section teal" x="38" y="750">03</text>
+    <text class="section" x="91" y="750">线路出故障，原连接还能用吗？</text>
+    <g class="wire" stroke="#008873" stroke-width="2.6">
+      <circle cx="53" cy="795" r="13"/><path d="M47 795 51 799 59 790"/>
+    </g>
+    <text class="node teal" x="79" y="803">中继 1 断开</text>
+    <text class="plain" x="79" y="837">两端仍在线且中继 2 可用时，原连接可以换路继续。</text>
+    <path class="divider" d="M599 778V840"/>
+    <g class="wire" stroke="#b84a35" stroke-width="2.6">
+      <circle cx="643" cy="795" r="13"/><path d="M638 790 648 800M648 790 638 800"/>
+    </g>
+    <text class="node red" x="669" y="803">入口 A 宕机</text>
+    <text class="plain" x="669" y="837">原 TCP 连接会中断。可重新解析并连接入口 B。</text>
+  </g>
+</svg>
