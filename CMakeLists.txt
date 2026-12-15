@@ -29,6 +29,36 @@ if(FLAYER_TUNE)
 endif()
 
 find_package(Threads REQUIRED)
+option(FLAYER_SANITIZE "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
+if(FLAYER_SANITIZE)
+    add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
+    add_link_options(-fsanitize=address,undefined)
+endif()
+
+option(FLAYER_BUILD_CLI "Build the flayer command and consoles" ON)
+option(FLAYER_BUILD_SDK "Build and install the standalone routing C library" ON)
+if(NOT FLAYER_BUILD_CLI AND NOT FLAYER_BUILD_SDK)
+    message(FATAL_ERROR "Enable FLAYER_BUILD_CLI or FLAYER_BUILD_SDK")
+endif()
+
+include(CTest)
+install(FILES LICENSE THIRD_PARTY.md DESTINATION share/doc/flayer)
+install(DIRECTORY licenses DESTINATION share/doc/flayer FILES_MATCHING PATTERN "*.txt")
+
+# Compile the same selection kernels for the executable and the C API.
+add_library(flayer_routing OBJECT src/fast.c src/demand.cpp src/routing.cpp)
+target_compile_options(flayer_routing PRIVATE -Wall -Wextra -Wpedantic -Wconversion -Wshadow)
+target_link_libraries(flayer_routing PRIVATE Threads::Threads)
+set_target_properties(flayer_routing PROPERTIES
+    POSITION_INDEPENDENT_CODE ON C_VISIBILITY_PRESET hidden CXX_VISIBILITY_PRESET hidden
+    VISIBILITY_INLINES_HIDDEN ON)
+if(FLAYER_BUILD_SDK)
+    include(cmake/RouteSDK.cmake)
+endif()
+if(NOT FLAYER_BUILD_CLI)
+    return()
+endif()
+
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(SODIUM REQUIRED IMPORTED_TARGET libsodium>=1.0.18)
 option(FLAYER_HTTPS "Allow signed pool updates over HTTPS (libcurl)" ON)
@@ -36,18 +66,11 @@ if(FLAYER_HTTPS)
     pkg_check_modules(CURL IMPORTED_TARGET libcurl>=7.61.0)
 endif()
 find_path(ASIO_INCLUDE_DIR asio.hpp REQUIRED)
-option(FLAYER_SANITIZE "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
-if(FLAYER_SANITIZE)
-    add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
-    add_link_options(-fsanitize=address,undefined)
-endif()
-
-add_library(flayer_core
+add_library(flayer_core STATIC
+    $<TARGET_OBJECTS:flayer_routing>
     src/addresses.cpp
-    src/fast.c
     src/carrier.cpp
     src/config.cpp
-    src/demand.cpp
     src/drill.cpp
     src/mesh.cpp
     src/network.cpp
@@ -59,7 +82,6 @@ add_library(flayer_core
     src/pool_install.cpp
     src/protect.cpp
     src/quota.cpp
-    src/routing.cpp
     src/wire.cpp
 )
 target_include_directories(flayer_core PUBLIC src)
@@ -84,7 +106,6 @@ target_sources(flayer PRIVATE src/kernel.cpp src/xdp.cpp src/dns.cpp src/doctor.
 include(src/bpf/build.cmake)
 target_compile_options(flayer PRIVATE -Wall -Wextra -Wpedantic -Wconversion -Wshadow)
 
-include(CTest)
 if(BUILD_TESTING)
     add_executable(flayer_tests tests/core.cpp)
     target_link_libraries(flayer_tests PRIVATE flayer_core)
@@ -173,8 +194,6 @@ if(BUILD_TESTING)
     set_tests_properties(core wire_vectors demand hardware metered_loopback doctor quickstart metrics PROPERTIES LABELS "smoke")
 endif()
 install(TARGETS flayer RUNTIME DESTINATION bin)
-install(FILES LICENSE THIRD_PARTY.md DESTINATION share/doc/flayer)
-install(DIRECTORY licenses DESTINATION share/doc/flayer FILES_MATCHING PATTERN "*.txt")
 foreach(resource IN ITEMS
     tools/edge_health.py tools/metrics.py
     panel/budget.py panel/control.py panel/demo.py panel/diagnostics.py panel/experiment.py panel/monitor.py panel/network.py

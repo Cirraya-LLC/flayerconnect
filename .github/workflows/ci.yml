@@ -106,6 +106,14 @@ jobs:
           cmake --install build --prefix "$RUNNER_TEMP/install"
           python3 "$RUNNER_TEMP/source/tests/installed.py" "$RUNNER_TEMP/install"
 
+      - name: Link the installed library from a standalone C project
+        if: matrix.profile == 'release'
+        run: |
+          cmake -S "$RUNNER_TEMP/source/examples/route" -B "$RUNNER_TEMP/consumer" -G Ninja \
+            -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/install"
+          cmake --build "$RUNNER_TEMP/consumer" --parallel 2
+          "$RUNNER_TEMP/consumer/route_example"
+
   source:
     name: Package verified source
     if: github.event_name == 'workflow_dispatch'
