@@ -4,11 +4,12 @@
 
 English · [Simplified Chinese](README.zh-CN.md)
 
-FlayerConnect routes TCP and UDP services across private networks. Applications
-connect to one local port. Each endpoint measures the available paths and can
-switch relays while keeping the application connection open.
+FlayerConnect routes TCP and UDP services over multiple paths. Applications
+connect to one address and port. The two endpoints can switch relays while
+keeping the application connection open.
 
-- **Route by service and source.** Choose a fast path, keep a spare, duplicate packets or split traffic by weight.
+- **Match the traffic.** New tunnels favor low delay for interactive flows and throughput for sustained transfers.
+- **Connect without installing a client.** Publish a service address with optional [health-aware DNS](docs/usage.md#clientless-access).
 - **Control data use.** Repair missing packets on demand and switch paths as a server approaches its transfer limit.
 - **Update a running network.** Publish signed changes to relay pools without changing the client port.
 

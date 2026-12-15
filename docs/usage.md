@@ -141,15 +141,55 @@ while two or more independent ingress/egress pairs carry the encrypted session.
 See the [deployment guide](protect.zh-CN.md) for a loopback example,
 replacement steps and the failure boundaries of the two persistent processes.
 
+## Clientless access
+
+Give users of a service you operate a hostname and a port, such as
+`play.edge.example:443`. Configure the same service on each entry. The user's
+existing TCP or UDP app can connect with its usual DNS resolver. Secure the
+application link and enforce source permissions at the entry.
+
+Optionally use the [PowerDNS authoritative pipe backend](dns.zh-CN.md) for a
+dedicated subdomain. `flayer dns health CHECKS STATUS` publishes an atomic,
+expiring health snapshot from explicit TCP connect or TCP/UDP echo checks.
+The helper requires Python 3.10+ on the monitoring host and runs once unless
+given `--interval`. The native lookup backend reads files without launching
+probes. See the [deployment example](edge.zh-CN.md).
+
+```sh
+flayer dns health checks.conf ingress.status
+flayer dns check edge.conf
+flayer dns lookup edge.conf play.edge.example A 198.51.100.0/24
+```
+
+A DNS decision applies when a client resolves the name. Its view of the caller
+may be limited to the resolver or a truncated prefix. Cached answers can outlive
+a withdrawal. Moving an established TCP connection to a new entry requires
+cooperation beyond DNS. Internal relay changes can preserve the connection
+while the entry and exit remain up.
+
 ## Choosing paths
 
 | Mode | Behavior |
 | --- | --- |
-| `economy` | Send once, repair recent gaps and switch on missing feedback. The default for new tunnel, gateway and pool wizards. |
+| `auto` | Default in the tunnel, gateway and pool wizards. Favor responsiveness at startup, throughput on sustained transfers, then responsiveness again after idle. |
+| `game` | Prioritize low jitter and delay. Add a copy when loss rises and an independent path is available. |
+| `bandwidth` | Favor throughput and distribute bytes across eligible independent paths. |
+| `stable` | Duplicate across independent paths when possible, at extra traffic cost. |
+| `cost` | Prefer the lowest configured relative cost, then delay. Repair gaps as needed. |
+| `economy` | Send once, repair recent gaps and switch on missing feedback. |
 | `best` | Pick one healthy path using smoothed probe RTT, probe loss and a configured penalty. |
 | `duplicate` | Send two copies when two eligible failure domains are available. Deduplicate at the receiver. |
 | `adaptive` | Add a copy for the first second after selection or a primary change, and while probe loss is elevated. |
 | `stripe` | Split one flow over healthy paths by byte weight. Use `weight 1 3` and `weight 2 1` on each endpoint for a 3:1 target. |
+
+Upgrade both endpoints before selecting a new mode. Set an entry rule such
+as `rule 127.0.0.1/32 auto 1,2`. Each direction observes original read sizes
+and timing. It cannot separate applications multiplexed inside one flow.
+Set `capacity 2 80000` for an 80 Mbit/s reference on path 2, or omit the hint
+to learn from delivery feedback. `cost 2 10` adds a relative cost. It does
+not impose a billing limit. Update hints per sending endpoint. Check
+`class`, `main_path`, `goodput_kbps` and `tx_payload_bytes` with `SIGUSR1`.
+See [automatic routing](automatic.zh-CN.md) for tuning and limits.
 
 Try `--mode economy` on two ordinary paths. Both endpoints must support
 [selective recovery](economy.zh-CN.md). Existing configurations keep
@@ -157,7 +197,7 @@ their selected policy. Add `--standby 2` when the second path must carry no
 application traffic while an ordinary path remains eligible. This can delay
 handover beyond the UDP repair window. Control traffic still counts. Each
 endpoint can limit encrypted bytes sent per path and probe less often
-when idle, including quiet open sessions in economy mode.
+when idle, including quiet open sessions using `auto`, `game`, `cost` or `economy`.
 
 [Persistent transfer allowances](traffic.zh-CN.md) can group paths and
 processes on one machine, stop an entire group at a threshold and resume it
