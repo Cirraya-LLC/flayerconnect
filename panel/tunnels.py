@@ -120,7 +120,7 @@ def address_pairs(left, right):
         raise Problem("同一批线路里有重复的地址组合")
     for i, (a, b) in enumerate(pairs, 1):
         if a.version != b.version:
-            raise Problem(f"第 {i} 对 IP 应同为 IPv4 或同为 IPv6")
+            raise Problem("第 {i} 对 IP 应同为 IPv4 或同为 IPv6", i=i)
     return pairs
 
 
@@ -225,7 +225,7 @@ def manifest(values, hardware, plaintext):
             raise Problem("请填写每条线路的入口 IP、出口 IP 和端口")
         left, right = path_ip(row["entry"]), path_ip(row["exit"])
         if left.version != right.version:
-            raise Problem(f"线路 {i} 两端应同为 IPv4 或同为 IPv6")
+            raise Problem("线路 {i} 两端应同为 IPv4 或同为 IPv6", i=i)
         domain = row.get("domain", "").strip() or f"ip-{i}"
         if not re.fullmatch(r"[a-zA-Z0-9_.-]{1,64}", domain):
             raise Problem("故障域只支持英文、数字、点、短横线或下划线，最多 64 个字符")

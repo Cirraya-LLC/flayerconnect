@@ -333,24 +333,26 @@ def report(row):
     )
 
 
-def comparison(rows):
+def comparison(rows, tr=str):
     if len(rows) != 2 or not rows[1]["backup_bytes"]:
         return ""
     economy, duplicate = rows
     ratio = economy["backup_bytes"] / duplicate["backup_bytes"] * 100
     saved = 100 * (1 - economy["steady_total_bytes"] / duplicate["steady_total_bytes"])
     traffic = (
-        f"{'少' if saved > 0 else '多'}用 {abs(saved):.1f}%"
+        tr("少用 {0:.1f}%" if saved > 0 else "多用 {0:.1f}%").format(abs(saved))
         if abs(saved) >= 0.05
-        else "用量相同"
+        else tr("用量相同")
     )
     diff = economy["reply_gap_ms"] - duplicate["reply_gap_ms"]
     gap = (
-        f"{'多' if diff > 0 else '少'} {abs(diff):.1f} 毫秒"
+        tr("多 {0:.1f} 毫秒" if diff > 0 else "少 {0:.1f} 毫秒").format(abs(diff))
         if abs(diff) >= 0.05
-        else "相同"
+        else tr("相同")
     )
-    return f"本次省流补发的备路用量为持续双发的 {ratio:.2f}%，稳定期两路合计{traffic}。断路时客户回显最长间隔{gap}。"
+    return tr(
+        "本次省流补发的备路用量为持续双发的 {0:.2f}%，稳定期两路合计{1}。断路时客户回显最长间隔{2}。"
+    ).format(ratio, traffic, gap)
 
 
 def run_interactive(binary, protocol, mode="compare", as_json=False, stop=None):
@@ -383,9 +385,16 @@ class Experiment:
         self.lock = threading.Lock()
         self.view = {"running": False, "rows": []}
 
-    def snapshot(self):
+    def snapshot(self, tr=str):
         with self.lock:
-            return dict(self.view)
+            result = dict(self.view)
+        if "stage" in result:
+            stage = result["stage"]
+            result["stage"] = (
+                " · ".join(map(tr, stage)) if isinstance(stage, tuple) else tr(stage)
+            )
+            result["summary"] = comparison(result["rows"], tr)
+        return result
 
     def update(self, **values):
         with self.lock:
@@ -401,7 +410,6 @@ class Experiment:
             rows=[],
             stage="准备线路",
             progress=0,
-            summary="",
         )
         self.worker = threading.Thread(
             target=self.run, args=(protocol,), name="flayer-lab"
@@ -416,13 +424,13 @@ class Experiment:
 
                 def progress(issued, index=index, mode=mode):
                     self.update(
-                        stage=f"{MODES[mode]} · {phase(issued)}",
+                        stage=(MODES[mode], phase(issued)),
                         progress=100 * (index * STOP + issued) // (STOP * len(COMPARE)),
                     )
 
                 rows.append(run_once(self.binary, protocol, mode, self.stop, progress))
                 self.update(rows=rows.copy())
-            self.update(progress=100, summary=comparison(rows))
+            self.update(progress=100)
             stage = "已完成"
         except InterruptedError:
             stage = "已停止"

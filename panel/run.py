@@ -15,10 +15,12 @@ from urllib.parse import parse_qs, urlsplit
 
 from control import HERE, options, workspace
 from monitor import Problem
+from translations import english
 
 FILES = {
     "/": (HERE / "index.html", "text/html; charset=utf-8"),
     "/budget.js": (HERE / "budget.js", "text/javascript; charset=utf-8"),
+    "/i18n.js": (HERE / "i18n.js", "text/javascript; charset=utf-8"),
     "/app.js": (HERE / "app.js", "text/javascript; charset=utf-8"),
     "/subscriptions.js": (HERE / "subscriptions.js", "text/javascript; charset=utf-8"),
     "/tunnels.js": (HERE / "tunnels.js", "text/javascript; charset=utf-8"),
@@ -59,7 +61,7 @@ class Handler(BaseHTTPRequestHandler):
         )
 
     def reject(self, code, message="请求未获授权"):
-        self.respond(code, {"error": message})
+        self.respond(code, {"error": self.translate(message)})
 
     def route(self, post):
         server = self.server
@@ -84,7 +86,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(
                 200,
                 server.console.state(
-                    params.get("node", [""])[0], network=params.get("network") == ["1"]
+                    params.get("node", [""])[0],
+                    network=params.get("network") == ["1"],
+                    tr=self.translate,
                 ),
             )
         if post and self.path == "/api/action":
@@ -107,10 +111,17 @@ class Handler(BaseHTTPRequestHandler):
         return self.reject(404, "未知路径")
 
     def dispatch(self, post=False):
+        # Keep the language on this request, independent of other tabs and the terminal.
+        language = self.headers.get("Accept-Language", "").split(",")[0].split(";")[0]
+        self.language = (
+            "en" if language.strip().lower().split("-")[0] == "en" else "zh-CN"
+        )
+        self.translate = english if self.language == "en" else str
         try:
             self.route(post)
         except Problem as error:
-            self.reject(409, str(error))
+            messages = {"zh-CN": str(error), "en": error.localized(english)}
+            self.respond(409, {"error": messages[self.language], "messages": messages})
         except (ValueError, RecursionError):
             self.reject(400, "无效请求")
         except (OSError, subprocess.SubprocessError):

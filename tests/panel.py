@@ -125,6 +125,17 @@ def demo(binary):
         ui = Session(stack, binary, "--demo")
         check("FlayerConnect" in ui.request("/", Authorization=""), "no public shell")
         check("api/" in ui.request("/app.js"), "missing JS")
+        check("setupLanguage" in ui.request("/i18n.js"), "missing language support")
+        ui.request("/translations.py", 404)
+        english = {"Accept-Language": "en-US,en;q=0.9"}
+        error = ui.request(
+            "/api/action", 409, {"node": "access", "action": "unknown"}, **english
+        )
+        check(error["error"] == "Invalid action.", "untranslated server error")
+        check(
+            ui.command("unknown", expected=409)["error"] == "无效操作",
+            "language leaked",
+        )
         check("@media" in ui.request("/style.css"), "missing CSS")
         check("<svg" in ui.request("/icon.svg"), "missing icon")
         for bad in ("", "Bearer other"):
@@ -141,6 +152,17 @@ def demo(binary):
         current = ui.wait_paths(2)
         check(current["role"] == "entry" and current["edit"], "wrong demo mode")
         check(len(ui.request()["nodes"]) == 6, "missing gateway")
+        localized = ui.request(**english)["current"]
+        check(
+            localized["name"] == current["name"]
+            and localized["revision"] == current["revision"],
+            "localization changed the node or configuration",
+        )
+        check(
+            any(r["item"] == "Connectivity" for r in localized["diagnostics"])
+            and any(r["cause"] == "Path" for r in localized["drills"]),
+            "untranslated diagnostics or failure drill",
+        )
         check(
             ui.command("test")["connections"] == 1,
             "no sustained application connection",
@@ -441,6 +463,22 @@ def quick(binary):
             ui = Session(stack, binary, "--sessions", root)
             state = ui.request()
             check(state["current"] is None and not root.exists(), "unexpected start")
+            mismatch = {
+                "action": "ip-pairs",
+                "protocol": "tcp",
+                "row": {"entry": LOCAL, "exit": "::1", "port": ""},
+            }
+            for lang, message in [
+                ("en", "Both addresses in pair 1 must use the same IP version."),
+                ("zh-CN", "第 1 对 IP 应同为 IPv4 或同为 IPv6"),
+            ]:
+                error = ui.request(
+                    "/api/action", 409, mismatch, **{"Accept-Language": lang}
+                )
+                check(
+                    error["error"] == error["messages"][lang] == message,
+                    "wrong address validation message",
+                )
             revision = state["sessions"]["revision"]
             app, dest = ports(socket.SOCK_STREAM, 2)
             values = {

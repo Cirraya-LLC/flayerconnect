@@ -31,9 +31,10 @@ cmake --build build
 ./build/flayer gui --demo
 ```
 
-The demo opens a local console and runs a TCP echo stream over two paths.
-Stop one gateway and watch the topology and traffic counters as the other path
-takes over. Everything runs on loopback. Press Ctrl+C in the terminal to stop it.
+Choose English or Simplified Chinese in the top-right menu. The demo sends a
+TCP echo stream over two local paths. Select **Stop entry A** and watch the
+other path take over in the topology and traffic counters. Press Ctrl+C in
+the terminal to stop the demo.
 
 | Task | Command |
 | --- | --- |
@@ -43,7 +44,9 @@ takes over. Everything runs on loopback. Press Ctrl+C in the terminal to stop it
 | Forward TCP and UDP directly, without encryption | `./build/flayer forward both 127.0.0.1:18080 127.0.0.1:8080` |
 | Run the tests | `ctest --test-dir build --output-on-failure` |
 
-**Deployment limits.** This research prototype assumes trusted endpoints.
+## Deployment limits
+
+This research prototype assumes trusted endpoints.
 Tunnels use XChaCha20-Poly1305 between entry and exit by default. Protect the
 application links separately. Losing an endpoint or all paths can interrupt
 a session.

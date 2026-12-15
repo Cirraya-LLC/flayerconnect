@@ -1,12 +1,12 @@
 "use strict";
 
 // The editor holds a draft only. No key material is present in the browser.
-const cipherLabels = {
+const cipherLabels = localLabels({
   "xchacha20-poly1305": "XChaCha20-Poly1305",
   "xsalsa20-poly1305": "XSalsa20-Poly1305",
   "aes-256-gcm": "AES-256-GCM",
   none: "明文，仅认证",
-};
+});
 function tunnelEditor() {
   const t = (name) => byId("t-" + name);
   const ip = (name) => byId("ip-" + name);
@@ -27,7 +27,7 @@ function tunnelEditor() {
     entry_port: "",
   });
   const local = (host) => host === "::1" || /^127\./.test(host);
-  const uses = { auto: "自动", standby: "备用", off: "排除" };
+  const uses = localLabels({ auto: "自动", standby: "备用", off: "排除" });
   const defaults = () => ({ sources: "", probe: "250", idle: "10000" });
   let paths = [blank("127.0.0.1")],
     options = defaults(),
@@ -39,44 +39,46 @@ function tunnelEditor() {
     onHost() &&
     t("cipher").value !== "none" &&
     ["listen", "target"].some((id) => t(id).value.trim() && !local(t(id).value.trim()));
-  const scopeNotice = "两端都在本机，跨机传输的应用数据不受隧道加密保护。请检查 IP 池。";
+  const scopeNotice = () => tr("两端都在本机，跨机传输的应用数据不受隧道加密保护。请检查 IP 池。");
   function details() {
     const clear = t("cipher").value === "none";
     t("protection").classList.toggle("warn", clear);
     put(
       "t-protection",
-      clear ? "明文内容可被读取，仍校验报文完整性。" : "加密范围为入口到出口。应用两侧沿用原协议。",
+      clear
+        ? tr("明文内容可被读取，仍校验报文完整性。")
+        : tr("加密范围为入口到出口。应用两侧沿用原协议。"),
     );
     const saving = t("side").value === "save";
-    put("create-tunnel", saving ? "生成配置" : "创建并打开");
+    put("create-tunnel", saving ? tr("生成配置") : tr("创建并打开"));
     t("destination-note").classList.toggle("warn", !!exposed());
     put(
       "t-destination-note",
       exposed()
-        ? scopeNotice
+        ? scopeNotice()
         : onHost()
-          ? "本机回环试用。跨机使用请编辑 IP 池。"
-          : "生成的私有目录包含密钥。每台机器只需自己的子目录。",
+          ? tr("本机回环试用。跨机使用请编辑 IP 池。")
+          : tr("生成的私有目录包含密钥。每台机器只需自己的子目录。"),
     );
   }
   function selected() {
     const i = Math.max(0, list.selectedIndex);
     const p = paths[i];
-    const label = `线路 ${i + 1}　${uses[p.use]}　权重 ${p.weight}　${p.entry} → ${p.exit}`;
+    const label = tr`线路 ${i + 1}　${uses[p.use]}　权重 ${p.weight}　${p.entry} → ${p.exit}`;
     put("t-selected", label);
     t("selected").classList.toggle("long", p.entry.length + p.exit.length > 30);
     list.title = label;
   }
   list.onchange = selected;
   function draw(chosen = 0, pin = t("pin").value) {
-    const entries = [["0", "自动选择已启用的 IP"]];
+    const entries = [["0", tr("自动选择已启用的 IP")]];
     const labels = [];
     paths.forEach((p, i) => {
       const id = String(i + 1);
       const label = `${id}.  ${p.entry} → ${p.exit}`;
       const port = p.port ? `   :${p.port}` : "";
-      labels.push([String(i), `${label}${port}　${uses[p.use]}　权重 ${p.weight}`]);
-      if (p.use !== "off") entries.push([id, "固定到 " + label]);
+      labels.push([String(i), tr`${label}${port}　${uses[p.use]}　权重 ${p.weight}`]);
+      if (p.use !== "off") entries.push([id, tr("固定到 ") + label]);
     });
     setOptions(list, labels, String(chosen));
     setOptions(t("pin"), entries, entries.some(([id]) => id === pin) ? pin : "0");
@@ -93,13 +95,13 @@ function tunnelEditor() {
     const tcp = t("protocol").value === "tcp";
     ip("entry_port").disabled = tcp;
     if (tcp) ip("entry_port").value = "";
-    ip("entry_port").placeholder = tcp ? "动态" : "回环可留空";
-    ip("port").placeholder = "回环可留空";
-    put("ip-port-note", tcp ? "TCP 入口使用动态源端口。" : "跨机 UDP 需要两个固定端口。");
+    ip("entry_port").placeholder = tcp ? tr("动态") : tr("回环可留空");
+    ip("port").placeholder = tr("回环可留空");
+    put("ip-port-note", tcp ? tr("TCP 入口使用动态源端口。") : tr("跨机 UDP 需要两个固定端口。"));
     hidden("ip-error", true);
     hidden("ip-picker", true);
     ip("found").replaceChildren();
-    put("address-title", existing ? `编辑线路 ${i + 1}` : "添加 IP 线路");
+    put("address-title", existing ? tr`编辑线路 ${i + 1}` : tr("添加 IP 线路"));
     editor.showModal();
     ip("entry").focus();
     ip("entry").select();
@@ -136,9 +138,10 @@ function tunnelEditor() {
       const response = await api("action", { action: "ips" });
       if (!editor.open) return;
       const items = response.addresses.map(
-        (row) => new Option(`${row.device}　${row.ip}${row.loopback ? "（回环）" : ""}`, row.ip),
+        (row) =>
+          new Option(`${row.device}　${row.ip}${row.loopback ? tr("（回环）") : ""}`, row.ip),
       );
-      if (!items.length) return fail("未找到合适的本机 IP，请手工输入。");
+      if (!items.length) return fail(tr("未找到合适的本机 IP，请手工输入。"));
       ip("found").replaceChildren(...items);
       ip("found").selectedIndex = 0;
       hidden("ip-picker", false);
@@ -153,7 +156,7 @@ function tunnelEditor() {
   for (const target of ["entry", "exit"]) {
     byId("use-" + target).onclick = () => {
       const chosen = [...ip("found").selectedOptions].map((item) => item.value);
-      if (!chosen.length) return fail("请先选择一个或多个本机地址。");
+      if (!chosen.length) return fail(tr("请先选择一个或多个本机地址。"));
       ip(target).value = [...new Set(chosen)].join(",");
       hidden("ip-error", true);
       ip(target).focus();
@@ -168,7 +171,7 @@ function tunnelEditor() {
     const count = Math.max(row.entry.split(/[,，]/).length, row.exit.split(/[,，]/).length);
     const highest = 65535 - 2 * (count - 1);
     if ([row.port, row.entry_port].some((v) => v && (+v < 1 || +v > highest)))
-      return fail(`添加 ${count} 条线路时，起始端口应在 1 到 ${highest} 之间。`);
+      return fail(tr`添加 ${count} 条线路时，起始端口应在 1 到 ${highest} 之间。`);
     const draft = index;
     button.disabled = true;
     try {
@@ -181,7 +184,7 @@ function tunnelEditor() {
         return;
       const replacing = index < paths.length;
       const slots = 32 - paths.length + Number(replacing);
-      if (result.paths.length > slots) return fail(`最多还可填写 ${slots} 对地址。`);
+      if (result.paths.length > slots) return fail(tr`最多还可填写 ${slots} 对地址。`);
       const expanded = result.paths.map((p) => ({ ...row, ...p }));
       if (expanded.some((p) => !local(p.entry) || !local(p.exit)) && t("side").value === "both")
         t("side").value = "save";
@@ -205,7 +208,7 @@ function tunnelEditor() {
   t("options-form").onsubmit = (e) => {
     e.preventDefault();
     if (+t("idle").value < +t("probe").value) {
-      t("idle").setCustomValidity("空闲间隔应大于或等于探测间隔。");
+      t("idle").setCustomValidity(tr("空闲间隔应大于或等于探测间隔。"));
       t("idle").reportValidity();
       return;
     }
@@ -221,13 +224,13 @@ function tunnelEditor() {
     put("stored-title", info.name);
     put(
       "stored-summary",
-      `${info.protocol.toUpperCase()}　${cipherLabels[info.cipher]}　${info.paths} 条线路`,
+      tr`${info.protocol.toUpperCase()}　${cipherLabels[info.cipher]}　${info.paths} 条线路`,
     );
     byId("stored-location").value = info.directory;
     const choices = [];
-    if (info.sides.length === 2) choices.push(["both", "本机两端"]);
-    if (info.sides.includes("entry")) choices.push(["entry", "仅入口"]);
-    if (info.sides.includes("exit")) choices.push(["exit", "仅出口"]);
+    if (info.sides.length === 2) choices.push(["both", tr("本机两端")]);
+    if (info.sides.includes("entry")) choices.push(["entry", tr("仅入口")]);
+    if (info.sides.includes("exit")) choices.push(["exit", tr("仅出口")]);
     setOptions(byId("stored-side"), choices, choices[0][0]);
     hidden("stored-role", !open);
     hidden("stored-start", !open);
@@ -243,7 +246,7 @@ function tunnelEditor() {
     try {
       await fn();
     } catch (e) {
-      report(e instanceof TypeError ? "操作未完成，请检查本机连接。" : e.message, true);
+      warn(e);
       await refresh();
     } finally {
       busy = false;
@@ -251,7 +254,11 @@ function tunnelEditor() {
     }
   }
   const permitPlain = () =>
-    ask("确认关闭加密？", "隧道中的明文可被读取。仍会使用配对密钥验证报文完整性。", "使用明文");
+    ask(
+      tr("确认关闭加密？"),
+      tr("隧道中的明文可被读取。仍会使用配对密钥验证报文完整性。"),
+      tr("使用明文"),
+    );
   async function launch(info, side) {
     const result = await api("action", {
       action: "tunnel-open",
@@ -262,7 +269,7 @@ function tunnelEditor() {
     page = "paths";
     expand(true);
     currentId = 0;
-    report("已打开 " + info.name);
+    report(tr("已打开 ") + info.name);
     await refresh(result.name);
   }
   byId("stored-form").onsubmit = (e) => {
@@ -286,7 +293,8 @@ function tunnelEditor() {
       const values = { ...options, paths: paths.map((p) => ({ ...p })) };
       for (const key of basic) values[key] = t(key).value.trim();
       if (values.cipher === "none" && !(await permitPlain())) return;
-      if (exposed() && !(await ask("仅加密本机回环段？", scopeNotice, "继续创建"))) return;
+      if (exposed() && !(await ask(tr("仅加密本机回环段？"), scopeNotice(), tr("继续创建"))))
+        return;
       const name = t("name").value.trim() || values.protocol + "-" + values.port;
       const side = t("side").value;
       const info = await api("action", {
@@ -298,13 +306,13 @@ function tunnelEditor() {
       await refresh();
       t("saved").value = info.name;
       if (side === "save") {
-        report("已创建 " + info.name);
+        report(tr("已创建 ") + info.name);
         showStored(info, false);
       } else {
         try {
           await launch(info, side);
         } catch (e) {
-          throw new Error("已保存 " + name + "，打开失败。" + e.message);
+          throw new Error(tr("已保存 ") + name + tr("，打开失败。") + e.message);
         }
       }
     });
@@ -316,7 +324,7 @@ function tunnelEditor() {
       const localField = byId("replace-local");
       const peerField = byId("replace-peer");
       const sync = byId("replace-partner");
-      put("replace-title", `更换线路 ${id} 的地址`);
+      put("replace-title", tr`更换线路 ${id} 的地址`);
       localField.value = item.local;
       peerField.value = item.peer;
       hidden("replace-sync", !node.partner);
@@ -342,12 +350,15 @@ function tunnelEditor() {
           await api("action", params);
           clearAddresses();
           editKey = "";
-          report("地址已更换，等待探测");
+          report(tr("地址已更换，等待探测"));
           await refresh(node.name);
         });
       };
       modal.showModal();
       localField.select();
+    },
+    localize() {
+      draw(Math.max(0, list.selectedIndex));
     },
     reset() {
       form.reset();
@@ -359,7 +370,7 @@ function tunnelEditor() {
     paint() {
       const aes = t("cipher").querySelector('[value="aes-256-gcm"]');
       aes.disabled = model.hardware.aes256gcm !== "1";
-      aes.textContent = aes.disabled ? "AES-256-GCM（本机不支持）" : "AES-256-GCM";
+      aes.textContent = aes.disabled ? tr("AES-256-GCM（本机不支持）") : "AES-256-GCM";
       const names = model.tunnels || [];
       hidden("t-stored", !names.length);
       setOptions(

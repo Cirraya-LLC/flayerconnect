@@ -66,6 +66,25 @@ header span {
   margin-left: auto;
   font-size: 12px;
 }
+#language {
+  width: auto;
+  margin: 0;
+  color: #16191c;
+  font-size: 13px;
+  padding: 1px 4px;
+}
+#language:focus-visible {
+  outline: 2px solid white;
+  outline-offset: 1px;
+}
+@media (max-width: 485px) {
+  #scope {
+    display: none;
+  }
+  #language {
+    margin-left: auto;
+  }
+}
 #gate {
   padding: 36px 18px;
 }

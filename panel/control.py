@@ -103,10 +103,10 @@ class Console:
             for node in reversed(list(self.nodes.values())):
                 node.stop()
 
-    def state(self, selected, network=False):
+    def state(self, selected, network=False, tr=str):
         with self.mutex:
             current = self.nodes.get(selected) or next(iter(self.nodes.values()), None)
-            detail = current.describe(True) if current else None
+            detail = current.describe(True, tr) if current else None
             if current and (other := self.partner(current)):
                 detail["partner"] = {"name": other.name, "revision": other.revision}
             result = {
@@ -120,12 +120,12 @@ class Console:
                 "bundle": self.bundle,
             }
             if self.experiment:
-                result["experiment"] = self.experiment.snapshot()
+                result["experiment"] = self.experiment.snapshot(tr)
             if network:
                 try:
                     result["network"] = self.network.read()
                 except Problem as exc:
-                    result["network_error"] = str(exc)
+                    result["network_error"] = exc.localized(tr)
             return result
 
     def partner(self, node):

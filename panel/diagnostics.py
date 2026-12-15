@@ -30,16 +30,16 @@ def size(value):
         value /= 1024
 
 
-def duration(seconds):
+def duration(seconds, tr=str):
     if seconds < 60:
-        return "不足 1 分钟"
+        return tr("不足 1 分钟")
     if seconds < 3600:
-        return f"约 {seconds // 60} 分钟"
+        return tr("约 {0} 分钟").format(seconds // 60)
     if seconds < 86400:
-        return f"约 {seconds / 3600:.1f} 小时"
+        return tr("约 {0:.1f} 小时").format(seconds / 3600)
     if seconds > 365 * 86400:
-        return "超过一年"
-    return f"约 {seconds / 86400:.1f} 天"
+        return tr("超过一年")
+    return tr("约 {0:.1f} 天").format(seconds / 86400)
 
 
 class Trends:
@@ -124,7 +124,7 @@ def topology(node):
     return [list(layer.values()) for layer in layers]
 
 
-def simulate(node):
+def simulate(node, tr=str):
     """Remove one cause at a time. Never rank paths that a flow cannot use."""
     live = spare = 0
     cases = []
@@ -135,13 +135,13 @@ def simulate(node):
         live |= bit
         if p["standby"]:
             spare |= bit
-        cases.append(("线路", bit))
+        cases.append((tr("线路"), bit))
     for group in node.get("risk", []):
         if (group["paths"] & live).bit_count() > 1:
-            cases.append(("同一故障域", group["paths"] & live))
+            cases.append((tr("同一故障域"), group["paths"] & live))
     for q in node.get("quota", []):
         if q.get("paths", 0) & live:
-            cases.append(("流量包", q["paths"] & live))
+            cases.append((tr("流量包"), q["paths"] & live))
 
     # Count equivalent flows once even when many customers share a service.
     groups = Counter(
@@ -180,40 +180,44 @@ def simulate(node):
                     "standby": fallback,
                     "staying": staying,
                     "candidates": names(candidates),
-                    "services": "、".join(str(s or "默认") for s in sorted(services)),
+                    "services": tr("、").join(
+                        str(s or tr("默认")) for s in sorted(services)
+                    ),
                 }
             )
     return results
 
 
-def explain_event(old, new, reason):
-    before = f"线路 {old}" if old else "无可用线路"
-    after = f"线路 {new}" if new else "无可用线路"
-    return f"{before} → {after}，{REASON.get(reason, '选路变化')}"
+def explain_event(old, new, reason, tr=str):
+    before = tr("线路 {0}").format(old) if old else tr("无可用线路")
+    after = tr("线路 {0}").format(new) if new else tr("无可用线路")
+    return tr("{0} → {1}，{2}").format(
+        before, after, tr(REASON.get(reason, "选路变化"))
+    )
 
 
-def diagnose(node, now=None):
+def diagnose(node, now=None, tr=str):
     """Use fixed labels and numeric counters. Never echo a raw log line."""
     now = time.time() if now is None else now
     findings = []
 
     def add(level, item, detail):
         findings.append(
-            {"level": level, "label": LEVEL[level], "item": item, "detail": detail}
+            {"level": level, "label": tr(LEVEL[level]), "item": item, "detail": detail}
         )
 
     if node["status"] != "running":
         if node["status"] == "failed":
             add(
                 "error",
-                "进程",
-                "启动或运行失败。先检查配置、密钥、端口占用和设备权限。",
+                tr("进程"),
+                tr("启动或运行失败。先检查配置、密钥、端口占用和设备权限。"),
             )
         else:
-            add("info", "进程", "当前没有运行。启动后再查看实时数据。")
+            add("info", tr("进程"), tr("当前没有运行。启动后再查看实时数据。"))
         return findings
     if not node["stamp"]:
-        add("info", "进程", "正在等待首份状态。")
+        add("info", tr("进程"), tr("正在等待首份状态。"))
         return findings
 
     paths = node["paths"]
@@ -223,86 +227,132 @@ def diagnose(node, now=None):
         if node["cipher"] == "none":
             add(
                 "warn",
-                "保护方式",
-                "当前仅做认证，线路上的内容可见。需要保密时，在两端启用同一种加密方式。",
+                tr("保护方式"),
+                tr(
+                    "当前仅做认证，线路上的内容可见。需要保密时，在两端启用同一种加密方式。"
+                ),
             )
         if not node["live"]:
             add(
                 "error",
-                "连通性",
-                "没有可用线路。核对两端版本、密钥、节点池、流量包和对端是否启动。",
+                tr("连通性"),
+                tr("没有可用线路。核对两端版本、密钥、节点池、流量包和对端是否启动。"),
             )
         elif any(not s["selected_mask"] for s in sessions):
-            add("error", "选路", "部分会话无路可走。检查来源授权、固定 IP 和剩余流量。")
+            add(
+                "error",
+                tr("选路"),
+                tr("部分会话无路可走。检查来源授权、固定 IP 和剩余流量。"),
+            )
         else:
             add(
                 "good",
-                "连通性",
-                f"{node['live']}/{len(paths)} 条线路在线，当前 {len(sessions)} 个会话。",
+                tr("连通性"),
+                tr("{0}/{1} 条线路在线，当前 {2} 个会话。").format(
+                    node["live"], len(paths), len(sessions)
+                ),
             )
     elif node["role"] == "forward":
         errors = sum(m.get("errors", 0) for m in node.get("map", []))
         add(
             "warn" if errors else "info",
-            "普通映射",
-            f"{len(node.get('map', []))} 条映射，累计 {errors} 次错误。普通映射沿用应用协议，没有线路池。",
+            tr("普通映射"),
+            tr(
+                "{0} 条映射，累计 {1} 次错误。普通映射沿用应用协议，没有线路池。"
+            ).format(len(node.get("map", [])), errors),
         )
     else:
-        add("good", "进程", "进程运行中。单个节点的状态不能确认整条链路可用。")
+        add("good", tr("进程"), tr("进程运行中。单个节点的状态不能确认整条链路可用。"))
 
     pool = node.get("pool")
     if pool:
-        version = f"版本 {pool['revision']}"
+        version = tr("版本 {0}").format(pool["revision"])
         if pool["retired"]:
-            add("warn", "节点池", version + " 已将本节点撤下。请核对部署目录。")
+            add(
+                "warn",
+                tr("节点池"),
+                tr("{0} 已将本节点撤下。请核对部署目录。").format(version),
+            )
         elif pool["expired"] or pool["expires"] <= now:
             add(
                 "error",
-                "节点池",
-                version + " 已过期。请发布者续签并更新，客户端再检查一次。",
+                tr("节点池"),
+                tr("{0} 已过期。请发布者续签并更新，客户端再检查一次。").format(
+                    version
+                ),
             )
         elif pool["failures"]:
             add(
                 "warn",
-                "节点池",
-                f"连续 {pool['failures']} 次检查失败，沿用有效的{version}。请核对更新源、时钟和签名。",
+                tr("节点池"),
+                tr(
+                    "连续 {0} 次检查失败，沿用有效的{1}。请核对更新源、时钟和签名。"
+                ).format(pool["failures"], version),
             )
         elif pool["expires"] - now < 86400:
-            add("warn", "节点池", version + " 不足一天到期。请发布者尽快续期。")
+            add(
+                "warn",
+                tr("节点池"),
+                tr("{0} 不足一天到期。请发布者尽快续期。").format(version),
+            )
         else:
-            add("good", "节点池", version + " 在有效期内。")
+            add("good", tr("节点池"), tr("{0} 在有效期内。").format(version))
 
     for flag, label in (
-        ("peer_blocked", "对端流量包暂停"),
-        ("exhausted", "本进程发送额度用尽"),
+        ("peer_blocked", tr("对端流量包暂停")),
+        ("exhausted", tr("本进程发送额度用尽")),
     ):
         ids = [str(p["id"]) for p in paths if p.get(flag)]
         if ids:
-            add("warn", "线路限制", f"线路 {','.join(ids)} 暂不可用，{label}。")
+            add(
+                "warn",
+                tr("线路限制"),
+                tr("线路 {0} 暂不可用，{1}。").format(",".join(ids), label),
+            )
     for q in node.get("quota", []):
-        scope = "线路 " + names(q["paths"]) if paths and q.get("paths") else "本节点"
+        scope = (
+            tr("线路 ") + names(q["paths"])
+            if paths and q.get("paths")
+            else tr("本节点")
+        )
         if q["unavailable"]:
-            add("error", "流量包", scope + " 计量不可用，检查计量网卡和共享计数文件。")
+            add(
+                "error",
+                tr("流量包"),
+                tr("{0} 计量不可用，检查计量网卡和共享计数文件。").format(scope),
+            )
         elif q["blocked"]:
-            add("warn", "流量包", scope + " 的流量包暂停，请核对用量、预留和续费时间。")
+            add(
+                "warn",
+                tr("流量包"),
+                tr("{0} 的流量包暂停，请核对用量、预留和续费时间。").format(scope),
+            )
         elif "runway_seconds" in q:
             left = q["runway_seconds"]
             before = not q["next_reset"] or now + left < q["next_reset"]
-            ending = "，早于重置" if before and q["next_reset"] else ""
+            ending = tr("，早于重置") if before and q["next_reset"] else ""
             add(
                 "warn" if before and left < 86400 else "info",
-                "流量预估",
-                f"{scope} 可用 {size(q['remaining'])}。按最近 {q['sample_seconds']} 秒的消耗，距暂停{duration(left)}{ending}。",
+                tr("流量预估"),
+                tr("{0} 可用 {1}。按最近 {2} 秒的消耗，距暂停{3}{4}。").format(
+                    scope,
+                    size(q["remaining"]),
+                    q["sample_seconds"],
+                    duration(left, tr),
+                    ending,
+                ),
             )
         elif q["remaining"] <= (int(q["limit"]) - q["reserve"]) // 10:
             add(
                 "warn",
-                "流量包",
-                f"{scope} 可用量不超过 10%，剩余 {size(q['remaining'])}。",
+                tr("流量包"),
+                tr("{0} 可用量不超过 10%，剩余 {1}。").format(
+                    scope, size(q["remaining"])
+                ),
             )
 
     if node.get("last_route"):
-        add("info", "最近换路", node["last_route"])
+        add("info", tr("最近换路"), node["last_route"])
 
     known = [s for s in node.get("segment", []) if s["known"]]
     if known:
@@ -315,22 +365,28 @@ def diagnose(node, now=None):
             s = max(jumps, key=lambda v: v["delta_ms"])
             add(
                 "warn",
-                "分段变慢",
-                f"线路 {s['id']} 第 {s['hop']} 段往返 {s['rtt_ms']:.1f} ms，比近期基线高 {s['delta_ms']:.1f} ms。",
+                tr("分段变慢"),
+                tr(
+                    "线路 {0} 第 {1} 段往返 {2:.1f} ms，比近期基线高 {3:.1f} ms。"
+                ).format(s["id"], s["hop"], s["rtt_ms"], s["delta_ms"]),
             )
         else:
             s = max(known, key=lambda v: v["rtt_ms"])
             add(
                 "info",
-                "分段测量",
-                f"已测区段里，线路 {s['id']} 第 {s['hop']} 段的往返时间最长，为 {s['rtt_ms']:.1f} ms。",
+                tr("分段测量"),
+                tr(
+                    "已测区段里，线路 {0} 第 {1} 段的往返时间最长，为 {2:.1f} ms。"
+                ).format(s["id"], s["hop"], s["rtt_ms"]),
             )
         lossy = max(known, key=lambda v: v["loss"])
         if lossy["loss"] >= 0.05:
             add(
                 "warn",
-                "探测丢失",
-                f"线路 {lossy['id']} 第 {lossy['hop']} 段的探测丢失率为 {lossy['loss']:.1%}。",
+                tr("探测丢失"),
+                tr("线路 {0} 第 {1} 段的探测丢失率为 {2:.1%}。").format(
+                    lossy["id"], lossy["hop"], lossy["loss"]
+                ),
             )
 
     gaps = [r for r in node["drills"] if r["blocked"]]
@@ -338,14 +394,16 @@ def diagnose(node, now=None):
         bad = max(gaps, key=lambda r: r["blocked"])
         add(
             "warn",
-            "故障预演",
-            f"停用线路 {bad['paths']} 后，{bad['blocked']} 个会话没有接替线路。请核对授权和故障域。",
+            tr("故障预演"),
+            tr("停用线路 {0} 后，{1} 个会话没有接替线路。请核对授权和故障域。").format(
+                bad["paths"], bad["blocked"]
+            ),
         )
     elif node["drills"]:
         add(
             "good",
-            "故障预演",
-            "逐项模拟停用，当前已选路的会话均有接替线路。",
+            tr("故障预演"),
+            tr("逐项模拟停用，当前已选路的会话均有接替线路。"),
         )
     shared = max(
         sessions,
@@ -354,13 +412,15 @@ def diagnose(node, now=None):
     )
     if shared.get("independent") == 0:
         overlap = shared.get("shared_domains")
-        description = "补发候选和主路共用故障域。"
+        description = tr("补发候选和主路共用故障域。")
         if overlap:
-            description = f"主路 {shared['main_path']} 和补发候选 {shared['reserve_path']} 共用 {overlap} 个故障域。"
+            description = tr("主路 {0} 和补发候选 {1} 共用 {2} 个故障域。").format(
+                shared["main_path"], shared["reserve_path"], overlap
+            )
         add(
             "warn",
-            "故障域",
-            description + "同一机房或同一中继失效时，可能一起离线。",
+            tr("故障域"),
+            description + tr("同一机房或同一中继失效时，可能一起离线。"),
         )
     if any(s["mode"] == "economy" for s in sessions):
         repair = sum(p["repair_bytes"] for p in paths)
@@ -368,42 +428,56 @@ def diagnose(node, now=None):
         saved = sum(p["probes_saved"] for p in paths)
         add(
             "info",
-            "省流补发",
-            f"本进程累计补发 {size(repair)}，反馈 {size(feedback)}，省去 {saved} 次探测。",
+            tr("省流补发"),
+            tr("本进程累计补发 {0}，反馈 {1}，省去 {2} 次探测。").format(
+                size(repair), size(feedback), saved
+            ),
         )
         reserves = {s.get("reserve_path") for s in sessions}
         for p in paths:
             if p["id"] in reserves or p["standby"]:
                 add(
                     "info",
-                    f"线路 {p['id']}",
-                    f"进程累计发送 {size(p['tx_bytes'])}，其中探测 {size(p['tx_probe_bytes'])}、补发 {size(p['repair_bytes'])}。含过去承载业务的用量。",
+                    tr("线路 {0}").format(p["id"]),
+                    tr(
+                        "进程累计发送 {0}，其中探测 {1}、补发 {2}。含过去承载业务的用量。"
+                    ).format(
+                        size(p["tx_bytes"]),
+                        size(p["tx_probe_bytes"]),
+                        size(p["repair_bytes"]),
+                    ),
                 )
     if summary.get("idle_probe"):
         add(
             "info",
-            "空闲探测",
-            f"当前每 {summary['probe_ms']} ms 检查一次线路。新业务到来后自动恢复活跃频率，登记与续租单独运行。",
+            tr("空闲探测"),
+            tr(
+                "当前每 {0} ms 检查一次线路。新业务到来后自动恢复活跃频率，登记与续租单独运行。"
+            ).format(summary["probe_ms"]),
         )
     if summary.get("cache_evictions"):
         add(
             "warn",
-            "补发缓存",
-            "缓存已触及上限，部分 UDP 报文没有补发保障。请检查拥塞或降低发送速率。",
+            tr("补发缓存"),
+            tr("缓存已触及上限，部分 UDP 报文没有补发保障。请检查拥塞或降低发送速率。"),
         )
     if node["kernel_mode"] != "off" and not node.get("kernel", {}).get("active"):
         add(
             "info",
-            "内核观测",
-            "当前未使用 eBPF。可用 flayer kernel 检查构建和系统支持。",
+            tr("内核观测"),
+            tr("当前未使用 eBPF。可用 flayer kernel 检查构建和系统支持。"),
         )
     if node["xdp_mode"] != "off" and not node.get("xdp", {}).get("active"):
-        add("info", "中继", "当前使用普通套接字。请核对原生 XDP 支持和流量包设置。")
+        add(
+            "info",
+            tr("中继"),
+            tr("当前使用普通套接字。请核对原生 XDP 支持和流量包设置。"),
+        )
     if node.get("xdp", {}).get("route_miss"):
         add(
             "warn",
-            "中继",
-            "部分报文未命中内核转发表，请检查专用接口的转发设置、路由和邻居。",
+            tr("中继"),
+            tr("部分报文未命中内核转发表，请检查专用接口的转发设置、路由和邻居。"),
         )
     order = {"error": 0, "warn": 1, "good": 2, "info": 3}
     return sorted(findings, key=lambda r: order[r["level"]])

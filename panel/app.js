@@ -6,9 +6,9 @@ const esc = (value) =>
     /[&<>"']/g,
     (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c],
   );
-const format = (value) => Number(value || 0).toLocaleString("zh-CN");
+const format = (value) => Number(value || 0).toLocaleString(document.documentElement.lang);
 const clock = (time) =>
-  time ? new Date(time).toLocaleTimeString("zh-CN", { hour12: false }) : "—";
+  time ? new Date(time).toLocaleTimeString(document.documentElement.lang, { hour12: false }) : "—";
 const bytes = (value) => {
   let v = Number(value || 0);
   const units = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
@@ -21,30 +21,30 @@ const bytes = (value) => {
 };
 const duration = (v) =>
   v >= 86400
-    ? `${Math.floor(v / 86400)} 天 ${Math.floor(v / 3600) % 24} 小时`
+    ? tr`${Math.floor(v / 86400)} 天 ${Math.floor(v / 3600) % 24} 小时`
     : v >= 3600
-      ? `${Math.floor(v / 3600)} 小时 ${Math.floor(v / 60) % 60} 分`
+      ? tr`${Math.floor(v / 3600)} 小时 ${Math.floor(v / 60) % 60} 分`
       : v >= 60
-        ? `${Math.floor(v / 60)} 分 ${v % 60} 秒`
-        : `${v} 秒`;
+        ? tr`${Math.floor(v / 60)} 分 ${v % 60} 秒`
+        : tr`${v} 秒`;
 const ms = (v) => (Number.isFinite(v) ? `${Number(v).toFixed(v < 1 ? 2 : 1)} ms` : "—");
 const loss = (v) => (v > 0 && v < 0.001 ? "<0.1%" : `${(100 * (v || 0)).toFixed(1)}%`);
-const modes = {
+const modes = localLabels({
   best: "优选",
   duplicate: "双发",
   stripe: "分流",
   adaptive: "自适应",
   economy: "省流补发",
-};
-const roles = {
+});
+const roles = localLabels({
   entry: "入口",
   exit: "出口",
   relay: "中继",
   forward: "端口映射",
   transit: "多跳中继",
   rendezvous: "地址登记",
-};
-const actions = {
+});
+const actions = localLabels({
   ready: "进程已就绪",
   stopped: "进程已停止",
   failed: "进程异常退出",
@@ -80,14 +80,14 @@ const actions = {
   "ip-found": "本机 IP 恢复",
   "ip-missing": "本机 IP 已移除",
   settings: "线路设置已保存",
-};
-const statusText = {
+});
+const statusText = localLabels({
   running: "运行中",
   stopped: "已停止",
   starting: "启动中",
   stopping: "停止中",
   failed: "启动或运行失败",
-};
+});
 let token = location.hash.slice(1);
 try {
   if (token) sessionStorage.setItem("flayer", token);
@@ -97,21 +97,31 @@ try {
 }
 history.replaceState(null, "", location.pathname);
 const running = (n) => n.status === "running";
-const label = (n) => [n.protocol.toUpperCase(), roles[n.role] || "未知"].filter(Boolean).join(" ");
+const label = (n) =>
+  [n.protocol.toUpperCase(), roles[n.role] || tr("未知")].filter(Boolean).join(" ");
 const nodeTitle = (n) =>
   model.demo
     ? {
-        access: "接入端",
-        origin: "业务端",
-        "in-1": "入口 A",
-        "in-2": "入口 B",
-        "out-1": "出口 A",
-        "out-2": "出口 B",
+        access: tr("接入端"),
+        origin: tr("业务端"),
+        "in-1": tr("入口 A"),
+        "in-2": tr("入口 B"),
+        "out-1": tr("出口 A"),
+        "out-2": tr("出口 B"),
       }[n.name] || n.name
-    : n.name;
+    : processTitle(n.name);
+
+// The backend uses a stable identifier for managed tunnels and subscriptions.
+function processTitle(name) {
+  if (!model.sessions || document.documentElement.lang !== "en") return name;
+  return name.replace(/·(入口|出口|订阅)$/u, (_, role) => " · " + tr(role));
+}
 
 async function api(path, data) {
-  const headers = { Authorization: "Bearer " + token };
+  const headers = {
+    Authorization: "Bearer " + token,
+    "Accept-Language": document.documentElement.lang,
+  };
   if (data) headers["Content-Type"] = "application/json";
   const controller = new AbortController();
   const limit = setTimeout(() => controller.abort(), 15000);
@@ -125,10 +135,14 @@ async function api(path, data) {
     });
     if ([401, 403].includes(response.status)) {
       token = "";
-      throw new Error("请使用启动终端中显示的完整本机链接重新打开面板。");
+      throw new Error(tr("请使用启动终端中显示的完整本机链接重新打开面板。"));
     }
     const result = await response.json();
-    if (!response.ok) throw new Error(result.error || "请求未完成");
+    if (!response.ok) {
+      const error = new Error(result.error || tr("请求未完成"));
+      error.messages = result.messages;
+      throw error;
+    }
     return result;
   } finally {
     clearTimeout(limit);
@@ -137,23 +151,23 @@ async function api(path, data) {
 
 function selectedAs(n, p) {
   const rows = n.session || [];
-  if (p.in_pool === 0) return ["已排除", "muted"];
-  if (!p.enabled && n.paths.some((p) => p.pinned)) return ["未选中", "muted"];
-  if (!p.enabled) return ["未授权", "muted"];
-  if (p.quota_blocked) return ["流量包暂停", "warn"];
-  if (p.peer_blocked) return ["对端停用", "warn"];
-  if (p.exhausted) return ["额度用尽", "warn"];
-  if (!p.available) return [n.ip_pool ? "本机无此 IP" : "等待发现", "muted"];
-  if (!p.live) return [n.ip_pool ? "等待探测" : "离线", "warn"];
+  if (p.in_pool === 0) return [tr("已排除"), "muted"];
+  if (!p.enabled && n.paths.some((p) => p.pinned)) return [tr("未选中"), "muted"];
+  if (!p.enabled) return [tr("未授权"), "muted"];
+  if (p.quota_blocked) return [tr("流量包暂停"), "warn"];
+  if (p.peer_blocked) return [tr("对端停用"), "warn"];
+  if (p.exhausted) return [tr("额度用尽"), "warn"];
+  if (!p.available) return [n.ip_pool ? tr("本机无此 IP") : tr("等待发现"), "muted"];
+  if (!p.live) return [n.ip_pool ? tr("等待探测") : tr("离线"), "warn"];
   if (rows.some((r) => r.mode === "stripe" && r.selected_mask & (1 << (p.id - 1))))
-    return ["分流", "info"];
-  if (rows.some((r) => r.main_path === p.id)) return ["主路", "good"];
-  if (rows.some((r) => r.copy_path === p.id)) return ["副本", "info"];
-  if (rows.some((r) => r.reserve_path === p.id)) return ["补发候选", "info"];
-  return p.standby ? ["备用", "muted"] : ["就绪", "good"];
+    return [tr("分流"), "info"];
+  if (rows.some((r) => r.main_path === p.id)) return [tr("主路"), "good"];
+  if (rows.some((r) => r.copy_path === p.id)) return [tr("副本"), "info"];
+  if (rows.some((r) => r.reserve_path === p.id)) return [tr("补发候选"), "info"];
+  return p.standby ? [tr("备用"), "muted"] : [tr("就绪"), "good"];
 }
 function pathLabel(p) {
-  return p.chain || p.domain || "线路 " + p.id;
+  return p.chain || p.domain || tr("线路 ") + p.id;
 }
 
 const small = matchMedia("(max-width:680px)");
@@ -175,7 +189,7 @@ let busy = false,
   fetching = false,
   messageUntil = 0;
 let tunnels, networkIndex;
-const views = {
+const views = localLabels({
   tunnel: "隧道",
   session: "会话",
   pools: "节点池订阅",
@@ -189,7 +203,7 @@ const views = {
   network: "本机网络",
   experiment: "双线路实验",
   hardware: "硬件信息",
-};
+});
 const connectionViews = ["limits", "paths", "services", "graph", "traffic", "diagnosis"];
 const supportsPaths = (n) => n && ["entry", "exit"].includes(n.role);
 const hidden = (id, hide) => {
@@ -205,13 +219,25 @@ const hint = (value) => `<p class="note">${esc(value)}</p>`;
 const empty = (value) => `<p class="empty">${esc(value)}</p>`;
 const nameOf = (p) => pathLabel(p).replaceAll(">", " → ");
 
-function report(message = "", error = false) {
-  put("notice", error ? message : "");
-  hidden("notice", !error);
-  if (!error) {
-    messageUntil = Date.now() + 4500;
-    put("status", message);
-  }
+// Keep a validation error readable after a language change without replaying the action.
+let warning;
+function warn(error) {
+  warning = error;
+  const text =
+    typeof error === "string"
+      ? tr(error)
+      : error instanceof TypeError
+        ? tr("操作未完成，请检查本机连接。")
+        : (error.messages?.[document.documentElement.lang] ?? error.message);
+  put("notice", text);
+  hidden("notice", false);
+}
+function report(message = "") {
+  warning = null;
+  put("notice", "");
+  hidden("notice", true);
+  messageUntil = Date.now() + 4500;
+  put("status", message);
 }
 function ask(title, reason, confirm) {
   put("question", title);
@@ -228,14 +254,23 @@ function setup() {
   tunnels = tunnelEditor();
   quotaEditor();
   subscriptionInstaller();
+  localizeTree();
+  nodes.size = small.matches ? 1 : 6;
+  small.addEventListener("change", () => {
+    nodes.size = small.matches ? 1 : 6;
+    if (model) paint();
+  });
+}
+function localizeTree() {
+  const collapsed = byId("branch")?.getAttribute("aria-expanded") === "false";
   const item = (key) =>
     `<div role="treeitem" data-view="${key}" tabindex="-1"><span>${views[key]}</span></div>`;
   tree.innerHTML =
     item("tunnel") +
     item("session") +
     item("pools") +
-    `<div role="treeitem" id="branch" tabindex="-1" aria-expanded="true" aria-label="连接">
-    <i aria-hidden="true">−</i><span>连接</span><div role="group">${connectionViews.map(item).join("")}</div>
+    `<div role="treeitem" id="branch" tabindex="-1" aria-expanded="true" aria-label="${tr("连接")}">
+    <i aria-hidden="true">−</i><span>${tr("连接")}</span><div role="group">${connectionViews.map(item).join("")}</div>
     </div>` +
     item("events") +
     item("network") +
@@ -244,11 +279,7 @@ function setup() {
   byId("category").innerHTML = Object.entries(views)
     .map(([key, text]) => `<option value="${key}">${text}</option>`)
     .join("");
-  nodes.size = small.matches ? 1 : 6;
-  small.addEventListener("change", () => {
-    nodes.size = small.matches ? 1 : 6;
-    if (model) paint();
-  });
+  if (collapsed) expand(false);
 }
 function expand(open) {
   const branch = byId("branch");
@@ -275,7 +306,7 @@ function navigation() {
   const poolHidden = !model.sessions && !n?.subscribed;
   tree.querySelector('[data-view="pools"]').hidden = poolHidden;
   byId("category").querySelector('[value="pools"]').disabled = poolHidden;
-  const regular = model.sessions ? "普通转发" : "会话";
+  const regular = model.sessions ? tr("普通转发") : tr("会话");
   tree.querySelector('[data-view="session"]>span').textContent = regular;
   byId("category").querySelector('[value="session"]').textContent = regular;
   for (const key of connectionViews) {
@@ -319,7 +350,7 @@ function navigation() {
       b.disabled = !saved.value;
   }
 }
-function table(title, headings, rows, noRows = "暂无数据", style = "", attrs = null) {
+function table(title, headings, rows, noRows = tr("暂无数据"), style = "", attrs = null) {
   const head = headings.map((h) => `<th scope="col">${esc(h)}</th>`).join("");
   const body = rows
     .map(
@@ -338,15 +369,15 @@ function table(title, headings, rows, noRows = "暂无数据", style = "", attrs
 function facts(title, data) {
   const body = Object.entries(data)
     .filter(([, v]) => v != null)
-    .map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`)
+    .map(([k, v]) => `<dt>${esc(tr(k))}</dt><dd>${esc(v)}</dd>`)
     .join("");
   return box(title, `<div class="scroll" tabindex="0"><dl class="facts">${body}</dl></div>`);
 }
 function processList() {
   return (
     table(
-      "本机进程",
-      ["名称", "角色", "状态", "可用线路", "会话"],
+      tr("本机进程"),
+      [tr("名称"), tr("角色"), tr("状态"), tr("可用线路"), tr("会话")],
       model.nodes.map((n) => [
         esc(nodeTitle(n)),
         esc(label(n)),
@@ -354,20 +385,29 @@ function processList() {
         n.total ? `${n.live} / ${n.total}` : "—",
         n.active,
       ]),
-      "当前没有进程",
+      tr("当前没有进程"),
       "",
       (i) => {
         const row = model.nodes[i];
         return `data-node="${esc(row.name)}" aria-selected="${row.name === selected}" tabindex="${row.name === selected ? 0 : -1}"`;
       },
-    ) + hint("选中进程后可重载配置或停止。双击一行可查看相应的转发设置。")
+    ) + hint(tr("选中进程后可重载配置或停止。双击一行可查看相应的转发设置。"))
   );
 }
 function services(n) {
   if (n.map)
     return table(
-      "端口映射",
-      ["本机端口", "协议", "目标端口", "活跃", "累计", "上行", "下行", "错误"],
+      tr("端口映射"),
+      [
+        tr("本机端口"),
+        tr("协议"),
+        tr("目标端口"),
+        tr("活跃"),
+        tr("累计"),
+        tr("上行"),
+        tr("下行"),
+        tr("错误"),
+      ],
       n.map.map((r) => [
         r.listen_port,
         esc(r.protocol.toUpperCase()),
@@ -381,74 +421,81 @@ function services(n) {
     );
   if (n.transit || n.role === "transit")
     return table(
-      "中继路径",
-      ["线路", "状态", "已转发"],
+      tr("中继路径"),
+      [tr("线路"), tr("状态"), tr("已转发")],
       (n.transit || []).map((r) => [
         r.id,
-        badge(r.active ? "转发中" : "未激活", r.active ? "good" : "muted"),
+        badge(r.active ? tr("转发中") : tr("未激活"), r.active ? "good" : "muted"),
         bytes(r.bytes),
       ]),
-      "当前没有启用的中继路径",
+      tr("当前没有启用的中继路径"),
     );
   if (!n.service) {
     const s = n.summary || {};
     const rows = Object.entries({
-      registrations: "累计登记",
-      active: n.role === "relay" ? "当前连接对" : "有效登记",
-      answers: "地址应答",
-      relayed: "已转发帧",
-      relay_bytes: "已转发字节",
-      relay_limit: "转发额度",
-      bytes: "已转发字节",
-      rejected: "拒绝记录",
+      registrations: tr("累计登记"),
+      active: n.role === "relay" ? tr("当前连接对") : tr("有效登记"),
+      answers: tr("地址应答"),
+      relayed: tr("已转发帧"),
+      relay_bytes: tr("已转发字节"),
+      relay_limit: tr("转发额度"),
+      bytes: tr("已转发字节"),
+      rejected: tr("拒绝记录"),
     })
       .filter(([key]) => key in s)
       .map(([key, title]) => [title, format(s[key])]);
-    return table("转发统计", ["项目", "数值"], rows, "等待采样");
+    return table(tr("转发统计"), [tr("项目"), tr("数值")], rows, tr("等待采样"));
   }
   const a = table(
-    "服务端口",
-    ["编号", n.role === "entry" ? "监听端口" : "目标端口", "活跃", "累计建立", "输入", "已交付"],
+    tr("服务端口"),
+    [
+      tr("编号"),
+      n.role === "entry" ? tr("监听端口") : tr("目标端口"),
+      tr("活跃"),
+      tr("累计建立"),
+      tr("输入"),
+      tr("已交付"),
+    ],
     n.service.map((s) => [
-      s.id || "默认",
+      s.id || tr("默认"),
       n.ports[s.id] || "—",
       format(s.active),
       format(s.opened),
       bytes(s.input_bytes),
       bytes(s.delivered_bytes),
     ]),
-    "未配置服务",
+    tr("未配置服务"),
     "compact",
   );
   const b = table(
-    "活跃会话",
+    tr("活跃会话"),
     [
-      "会话",
-      "服务",
-      "策略",
-      "主路",
-      "副本",
-      "补发候选",
-      "确认等待",
-      "暂避线路",
-      "来源分类",
-      "客户端时延",
-      "重传",
+      tr("会话"),
+      tr("服务"),
+      tr("策略"),
+      tr("主路"),
+      tr("副本"),
+      tr("补发候选"),
+      tr("确认等待"),
+      tr("暂避线路"),
+      tr("来源分类"),
+      tr("客户端时延"),
+      tr("重传"),
     ],
     (n.session || []).map((s) => [
       "#" + esc(s.flow),
-      s.service || "默认",
+      s.service || tr("默认"),
       badge(modes[s.mode] || s.mode, "info"),
       s.main_path || "—",
       s.copy_path || "—",
       s.reserve_path || "—",
       s.recovery_ms ? s.recovery_ms + " ms" : "—",
-      s.cooldown_ms ? s.deferred_path + "（余 " + s.cooldown_ms + " ms）" : "—",
-      esc(s.carrier === "unknown" ? "未匹配" : s.carrier || "—"),
+      s.cooldown_ms ? tr`${s.deferred_path}（余 ${s.cooldown_ms} ms）` : "—",
+      esc(s.carrier === "unknown" ? tr("未匹配") : s.carrier || "—"),
       ms(s.client_rtt_ms),
       s.client_retransmits ?? "—",
     ]),
-    "没有活跃会话",
+    tr("没有活跃会话"),
     "medium",
   );
   return a + b;
@@ -457,7 +504,7 @@ function services(n) {
 function hops(n, p) {
   if (model.bundle && ["access", "origin"].includes(n.name)) {
     const id = p.id === 1 ? "A" : "B";
-    return ["入口 " + id, "出口 " + id];
+    return [tr("入口 ") + id, tr("出口 ") + id];
   }
   if (p.chain) return p.chain.split(">").slice(1, -1);
   if (p.type === "punch") return [];
@@ -465,7 +512,7 @@ function hops(n, p) {
 }
 function diagram(n, compact = false) {
   const paths = n.mesh ? n.paths.filter((p) => p.chain) : n.paths;
-  if (!paths.length) return empty("暂无候选线路");
+  if (!paths.length) return empty(tr("暂无候选线路"));
   const layered = !compact && n.layers?.length;
   if (layered && !byRoute) return layeredDiagram(n, paths);
   let shown = paths;
@@ -501,37 +548,45 @@ function diagram(n, compact = false) {
         <text x="${x}" y="${y - 8}">${esc(s.length > len ? s.slice(0, len - 1) + "…" : s)}</text></g>`;
         })
         .join("");
-      const info = `${p.id} · ${state}${available ? " · " + ms(p.rtt_ms) : ""}${!compact && available ? " · 丢失 " + loss(p.loss) : ""}`;
+      const info = `${p.id} · ${state}${available ? " · " + ms(p.rtt_ms) : ""}${!compact && available ? tr(" · 丢失 ") + loss(p.loss) : ""}`;
       const curve = `M${left - 16} ${center}H${left - 8}L${left + 8} ${y}H${right - 8}L${right + 8} ${center}H${right + 16}`;
-      return `<g class="${color}" role="button" tabindex="0" data-route="${p.id}" aria-label="线路 ${p.id} ${esc(state)}，查看设置">
+      return `<g class="${color}" role="button" tabindex="0" data-route="${p.id}" aria-label="${tr`线路 ${p.id} ${esc(state)}，查看设置`}">
       <title>${esc(nameOf(p))}</title>
       <rect class="row-bg" x="${left}" y="${y - step / 2}" width="${right - left}" height="${step}"/>
       <path class="connection ${available ? "" : "offline"}" d="${curve}"/>
-      ${positions || `<text x="${w / 2}" y="${y - 8}">直连</text>`}
+      ${positions || `<text x="${w / 2}" y="${y - 8}">${tr("直连")}</text>`}
       <text class="state" x="${w / 2}" y="${y + 17}">${esc(info)}</text></g>`;
     })
     .join("");
   const demo = model.bundle && ["access", "origin"].includes(n.name);
   const figure = `<div class="diagram ${compact ? "compact-graph" : cols >= 5 ? "wide-graph" : ""}">
-    <svg viewBox="0 0 ${w} ${height}" text-anchor="middle" aria-label="端到端线路连接图" role="group">
-      ${lines}${cap(left - 28, n.roaming ? "客户" : demo ? "接入" : "入口")}${cap(right + 28, demo || n.roaming ? "业务" : "出口")}
+    <svg viewBox="0 0 ${w} ${height}" text-anchor="middle" aria-label="${tr("端到端线路连接图")}" role="group">
+      ${lines}${cap(left - 28, n.roaming ? tr("客户") : demo ? tr("接入") : tr("入口"))}${cap(right + 28, demo || n.roaming ? tr("业务") : tr("出口"))}
     </svg></div>`;
   const more =
     paths.length > shown.length
-      ? `当前选中线路和另 1 条，共 ${paths.length} 条`
-      : `可用 ${n.live} / ${paths.length}　活跃会话 ${format(n.active)}`;
+      ? tr`当前选中线路和另 1 条，共 ${paths.length} 条`
+      : tr`可用 ${n.live} / ${paths.length}　活跃会话 ${format(n.active)}`;
   return box(
-    "路径拓扑",
+    tr("路径拓扑"),
     figure +
       `<div class="figure-caption">${more}
-    ${compact ? '<button data-view="graph">完整拓扑</button>' : "　选择路径可查看设置"}
-    ${layered ? '<button type="button" data-command="toggle-topology">按节点显示</button>' : ""}</div>`,
+    ${compact ? `<button data-view="graph">${tr("完整拓扑")}</button>` : tr("　选择路径可查看设置")}
+    ${layered ? `<button type="button" data-command="toggle-topology">${tr("按节点显示")}</button>` : ""}</div>`,
   );
 }
 function pathList(n) {
   return table(
-    "线路",
-    ["编号", "名称", "用途", "时延", "探测丢失", "累计发送", "累计接收"],
+    tr("线路"),
+    [
+      tr("编号"),
+      tr("名称"),
+      tr("用途"),
+      tr("时延"),
+      tr("探测丢失"),
+      tr("累计发送"),
+      tr("累计接收"),
+    ],
     n.paths.map((p) => {
       const [use, color] = selectedAs(n, p);
       return [
@@ -544,7 +599,7 @@ function pathList(n) {
         bytes(p.rx_bytes),
       ];
     }),
-    "等待探测",
+    tr("等待探测"),
     "compact",
     (i) => {
       const id = n.paths[i].id;
@@ -562,11 +617,11 @@ function pathForm(n, p) {
     "quota-open",
     group
       ? group.blocked
-        ? "流量包已暂停…"
-        : "流量包余 " + quotaSize(group.remaining) + "…"
-      : "流量包…",
+        ? tr("流量包已暂停…")
+        : tr("流量包余 ") + quotaSize(group.remaining) + "…"
+      : tr("流量包…"),
   );
-  put("path-weight-label", n.ip_pool ? "线路权重" : "分流权重");
+  put("path-weight-label", n.ip_pool ? tr("线路权重") : tr("分流权重"));
   if (editKey !== key && !dirty) {
     editKey = key;
     dirty = false;
@@ -583,16 +638,16 @@ function pathForm(n, p) {
       else el.readOnly = !n.edit;
     }
   }
-  put("edit-title", `线路 ${p.id}　${nameOf(p)}${n.edit ? "" : "（只读）"}`);
+  put("edit-title", tr`线路 ${p.id}　${nameOf(p)}${n.edit ? "" : tr("（只读）")}`);
   put(
     "edit-info",
     editKey !== key
-      ? "配置已在别处更新，请重置后重试"
+      ? tr("配置已在别处更新，请重置后重试")
       : n.edit
-        ? `已发送 ${format(p.tx_bytes)} B　${n.partner && form.elements.partner.checked ? "同时更新本机两端" : "只更新当前进程"}`
+        ? tr`已发送 ${format(p.tx_bytes)} B　${n.partner && form.elements.partner.checked ? tr("同时更新本机两端") : tr("只更新当前进程")}`
         : n.mesh
-          ? "由组网文件管理"
-          : "启动时加 --edit 可编辑手工线路",
+          ? tr("由组网文件管理")
+          : tr("启动时加 --edit 可编辑手工线路"),
   );
   byId("apply").disabled = !dirty || editKey !== key;
 }
@@ -613,16 +668,16 @@ function mappingDiagram(n) {
       const a = block + 10,
         b = w - a;
       return `<g class="${p.active ? "good" : "info"}">
-      ${device(8, "监听端口", p.listen_port)}${device(w - block - 8, "目标端口", p.target_port)}
+      ${device(8, tr("监听端口"), p.listen_port)}${device(w - block - 8, tr("目标端口"), p.target_port)}
       <path class="connection" d="M${a} ${y}H${b}m-7 -4l7 4 -7 4"/>
-      <text x="${w / 2}" y="${y - 7}">${esc(p.protocol.toUpperCase())} · 活跃 ${format(p.active)}</text>
+      <text x="${w / 2}" y="${y - 7}">${esc(p.protocol.toUpperCase())} · ${tr("活跃")} ${format(p.active)}</text>
       <text x="${w / 2}" y="${y + 16}">↑ ${bytes(p.up_bytes)}　↓ ${bytes(p.down_bytes)}</text></g>`;
     })
     .join("");
   return box(
-    n.map.length > 4 ? "端口路径（前 4 条）" : "端口路径",
+    n.map.length > 4 ? tr("端口路径（前 4 条）") : tr("端口路径"),
     `<div class="diagram mapping">
-    <svg role="img" aria-label="端口转发方向和协议" text-anchor="middle" viewBox="0 0 ${w} ${h}">${lines}</svg></div>`,
+    <svg role="img" aria-label="${tr("端口转发方向和协议")}" text-anchor="middle" viewBox="0 0 ${w} ${h}">${lines}</svg></div>`,
   );
 }
 function chart(n) {
@@ -641,26 +696,35 @@ function chart(n) {
         return `${i ? "L" : "M"}${x.toFixed(1)} ${y.toFixed(1)}`;
       })
       .join(" ");
-  const legend = `<div class="figure-caption"><i class="key"></i>${combined ? "双向合计" : "发送"} ${bytes(latest.tx)}/s
-      ${combined ? "" : `<i class="key rx"></i> 接收 ${bytes(latest.rx)}/s`}</div>`;
+  const legend = `<div class="figure-caption"><i class="key"></i>${combined ? tr("双向合计") : tr("发送")} ${bytes(latest.tx)}/s
+      ${combined ? "" : `<i class="key rx"></i> ${tr("接收")} ${bytes(latest.rx)}/s`}</div>`;
   const graph =
     rows.length < 2
-      ? empty("等待两组速率采样")
-      : `<svg role="img" class="graph" viewBox="0 0 540 153" aria-label="速率曲线，纵轴上限 ${bytes(upper)} 每秒">
+      ? empty(tr("等待两组速率采样"))
+      : `<svg role="img" class="graph" viewBox="0 0 540 153" aria-label="${tr`速率曲线，纵轴上限 ${bytes(upper)} 每秒`}">
      <text x="4" y="13">${bytes(upper)}/s</text>
      <path class="grid-line" d="M4 20H536M4 47.5H536M4 75H536M4 102.5H536M4 130H536"/>
      <path class="plot" d="${draw("tx")}"/>${combined ? "" : `<path class="plot rx" d="${draw("rx")}"/>`}
      <text x="4" y="148">${clock(rows[0].time)}</text>
      <text x="536" y="148" text-anchor="end">${clock(latest.time)}</text></svg>`;
-  return box("实时速率", `<div class="chart">${graph}${legend}</div>`);
+  return box(tr("实时速率"), `<div class="chart">${graph}${legend}</div>`);
 }
 
 function traffic(n) {
   const s = n.summary || {};
   const detail = n.paths.length
     ? table(
-        "线路使用量",
-        ["线路", "探测", "登记", "业务封装", "载荷", "累计发送", "发送上限", "累计接收"],
+        tr("线路使用量"),
+        [
+          tr("线路"),
+          tr("探测"),
+          tr("登记"),
+          tr("业务封装"),
+          tr("载荷"),
+          tr("累计发送"),
+          tr("发送上限"),
+          tr("累计接收"),
+        ],
         n.paths.map((p) => [
           p.id,
           bytes(p.tx_probe_bytes),
@@ -668,7 +732,7 @@ function traffic(n) {
           bytes(p.tx_flow_bytes),
           bytes(p.tx_payload_bytes),
           bytes(p.tx_bytes),
-          p.limit == null ? "不限" : bytes(p.limit),
+          p.limit == null ? tr("不限") : bytes(p.limit),
           bytes(p.rx_bytes),
         ]),
         "",
@@ -682,8 +746,15 @@ function traffic(n) {
     (n.paths.some((p) => p.repairs || p.feedback_bytes || p.probes_saved) ||
     n.session?.some((s) => s.mode === "economy")
       ? table(
-          "省流补发（计入线路使用量）",
-          ["线路", "缺包反馈", "随包确认", "补发帧数", "补发流量", "省去探测"],
+          tr("省流补发（计入线路使用量）"),
+          [
+            tr("线路"),
+            tr("缺包反馈"),
+            tr("随包确认"),
+            tr("补发帧数"),
+            tr("补发流量"),
+            tr("省去探测"),
+          ],
           n.paths.map((p) => [
             p.id,
             bytes(p.feedback_bytes),
@@ -697,7 +768,7 @@ function traffic(n) {
         )
       : "") +
     kernelTables(n) +
-    facts("运行计数", {
+    facts(tr("运行计数"), {
       累计连接: s.opened,
       去重帧: s.duplicates,
       重传: s.retries,
@@ -735,19 +806,19 @@ function diagnosis(n) {
         "</span></li>",
     )
     .join("");
-  let html = box("当前状态", '<ul class="findings">' + items + "</ul>");
+  let html = box(tr("当前状态"), '<ul class="findings">' + items + "</ul>");
   if (!supportsPaths(n) || !running(n)) return html;
   const headers = [
-    "模拟停用",
-    "无路会话",
-    "风险服务",
-    "剩余候选",
-    "涉及会话",
-    "原路仍通",
-    "需备用",
+    tr("模拟停用"),
+    tr("无路会话"),
+    tr("风险服务"),
+    tr("剩余候选"),
+    tr("涉及会话"),
+    tr("原路仍通"),
+    tr("需备用"),
   ];
   html += table(
-    "故障预演",
+    tr("故障预演"),
     headers,
     n.drills.map((r) =>
       [
@@ -763,43 +834,46 @@ function diagnosis(n) {
           '<span class="drill-label" aria-hidden="true">' + headers[i] + "</span>" + text,
       ),
     ),
-    "有正在选路的会话时显示预演结果。",
+    tr("有正在选路的会话时显示预演结果。"),
     "drills",
   );
   return (
     html +
     hint(
-      "按当前授权和在线状态逐项预演，不会停线或发送测试数据。剩余候选还需满足每个会话的规则，切换时间、带宽和目标服务另行验证。",
+      tr(
+        "按当前授权和在线状态逐项预演，不会停线或发送测试数据。剩余候选还需满足每个会话的规则，切换时间、带宽和目标服务另行验证。",
+      ),
     )
   );
 }
 
 function networkView() {
   if (model.network_error) return empty(model.network_error);
-  if (!model.network) return empty("正在读取本机网卡…");
+  if (!model.network) return empty(tr("正在读取本机网卡…"));
   const rows = model.network;
-  if (!rows.length) return empty("未检测到网卡。");
+  if (!rows.length) return empty(tr("未检测到网卡。"));
   const nic = rows.find((r) => r.index === networkIndex) || rows[0];
   networkIndex = nic.index;
   const count = (v) => (v == null ? "—" : bytes(v));
-  const health = (r) => (!r.up ? "停用" : !r.running ? "未就绪" : r.loopback ? "回环" : "运行");
+  const health = (r) =>
+    !r.up ? tr("停用") : !r.running ? tr("未就绪") : r.loopback ? tr("回环") : tr("运行");
   const detail =
     nic.tx_bytes == null
-      ? hint("系统没有提供这张网卡的收发计数。")
+      ? hint(tr("系统没有提供这张网卡的收发计数。"))
       : chart(nic) +
         hint(
-          "收发错误 " +
+          tr("收发错误 ") +
             format(nic.tx_errors + nic.rx_errors) +
-            "　接收丢弃 " +
+            tr("　接收丢弃 ") +
             format(nic.rx_drops) +
             (nic.errors || nic.drops
-              ? "　最近新增错误 " + format(nic.errors) + "、丢弃 " + format(nic.drops)
+              ? tr("　最近新增错误 ") + format(nic.errors) + tr("、丢弃 ") + format(nic.drops)
               : ""),
         );
   return (
     table(
-      "系统网卡",
-      ["网卡", "状态", "发送/秒", "接收/秒", "累计发送", "累计接收"],
+      tr("系统网卡"),
+      [tr("网卡"), tr("状态"), tr("发送/秒"), tr("接收/秒"), tr("累计发送"), tr("累计接收")],
       rows.map((r) => {
         const speed = r.history.at(-1);
         return [
@@ -826,36 +900,38 @@ function networkView() {
       nic.name +
         "　MTU " +
         (nic.mtu || "—") +
-        "　IPv4 地址 " +
+        tr("　IPv4 地址 ") +
         nic.ipv4 +
-        " 个　IPv6 地址 " +
+        tr(" 个　IPv6 地址 ") +
         nic.ipv6 +
-        " 个",
+        tr(" 个"),
     ) +
     detail +
-    hint("包含本机所有程序。回环、虚拟网卡和物理网卡可能重复计量，请单独看计费网卡。")
+    hint(tr("包含本机所有程序。回环、虚拟网卡和物理网卡可能重复计量，请单独看计费网卡。"))
   );
 }
 function experimentView() {
   const { running, rows, progress, protocol, stage, summary } = model.experiment;
   const start = (p) =>
-    `<button type="button" data-command="lab-start" data-protocol="${p}" ${running ? "disabled" : ""}>对照 ${p.toUpperCase()}</button>`;
+    `<button type="button" data-command="lab-start" data-protocol="${p}" ${running ? "disabled" : ""}>${tr`对照 ${p.toUpperCase()}`}</button>`;
   const controls = box(
-    "30 ms 快线与 300 ms 慢线",
-    hint("只走本机回环。先测省流补发，再测持续双发。每轮丢一个上行包，再中断快线 1.9 秒。") +
+    tr("30 ms 快线与 300 ms 慢线"),
+    hint(tr("只走本机回环。先测省流补发，再测持续双发。每轮丢一个上行包，再中断快线 1.9 秒。")) +
       `<div class="experiment-controls">${start("tcp")}${start("udp")}
-    ${running ? '<button data-command="lab-stop" type="button">停止实验</button>' : ""}
-    <span role="status">${protocol ? esc(protocol.toUpperCase() + " · " + stage) : "共约 27 秒"}</span>
+    ${running ? `<button data-command="lab-stop" type="button">${tr("停止实验")}</button>` : ""}
+    <span role="status">${protocol ? esc(protocol.toUpperCase() + " · " + stage) : tr("共约 27 秒")}</span>
     </div>` +
-      (running ? `<progress aria-label="实验进度" max="100" value="${progress}"></progress>` : ""),
+      (running
+        ? `<progress aria-label="${tr("实验进度")}" max="100" value="${progress}"></progress>`
+        : ""),
   );
   if (!rows.length)
-    return controls + hint("实验使用临时端口和密钥，不需要服务器。进行中可以切到其他页面。");
+    return controls + hint(tr("实验使用临时端口和密钥，不需要服务器。进行中可以切到其他页面。"));
   const value = (field, fmt, compare = false) => {
     const top = Math.max(1, ...rows.map((r) => r[field]));
     return rows.map((r) => {
       const n = r[field];
-      if (n == null) return "未收到";
+      if (n == null) return tr("未收到");
       const bar = compare
         ? `<svg aria-hidden="true" class="experiment-bar" viewBox="0 0 100 4" preserveAspectRatio="none"><rect width="${Math.max(0.5, (n / top) * 100)}" height="4" /></svg>`
         : "";
@@ -865,23 +941,23 @@ function experimentView() {
   return (
     controls +
     table(
-      "本次测量",
-      ["指标", ...rows.map((r) => (r.mode === "duplicate" ? "持续双发" : modes[r.mode]))],
+      tr("本次测量"),
+      [tr("指标"), ...rows.map((r) => (r.mode === "duplicate" ? tr("持续双发") : modes[r.mode]))],
       [
-        ["正常往返", ...value("rtt_ms", ms)],
-        ["备路用量", ...value("backup_bytes", (n) => format(n) + " B", true)],
-        ["两路合计", ...value("steady_total_bytes", (n) => format(n) + " B", true)],
-        ["单包到达", ...value("drop_ms", ms)],
-        ["客户回显最长间隔", ...value("reply_gap_ms", ms, true)],
-        ["目标收包最长间隔", ...value("gap_ms", ms, true)],
-        ["仅慢线往返", ...value("slow_rtt_ms", ms)],
-        ["恢复后往返", ...value("restored_ms", ms)],
-        ["目标缺少 / 未回显", ...rows.map((r) => `${r.up_missing} / ${r.echo_missing}`)],
+        [tr("正常往返"), ...value("rtt_ms", ms)],
+        [tr("备路用量"), ...value("backup_bytes", (n) => format(n) + " B", true)],
+        [tr("两路合计"), ...value("steady_total_bytes", (n) => format(n) + " B", true)],
+        [tr("单包到达"), ...value("drop_ms", ms)],
+        [tr("客户回显最长间隔"), ...value("reply_gap_ms", ms, true)],
+        [tr("目标收包最长间隔"), ...value("gap_ms", ms, true)],
+        [tr("仅慢线往返"), ...value("slow_rtt_ms", ms)],
+        [tr("恢复后往返"), ...value("restored_ms", ms)],
+        [tr("目标缺少 / 未回显"), ...rows.map((r) => `${r.up_missing} / ${r.echo_missing}`)],
       ],
     ) +
     (summary ? "<strong>" + esc(summary) + "</strong>" : "") +
     hint(
-      `每轮发送 ${rows[0].sent} 条。用量统计正常期约 4 秒内中继收到的双向封装字节，含探测。单包到达从首次发送算起。最长间隔取断路前后两条相邻记录的到达时间差，客户回显还要走回程。`,
+      tr`每轮发送 ${rows[0].sent} 条。用量统计正常期约 4 秒内中继收到的双向封装字节，含探测。单包到达从首次发送算起。最长间隔取断路前后两条相邻记录的到达时间差，客户回显还要走回程。`,
     )
   );
 }
@@ -893,24 +969,24 @@ function view(n) {
   if (page === "hardware") {
     const c = model.hardware;
     return (
-      facts("当前转发程序", {
+      facts(tr("当前转发程序"), {
         处理器配置: c.profile,
         选路指令集: c.rank.toUpperCase(),
-        "L2 缓存": Number(c.l2_kib) ? format(c.l2_kib) + " KiB" : "未知",
+        "L2 缓存": Number(c.l2_kib) ? format(c.l2_kib) + " KiB" : tr("未知"),
         缓存行: c.cache_line + " B",
-        每档空闲缓冲上限: c.buffers_per_class + " 个",
-        "UDP 中继批量上限": c.udp_relay_batch + " 个包",
-        "AES-256-GCM": c.aes256gcm === "1" ? "可用" : "本机不支持",
-        "HTTPS 订阅": c.pool_https === "1" ? "可用" : "未编译",
-        "Linux eBPF 与 XDP": c.bpf === "1" ? "已编译，启用情况见流量统计" : "未编译",
-      }) + hint("根据本机可用指令集和缓存容量自动选择。")
+        每档空闲缓冲上限: c.buffers_per_class + tr(" 个"),
+        "UDP 中继批量上限": c.udp_relay_batch + tr(" 个包"),
+        "AES-256-GCM": c.aes256gcm === "1" ? tr("可用") : tr("本机不支持"),
+        "HTTPS 订阅": c.pool_https === "1" ? tr("可用") : tr("未编译"),
+        "Linux eBPF 与 XDP": c.bpf === "1" ? tr("已编译，启用情况见流量统计") : tr("未编译"),
+      }) + hint(tr("根据本机可用指令集和缓存容量自动选择。"))
     );
   }
   if (page === "session") return processList();
   if (page === "events")
     return table(
-      "最近 100 条事件",
-      ["时间", "线路", "事件"],
+      tr("最近 100 条事件"),
+      [tr("时间"), tr("线路"), tr("事件")],
       n.events.map((e) => [
         clock(e.time),
         e.id || "—",
@@ -919,18 +995,20 @@ function view(n) {
           /down|failed|expired|exhausted|rejected/.test(e.kind) ? "warn" : "",
         ),
       ]),
-      "尚无事件",
+      tr("尚无事件"),
       "events",
     );
   if (!running(n))
     return box(
-      "进程状态",
-      empty(n.status === "failed" ? "启动失败，请检查配置、密钥和端口占用。" : "进程已停止。"),
+      tr("进程状态"),
+      empty(
+        n.status === "failed" ? tr("启动失败，请检查配置、密钥和端口占用。") : tr("进程已停止。"),
+      ),
     );
-  if (!n.stamp) return empty("正在读取进程状态…");
+  if (!n.stamp) return empty(tr("正在读取进程状态…"));
   if (page === "services") return n.map ? mappingDiagram(n) + services(n) + chart(n) : services(n);
   if (page === "traffic") return traffic(n);
-  if (!n.paths.length) return empty("正在等待线路信息…");
+  if (!n.paths.length) return empty(tr("正在等待线路信息…"));
   if (page === "graph") return diagram(n) + pathList(n) + segmentTable(n);
   return diagram(n, true) + pathList(n) + segmentTable(n, currentId);
 }
@@ -984,24 +1062,24 @@ function paint() {
   const active = n && running(n);
   const path =
     active && page === "paths" && (n.paths.find((p) => p.id === currentId) || n.paths[0]);
-  put("scope", model.demo ? "本机回环演示" : "本机控制台");
+  put("scope", model.demo ? tr("本机回环演示") : tr("本机控制台"));
   const heading = tunnel
-    ? "隧道的基本选项"
+    ? tr("隧道的基本选项")
     : create
       ? page === "limits"
-        ? "转发连接的超时与限制"
-        : "端口转发的基本选项"
+        ? tr("转发连接的超时与限制")
+        : tr("端口转发的基本选项")
       : page === "session"
-        ? "管理本机进程"
+        ? tr("管理本机进程")
         : info
           ? views[page]
-          : `${nodeTitle(n)}的${views[page]}`;
+          : tr`${nodeTitle(n)}的${views[page]}`;
   put("title", heading);
   hidden("process-line", !n || create || info || page === "session");
   if (n && !create && !info && page !== "session") {
-    const up = active ? `　已运行 ${duration(n.uptime)}` : "";
+    const up = active ? tr`　已运行 ${duration(n.uptime)}` : "";
     const transport =
-      n.transport && n.protocol !== n.transport ? "　外层 " + n.transport.toUpperCase() : "";
+      n.transport && n.protocol !== n.transport ? tr("　外层 ") + n.transport.toUpperCase() : "";
     byId("process-line").innerHTML =
       `<span>${esc(label(n))}${esc(transport)}${n.cipher ? "　" + badge(cipherLabels[n.cipher], n.cipher === "none" ? "warn" : "") : ""}</span><span>
       ${badge(statusText[n.status], active ? "good" : "warn")}${up}</span>`;
@@ -1025,9 +1103,9 @@ function paint() {
       online = running(model.nodes.find((p) => p.name === "in-1"));
     put(
       "lab-stats",
-      `通过 ${format(d.passed)} 次　失败 ${format(d.failed)} 次　后端连接 ${d.connections} 条`,
+      tr`通过 ${format(d.passed)} 次　失败 ${format(d.failed)} 次　后端连接 ${d.connections} 条`,
     );
-    put("toggle", online ? "停用入口 A" : "恢复入口 A");
+    put("toggle", online ? tr("停用入口 A") : tr("恢复入口 A"));
     byId("toggle").dataset.command = online ? "stop" : "start";
   }
   hidden(
@@ -1039,18 +1117,18 @@ function paint() {
       !["forward", "entry", "exit", "transit"].includes(n?.role),
   );
   hidden("power", create || info || !n);
-  put("power", model.sessions ? "关闭会话" : active ? "停止进程" : "启动进程");
+  put("power", model.sessions ? tr("关闭会话") : active ? tr("停止进程") : tr("启动进程"));
   byId("power").dataset.command = model.sessions || active ? "stop" : "start";
   if (Date.now() >= messageUntil)
     put(
       "status",
       tunnel
-        ? "每个新隧道单独生成密钥"
+        ? tr("每个新隧道单独生成密钥")
         : create
-          ? "固定目标转发，不附加加密"
+          ? tr("固定目标转发，不附加加密")
           : n?.stamp
-            ? `更新于 ${clock(n.stamp)}`
-            : "就绪",
+            ? tr`更新于 ${clock(n.stamp)}`
+            : tr("就绪"),
     );
 }
 let sequence = 0;
@@ -1058,7 +1136,7 @@ async function refresh(name = selected) {
   const serial = ++sequence;
   fetching = true;
   try {
-    if (!token) throw new Error("请从终端打开带访问令牌的完整本机链接。");
+    if (!token) throw new Error(tr("请从终端打开带访问令牌的完整本机链接。"));
     const next = await api(
       "state?node=" + encodeURIComponent(name) + (page === "network" ? "&network=1" : ""),
     );
@@ -1077,9 +1155,9 @@ async function refresh(name = selected) {
     if (!model || !token) {
       hidden("layout", true);
       hidden("gate", false);
-      put("gate", token ? "无法连接本机控制台，正在重试。" : error.message);
+      put("gate", token ? tr("无法连接本机控制台，正在重试。") : error.message);
     } else {
-      report("连接中断，正在重试。当前显示上次快照。", true);
+      warn("连接中断，正在重试。当前显示上次快照。");
       byId("notice").dataset.disconnected = "yes";
     }
     if (!(error instanceof TypeError) && token && error.name !== "AbortError")
@@ -1090,7 +1168,7 @@ async function refresh(name = selected) {
 }
 async function discard() {
   if (!dirty) return true;
-  if (!(await ask("放弃线路修改？", "参数尚未应用，切换将恢复上次生效的值。", "放弃")))
+  if (!(await ask(tr("放弃线路修改？"), tr("参数尚未应用，切换将恢复上次生效的值。"), tr("放弃"))))
     return false;
   editKey = "";
   dirty = false;
@@ -1148,11 +1226,11 @@ async function perform(action, target = selected, argument = "") {
       model.demo && target === "in-1" && model.nodes.find((n) => n.name === "access").live === 2;
     if (
       !(await ask(
-        "停止 " + nodeTitle(node) + "？",
+        tr`停止 ${nodeTitle(node)}？`,
         safe
-          ? "另一组网关当前可用。停用后可观察连接能否持续。"
-          : "此进程负责的连接可能中断。重启会清零进程计数，保留流量包用量。",
-        "确认停止",
+          ? tr("另一组网关当前可用。停用后可观察连接能否持续。")
+          : tr("此进程负责的连接可能中断。重启会清零进程计数，保留流量包用量。"),
+        tr("确认停止"),
       ))
     )
       return;
@@ -1177,11 +1255,11 @@ async function perform(action, target = selected, argument = "") {
       current.ip_pool &&
       ((params.settings.pinned && !p.pinned) || (!params.settings.in_pool && p.in_pool)) &&
       !(await ask(
-        "调整允许使用的 IP？",
+        tr("调整允许使用的 IP？"),
         params.settings.pinned
-          ? "固定后只使用此 IP。该地址不可用时不会自动切换。"
-          : "该线路将停止探测和转发。请确认其他地址可以使用。",
-        "应用",
+          ? tr("固定后只使用此 IP。该地址不可用时不会自动切换。")
+          : tr("该线路将停止探测和转发。请确认其他地址可以使用。"),
+        tr("应用"),
       ))
     )
       return;
@@ -1189,9 +1267,9 @@ async function perform(action, target = selected, argument = "") {
       params.settings.limit !== null &&
       Number(params.settings.limit) <= p.tx_bytes &&
       !(await ask(
-        "停用这条线路的发送？",
-        "新上限已达到，应用后将停止通过这条线路发送，包括探测包。",
-        "应用",
+        tr("停用这条线路的发送？"),
+        tr("新上限已达到，应用后将停止通过这条线路发送，包括探测包。"),
+        tr("应用"),
       ))
     )
       return;
@@ -1206,16 +1284,16 @@ async function perform(action, target = selected, argument = "") {
     if (action === "save") {
       if (!params.name) {
         profile.focus();
-        report("请先输入会话名称", true);
+        warn("请先输入会话名称");
         return;
       }
       params.revision = model.sessions.revision;
       if (model.sessions.names.includes(params.name)) {
         if (
           !(await ask(
-            "覆盖已保存的会话？",
-            params.name + " 的保存内容将被替换，正在运行的会话不受影响。",
-            "覆盖",
+            tr("覆盖已保存的会话？"),
+            params.name + tr(" 的保存内容将被替换，正在运行的会话不受影响。"),
+            tr("覆盖"),
           ))
         )
           return;
@@ -1229,9 +1307,9 @@ async function perform(action, target = selected, argument = "") {
     if (
       action === "delete" &&
       !(await ask(
-        "删除已保存的会话？",
-        params.name + " 将从列表中删除，正在运行的会话不受影响。",
-        "删除",
+        tr("删除已保存的会话？"),
+        params.name + tr(" 将从列表中删除，正在运行的会话不受影响。"),
+        tr("删除"),
       ))
     )
       return;
@@ -1246,7 +1324,7 @@ async function perform(action, target = selected, argument = "") {
       dirty = false;
       editKey = "";
     }
-    report("已恢复原值");
+    report(tr("已恢复原值"));
     paint();
     return;
   }
@@ -1278,20 +1356,20 @@ async function perform(action, target = selected, argument = "") {
     }
     report(
       {
-        refresh: "已刷新",
-        "pool-refresh": "已请求检查节点池",
-        "subscription-open": "已打开客户订阅",
-        "lab-start": "本机实验正在运行",
-        "lab-stop": "正在停止本机实验",
-        stop: "已停止 " + target,
-        start: "已启动 " + target,
-        reload: "已重载配置",
-        path: "线路设置已生效",
-        open: "已打开 " + result.name,
-        load: "已载入 " + result.name,
-        save: "已保存 " + result.name,
-        delete: "已删除 " + result.name,
-        test: `${result.count} 次校验通过，后端连接 ${result.connections} 条`,
+        refresh: tr("已刷新"),
+        "pool-refresh": tr("已请求检查节点池"),
+        "subscription-open": tr("已打开客户订阅"),
+        "lab-start": tr("本机实验正在运行"),
+        "lab-stop": tr("正在停止本机实验"),
+        stop: tr("已停止 ") + processTitle(target),
+        start: tr("已启动 ") + processTitle(target),
+        reload: tr("已重载配置"),
+        path: tr("线路设置已生效"),
+        open: tr("已打开 ") + result.name,
+        load: tr("已载入 ") + result.name,
+        save: tr("已保存 ") + result.name,
+        delete: tr("已删除 ") + result.name,
+        test: tr`${result.count} 次校验通过，后端连接 ${result.connections} 条`,
       }[action],
     );
     await refresh(next);
@@ -1300,7 +1378,7 @@ async function perform(action, target = selected, argument = "") {
       navigation();
     }
   } catch (error) {
-    report(error instanceof TypeError ? "操作未完成，请检查本机连接。" : error.message, true);
+    warn(error);
     await refresh();
   } finally {
     busy = false;
@@ -1439,12 +1517,20 @@ form.addEventListener("submit", (e) => {
   e.preventDefault();
   perform("path");
 });
+let visibleAddresses;
+function displayAddresses(item) {
+  visibleAddresses = item;
+  put("path-endpoints", tr("本机 ") + item.local + tr(" → 对端 ") + item.peer);
+  hidden("path-endpoints", false);
+  put("path-addresses", tr("隐藏 IP"));
+}
 function clearAddresses() {
+  visibleAddresses = null;
   put("path-endpoints", "");
   hidden("path-endpoints", true);
   hidden("replace-ip", true);
   byId("replace-ip").onclick = null;
-  put("path-addresses", "查看 IP");
+  put("path-addresses", tr("查看 IP"));
 }
 byId("path-addresses").onclick = async () => {
   if (!byId("path-endpoints").hidden) return clearAddresses();
@@ -1454,18 +1540,16 @@ byId("path-addresses").onclick = async () => {
     if (key !== editKey || page !== "paths") return;
     const item = result.addresses[currentId];
     if (!item) return;
-    put("path-endpoints", "本机 " + item.local + " → 对端 " + item.peer);
-    hidden("path-endpoints", false);
-    put("path-addresses", "隐藏 IP");
+    displayAddresses(item);
     if (model.current.replace_ip) {
       hidden("replace-ip", false);
       byId("replace-ip").onclick = () => {
-        if (key !== editKey || dirty) return report("请先应用或重置线路设置。", true);
+        if (key !== editKey || dirty) return warn("请先应用或重置线路设置。");
         tunnels.replace(item, currentId, model.current);
       };
     }
   } catch (e) {
-    report(e.message, true);
+    warn(e);
   }
 };
 form.addEventListener("input", (e) => {
@@ -1491,6 +1575,16 @@ document.addEventListener("visibilitychange", () => {
   if (!document.hidden && !busy && token) refresh();
 });
 quick.noValidate = true;
+setupLanguage(() => {
+  localizeTree();
+  tunnels.localize();
+  if (visibleAddresses) displayAddresses(visibleAddresses);
+  else put("path-addresses", tr("查看 IP"));
+  messageUntil = 0;
+  if (warning) warn(warning);
+  if (model) paint();
+  if (!busy) refresh();
+});
 setup();
 refresh();
 setInterval(() => {

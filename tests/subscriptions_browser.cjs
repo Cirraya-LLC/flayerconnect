@@ -17,7 +17,7 @@ async function verify(browser, installed, layered = false) {
   const app = spawn(binary, ["gui", "--no-open", ...args], {
     stdio: ["ignore", "pipe", "inherit"],
   });
-  const page = await browser.newPage({ viewport: { width: 1280, height: 920 } });
+  const page = await browser.newPage({ locale: "zh-CN", viewport: { width: 1280, height: 920 } });
   const failures = [];
   try {
     const output = readline.createInterface({ input: app.stdout });
@@ -92,6 +92,16 @@ async function verify(browser, installed, layered = false) {
       await page.selectOption("#nodes", "entry");
       await see(/office\s+版本 3/);
     }
+    await page.selectOption("#language", "en");
+    if (layered) {
+      await see("Live / total");
+      assert.equal(await panel.locator("[data-member]").count(), 8);
+    } else {
+      await see(installed ? "road · Version 1" : "office · Version 3");
+      if (installed) await see("Client registration over UDP");
+    }
+    assert.doesNotMatch(await panel.innerText(), /\p{Script=Han}/u);
+    await page.selectOption("#language", "zh-CN");
     for (const width of widths) {
       await page.setViewportSize({ width, height: width < 640 ? 860 : 950 });
       await page.waitForFunction(

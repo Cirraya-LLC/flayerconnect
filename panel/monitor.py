@@ -21,6 +21,15 @@ from diagnostics import Trends, diagnose, explain_event, simulate, topology, usa
 class Problem(RuntimeError):
     """A message that can be shown in the local UI."""
 
+    def __init__(self, source, **values):
+        self.source = source
+        self.values = values
+        super().__init__(self.localized(str))
+
+    def localized(self, tr):
+        text = tr(self.source)
+        return text.format(**self.values) if self.values else text
+
 
 NAME = re.compile(r"[a-zA-Z0-9_-]{1,40}")
 TEXT_FIELDS = {
@@ -383,7 +392,7 @@ class Node:
         self.started = 0
         self.samples = 0
         self.trends = Trends()
-        self.last_route = ""
+        self.last_route = None
 
     def event(self, kind, path=0, description=""):
         self.serial += 1
@@ -471,8 +480,10 @@ class Node:
                     row = fields(words[1:])
                     if "from_path" in row and "primary" in row:
                         with self.cv:
-                            self.last_route = explain_event(
-                                row["from_path"], row["primary"], row.get("reason")
+                            self.last_route = (
+                                row["from_path"],
+                                row["primary"],
+                                row.get("reason"),
                             )
                             self.event(kind, row["primary"], self.last_route)
                 elif kind in EVENTS:
@@ -640,7 +651,7 @@ class Node:
         with self.cv:
             self.event("settings", path)
 
-    def describe(self, detail=False):
+    def describe(self, detail=False, tr=str):
         with self.cv:
             paths = {
                 p["id"]: {**self.meta["paths"].get(p["id"], {}), **p}
@@ -682,8 +693,20 @@ class Node:
                         "roaming": bool(
                             self.snapshot.get("link-transport", {}).get("roaming")
                         ),
-                        "events": list(self.events),
-                        "last_route": self.last_route,
+                        "events": [
+                            {
+                                **event,
+                                "description": explain_event(
+                                    *event["description"], tr=tr
+                                ),
+                            }
+                            if event["kind"] == "route" and event["description"]
+                            else event
+                            for event in self.events
+                        ],
+                        "last_route": explain_event(*self.last_route, tr=tr)
+                        if self.last_route
+                        else "",
                         "uptime": int(time.monotonic() - self.started) if up else 0,
                         "stamp": self.stamp,
                         "history": list(self.history),
@@ -706,6 +729,6 @@ class Node:
                 info["active"] = s.get("tcp", 0) + s.get("udp", 0)
             if detail:
                 info["layers"] = topology(info) if up else []
-                info["drills"] = simulate(info) if up else []
-                info["diagnostics"] = diagnose(info)
+                info["drills"] = simulate(info, tr) if up else []
+                info["diagnostics"] = diagnose(info, tr=tr)
             return info

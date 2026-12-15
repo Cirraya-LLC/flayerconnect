@@ -47,6 +47,12 @@ try a local tunnel. For two machines, set the entry and exit interface IPs
 and select the option to generate files only. Keep each machine's private
 directory with its key.
 
+Use the language menu at the top right to switch between English and
+Simplified Chinese. Switching preserves drafts and running connections.
+The browser remembers your choice for the same local address and port.
+To reuse the address across restarts, run `./build/flayer gui --port 8765`.
+A new address defaults to the browser language. The terminal menu is in Chinese.
+
 Both consoles share saved tunnels and plain port mappings, show topology,
 and manage their own child processes. The [IP pool guide](ip-pool.zh-CN.md)
 covers `flayer ips`, `flayer pair`, preferred addresses, pinning and failover.
@@ -92,7 +98,7 @@ a signed topology at a stable HTTPS URL. Keep the signing key private. Only
 ```
 
 Install the private `entry` directory from a trusted owner once. You can also
-install it with `p`, then `1` in the menu, or **Subscriptions → Install** in the
+install it with `p`, then `1` in the menu, or **Subscriptions → Install…** in the
 graphical console. Open the installed profile with `p`, then `2`, or **Open**. Applications
 connect to the configured loopback port. Each running process checks for
 updates every five minutes by default. It keeps the last verified topology

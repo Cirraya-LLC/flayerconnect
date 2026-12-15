@@ -24,7 +24,7 @@ async function verify(demo, root) {
     const url = first.value;
     const host = new URL(url).origin;
     browser = await chromium.launch({ headless: true, args: ["--no-proxy-server"] });
-    const page = await browser.newPage({ viewport: { width: 1440, height: 960 } });
+    const page = await browser.newPage({ locale: "zh-CN", viewport: { width: 1440, height: 960 } });
     const errors = [];
     const external = [];
     page.on("pageerror", (error) => errors.push(error.message));
@@ -79,6 +79,22 @@ async function verify(demo, root) {
       assert.deepEqual(rectangles, [], "off-screen controls at " + width);
     }
 
+    const language = async (lang) => {
+      const update = page.waitForResponse(
+        (r) => r.url().includes("/api/state?") && r.request().headers()["accept-language"] === lang,
+      );
+      await page.selectOption("#language", lang);
+      await update;
+      assert.equal(await page.locator("html").getAttribute("lang"), lang);
+      assert.equal(
+        await page.title(),
+        lang === "en" ? "FlayerConnect Settings" : "FlayerConnect 配置",
+      );
+    };
+    const englishView = async () => {
+      const text = await page.locator("#layout").innerText();
+      assert.doesNotMatch(text, /\p{Script=Han}/u);
+    };
     const widths = [2560, 1280, 1120, 1024, 840, 781, 768, 680, 430, 390, 360, 320];
     const view = async (key) => {
       const tree = page.locator('#tree [data-view="' + key + '"]>span');
@@ -94,6 +110,11 @@ async function verify(demo, root) {
     assert.equal(await local.getAttribute("aria-selected"), "true");
     await page.locator("#view .graph").waitFor();
     await visible("接收丢弃");
+    await language("en");
+    await visible("Network interfaces");
+    await englishView();
+    assert.equal(await page.locator('tr[data-interface][aria-selected="true"]').count(), 1);
+    await language("zh-CN");
     for (const width of widths) {
       await checkWidth(width);
       if (!demo && (width === 390 || width === 1120)) await capture("network-" + width);
@@ -123,6 +144,10 @@ async function verify(demo, root) {
       await visible("客户回显最长间隔");
       await visible("目标收包最长间隔");
       await visible("本次省流补发的备路用量");
+      await language("en");
+      await visible("Economy used");
+      await englishView();
+      await language("zh-CN");
       await visible("未回显");
       for (const width of widths) {
         await checkWidth(width);
@@ -161,6 +186,16 @@ async function verify(demo, root) {
       await page.waitForSelector('[data-id="1"][aria-selected="true"]');
       const cost = page.locator('input[name="penalty"]');
       await cost.fill("42");
+      await language("en");
+      await visible("Path settings · Access");
+      assert.equal(await cost.inputValue(), "42");
+      assert(await page.locator("#apply").isEnabled());
+      await englishView();
+      for (const width of widths) await checkWidth(width);
+      await checkWidth(1120);
+      await capture("path-settings-en");
+      await language("zh-CN");
+      await cost.focus();
       const stamp = await page.locator("#process-line").textContent();
       await page.waitForFunction(
         (prev) => document.querySelector("#process-line")?.textContent !== prev,
@@ -234,6 +269,11 @@ async function verify(demo, root) {
       await view("diagnosis");
       await visible("流量包暂停");
       await visible("没有接替线路");
+      await language("en");
+      await visible("without a route");
+      await englishView();
+      await language("zh-CN");
+      await visible("没有接替线路");
       await capture("diagnosis-quota");
       await view("traffic");
       await checkWidth(320);
@@ -269,6 +309,25 @@ async function verify(demo, root) {
       await view("hardware");
       await visible("选路指令集");
     } else {
+      await language("en");
+      await page.reload();
+      await page.waitForSelector("#tunnel-form");
+      assert.equal(await page.inputValue("#language"), "en");
+      await visible("Tunnel settings");
+      await englishView();
+      await capture("tunnel-en");
+      for (const width of widths) await checkWidth(width);
+      await click("Add…");
+      await page.fill("#ip-exit", "127.0.0.1,::1");
+      await page.fill("#ip-port", "65535");
+      await page.locator("#address-dialog button.default").click();
+      await page
+        .locator("#ip-error")
+        .filter({ hasText: "For 2 paths, use a starting port from 1 to 65533." })
+        .waitFor();
+      await page.keyboard.press("Escape");
+      await language("zh-CN");
+      await checkWidth(1280);
       await capture("tunnel");
       assert.equal(await page.inputValue("#t-cipher"), "xchacha20-poly1305");
       for (const width of widths) await checkWidth(width);
@@ -290,6 +349,12 @@ async function verify(demo, root) {
       try {
         await page.fill("[name=port]", String(port));
         await page.fill("[name=destination]", String(dest));
+        await click("保存");
+        await visible("请先输入会话名称");
+        await language("en");
+        await visible("Enter a session name first.");
+        await language("zh-CN");
+        await visible("请先输入会话名称");
         await page.fill("#session-name", "文件测试");
         await view("limits");
         await page.locator('[name="max-flows"]').fill("250");
@@ -373,6 +438,15 @@ async function verify(demo, root) {
         assert.match(await page.innerText("#t-selected"), /权重 3/);
         await checkWidth(1280);
         await capture("tunnel-full");
+        await language("en");
+        assert.equal(await page.inputValue("#t-name"), "本机双路");
+        assert.equal(await page.inputValue("#t-port"), String(port));
+        assert.equal(await page.inputValue("#t-destination"), String(dest));
+        assert.match(await page.innerText("#t-selected"), /Path 2 .*Weight 3/);
+        await click("Advanced…");
+        assert.equal(await page.inputValue("#t-probe"), "80");
+        await page.keyboard.press("Escape");
+        await language("zh-CN");
         await page.fill("#t-target", "192.0.2.1");
         await click("创建并打开");
         await page.waitForSelector("#dialog[open]");
@@ -405,6 +479,15 @@ async function verify(demo, root) {
             assert.equal(data.toString(), value);
           }
           await echo("before");
+          await language("en");
+          await visible("本机双路 · Entry");
+          await click("Show IPs");
+          await visible("Local 127.0.0.1");
+          await echo("english");
+          await language("zh-CN");
+          await visible("本机 127.0.0.1");
+          await click("隐藏 IP");
+          await echo("chinese");
           await click("刷新");
           await ready();
           await capture("ip-active");
