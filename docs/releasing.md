@@ -1,0 +1,78 @@
+# Verify a source release
+
+Use a Git checkout with Python 3.10 or newer. The [build instructions](../README.md)
+cover the compiler and library dependencies. The commands below use version
+`0.1.0` as an example.
+
+## Prepare the candidate
+
+1. Review the exact commit, including examples and test fixtures, for credentials,
+   private addresses, local paths, logs and captures. Check [third-party notices](../THIRD_PARTY.md)
+   when dependencies change.
+2. Set the three-part numeric version in [CMakeLists.txt](../CMakeLists.txt)
+   before committing the candidate. Both the executable and archive use this version.
+3. Run the following commands at the root of the reviewed checkout.
+
+```sh
+git status --short
+git rev-parse HEAD
+python3 tests/source_dist.py
+python3 tools/source_dist.py --expect-version 0.1.0 --output out/dist
+```
+
+The packager reads the committed tree at `HEAD`. Staged edits, other working
+tree changes and untracked files stay local. It rejects links, unsafe paths,
+common private filenames and missing license files. Review the contents too,
+since secrets can appear under ordinary filenames. Use a fresh output directory
+for another build of the same version. Existing artifacts are preserved.
+
+The test compares the archive file list with Git, checks the commit ID stored
+in the tar header, and compares two independent builds byte for byte. Git supplies
+the commit time and file modes. The gzip header omits the input name and uses
+time zero. Use the same Git, Python and compression library versions when
+reproducing the bytes.
+
+## Check the archive
+
+Compare the checksum with a trusted copy. Anyone able to replace both files
+can also recalculate the checksum. The following commands run from the repository
+root on Linux. On macOS use `shasum -a 256 -c` in place of `sha256sum -c`.
+
+```sh
+(cd out/dist && sha256sum -c flayerconnect-0.1.0.tar.gz.sha256)
+gzip -dc out/dist/flayerconnect-0.1.0.tar.gz | git get-tar-commit-id
+```
+
+Check the displayed commit against the candidate. Extract the reviewed archive
+into a temporary directory, then build, run the tests and verify the installation.
+
+```sh
+work=$(mktemp -d)
+tar -xzf out/dist/flayerconnect-0.1.0.tar.gz -C "$work"
+src="$work/flayerconnect-0.1.0"
+cmake -S "$src" -B "$work/build" -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build "$work/build" --parallel 2
+ctest --test-dir "$work/build" --parallel 1 --output-on-failure --no-tests=error
+cmake --install "$work/build" --prefix "$work/install"
+python3 "$src/tests/installed.py" "$work/install"
+```
+
+The last command checks the version, console commands, installed assets and
+license files from an empty working directory. It starts no network listeners.
+Remove the temporary directory after review.
+
+## CI and manual artifacts
+
+The [CI workflow](../.github/workflows/ci.yml) runs on pull requests, pushes
+to `main` and manual requests. Linux and macOS build the extracted archive,
+check HTTPS support, run the regular tests and verify a private installation.
+Linux also builds the two optional BPF objects. Kernel attachment tests remain
+opt-in and tests requiring extra privileges can be skipped. A portable Linux
+debug build runs the smoke tests with ASan and UBSan, with HTTPS, BPF and
+batched UDP disabled.
+
+To collect the candidate, select **Actions → CI → Run workflow** on the
+reviewed ref. After all builds pass, download the artifact named
+`flayerconnect-source-<commit>` within seven days. It contains the source
+archive and its SHA-256 file. Publication and tagging are separate maintainer
+decisions. The workflow has read-only repository access.

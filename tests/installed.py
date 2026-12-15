@@ -1,0 +1,82 @@
+"""Smoke-test an installed prefix without opening a listener or a browser."""
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from tools.source_dist import project_version
+
+
+def compare_files(destination, files):
+    for source in files:
+        target = destination / source.relative_to(ROOT)
+        if not source.is_file() or not source.stat().st_size:
+            raise ValueError(f"missing or empty source file {source}")
+        if target.read_bytes() != source.read_bytes():
+            raise ValueError(f"installed file differs from source {target}")
+
+
+def smoke(prefix):
+    version = project_version((ROOT / "CMakeLists.txt").read_text(encoding="utf-8"))
+    licenses = [path for path in (ROOT / "licenses").rglob("*") if path.is_file()]
+    if not licenses:
+        raise ValueError("missing third-party license files")
+    compare_files(
+        prefix / "share/doc/flayer",
+        [ROOT / "LICENSE", ROOT / "THIRD_PARTY.md", *licenses],
+    )
+    resources = [
+        ROOT / "tools/edge_health.py",
+        ROOT / "tools/metrics.py",
+        ROOT / "assets/icon.svg",
+    ]
+    resources.extend(
+        path
+        for path in (ROOT / "panel").iterdir()
+        if path.suffix in {".py", ".js", ".css", ".html"}
+    )
+    compare_files(prefix / "share/flayer", resources)
+    with tempfile.TemporaryDirectory() as home:
+        env = dict(os.environ, HOME=home, XDG_CONFIG_HOME=home)
+        for command in (
+            "--version",
+            "version --json",
+            "--help",
+            "gui --help",
+            "menu --help",
+            "lab --help",
+            "dns health --help",
+            "metrics --help",
+        ):
+            text = subprocess.check_output(
+                [prefix / "bin/flayer", *command.split()],
+                cwd=home,
+                env=env,
+                timeout=10,
+                encoding="utf-8",
+            ).strip()
+            if not text or (command == "--version" and text != f"flayer {version}"):
+                raise ValueError(f"unexpected output from flayer {command}: {text!r}")
+            if command == "version --json":
+                info = json.loads(text)
+                if (
+                    info["schema_version"] != 1
+                    or info["version"] != version
+                    or not isinstance(info["pool_https"], bool)
+                    or not isinstance(info["bpf"], bool)
+                    or info["udp_relay_batch"] < 1
+                ):
+                    raise ValueError("invalid version or feature information")
+    print(f"Installed flayer {version} and its resources passed smoke checks.")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("prefix", type=Path, help="cmake --install --prefix directory")
+    smoke(parser.parse_args().prefix.resolve())

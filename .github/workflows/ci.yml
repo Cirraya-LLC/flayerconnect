@@ -1,0 +1,130 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: ${{ matrix.os }} · ${{ matrix.profile }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            profile: release
+          - os: macos-15
+            profile: release
+          - os: ubuntu-24.04
+            profile: portable
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            g++ cmake ninja-build pkg-config libasio-dev libsodium-dev \
+            libcurl4-openssl-dev openssl clang-18 libbpf-dev iproute2
+
+      - name: Install macOS dependencies
+        if: runner.os == 'macOS'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_INSTALL_CLEANUP: '1'
+        run: |
+          brew install asio libsodium ninja pkgconf curl openssl@3
+          echo "CMAKE_PREFIX_PATH=$(brew --prefix)" >> "$GITHUB_ENV"
+          echo "PKG_CONFIG_PATH=$(brew --prefix curl)/lib/pkgconfig:$(brew --prefix)/lib/pkgconfig" >> "$GITHUB_ENV"
+          echo "$(brew --prefix openssl@3)/bin" >> "$GITHUB_PATH"
+
+      - name: Verify source distribution and extract a clean tree
+        run: |
+          python3 tests/source_dist.py
+          python3 tools/source_dist.py --output "$RUNNER_TEMP/dist"
+          mkdir "$RUNNER_TEMP/source"
+          tar -xzf "$RUNNER_TEMP"/dist/*.tar.gz --strip-components=1 -C "$RUNNER_TEMP/source"
+
+      - name: Configure release build
+        if: matrix.profile == 'release'
+        run: |
+          cmake -S "$RUNNER_TEMP/source" -B build -G Ninja \
+            -DPython3_EXECUTABLE="$(command -v python3)" -DCMAKE_BUILD_TYPE=Release
+          ctest --test-dir build -N -R '^pool_https$' | grep 'Total Tests: 1$'
+
+      - name: Configure portable build with ASan and UBSan
+        if: matrix.profile == 'portable'
+        run: |
+          cmake -S "$RUNNER_TEMP/source" -B build -G Ninja \
+            -DPython3_EXECUTABLE="$(command -v python3)" -DCMAKE_BUILD_TYPE=Debug \
+            -DFLAYER_SANITIZE=ON -DFLAYER_HTTPS=OFF -DFLAYER_BPF=OFF -DFLAYER_BATCH_UDP=OFF
+
+      - name: Build
+        run: cmake --build build --parallel 2
+
+      - name: Verify Linux BPF objects
+        if: runner.os == 'Linux' && matrix.profile == 'release'
+        run: |
+          test -s build/observe.bpf.o
+          test -s build/relay.bpf.o
+
+      - name: Run normal tests
+        if: matrix.profile == 'release'
+        run: ctest --test-dir build --parallel 1 --output-on-failure --no-tests=error
+
+      - name: Run portable smoke tests
+        if: matrix.profile == 'portable'
+        env:
+          ASAN_OPTIONS: detect_leaks=1
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+        run: ctest --test-dir build --parallel 1 -L smoke --output-on-failure --no-tests=error
+
+      - name: Test the installed command and resources
+        if: matrix.profile == 'release'
+        run: |
+          cmake --install build --prefix "$RUNNER_TEMP/install"
+          python3 "$RUNNER_TEMP/source/tests/installed.py" "$RUNNER_TEMP/install"
+
+  source:
+    name: Package verified source
+    if: github.event_name == 'workflow_dispatch'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Create archive and verify SHA-256
+        run: |
+          python3 tools/source_dist.py --output "$RUNNER_TEMP/dist"
+          cd "$RUNNER_TEMP/dist"
+          sha256sum --check ./*.sha256
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: flayerconnect-source-${{ github.sha }}
+          path: ${{ runner.temp }}/dist/flayerconnect-*.tar.gz*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
