@@ -11,6 +11,7 @@ import tempfile
 import time
 from pathlib import Path
 
+from direct import free_range
 from integration import LOCAL, check
 
 from panel import Session
@@ -156,6 +157,73 @@ def direct(binary, root):
             web.request()["sessions"]["names"] == ["临时服务"],
             "stale saved sessions after refresh",
         )
+
+
+def ranges(binary, root):
+    with contextlib.ExitStack() as stack:
+        start = free_range(6)
+        app = f"{start}-{start + 2}"
+        dest = f"{start + 3}-{start + 5}"
+        ui = Menu(stack, binary, "--sessions", root)
+        ui.send(1, "80-79", app, "8000-8001", dest, "", 3, "n", 3, "range", 0)
+        ui.wait("端口范围须从小到大")
+        ui.wait("本地和目标的端口数量必须相同")
+        ui.wait(f"{LOCAL}:{app} → {LOCAL}:{dest}")
+        ui.wait("端口映射 6 条")
+        ui.wait("已保存 range")
+        ui.finish()
+
+        listener = stack.enter_context(socket.socket())
+        listener.bind((LOCAL, start + 3))
+        listener.listen()
+        listener.settimeout(3)
+        server = stack.enter_context(socket.socket(type=socket.SOCK_DGRAM))
+        server.bind((LOCAL, start + 5))
+        server.settimeout(3)
+        # The panel's ephemeral HTTP listener can otherwise take start + 1.
+        with contextlib.ExitStack() as reserve:
+            for port in range(start, start + 3):
+                reserve.enter_context(socket.socket()).bind((LOCAL, port))
+            web = Session(stack, binary, "--sessions", root)
+            values = web.command("load", name="range")["values"]
+            check(
+                values["port"] == app and values["destination"] == dest,
+                "saved session lost its ranges",
+            )
+        web.command("open", name="range", values=values)
+        current = web.request()["current"]
+        check(
+            current["summary"]["maps"] == 6
+            and {
+                (row["protocol"], row["listen_port"], row["target_port"])
+                for row in current["map"]
+            }
+            == {
+                (proto, start + i, start + 3 + i)
+                for proto in ("tcp", "udp")
+                for i in range(3)
+            },
+            "incorrect protocol or port expansion",
+        )
+        # Cross-session conflicts and cycles can involve interior ports.
+        for local, target in ((start + 1, start + 4), (start + 4, start + 1)):
+            web.command(
+                "open",
+                expected=409,
+                name="conflict",
+                values={**values, "port": str(local), "destination": str(target)},
+            )
+        client = stack.enter_context(
+            socket.create_connection((LOCAL, start), timeout=3)
+        )
+        backend = stack.enter_context(listener.accept()[0])
+        backend.settimeout(3)
+        client.sendall(b"tcp")
+        check(backend.recv(3, socket.MSG_WAITALL) == b"tcp", "first TCP port failed")
+        udp = stack.enter_context(socket.socket(type=socket.SOCK_DGRAM))
+        udp.sendto(b"udp", (LOCAL, start + 2))
+        check(server.recv(32) == b"udp", "last UDP port failed")
+        web.command("stop", "range")
 
 
 def demo(binary):
@@ -491,6 +559,7 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="flayer-terminal-") as folder:
         base = Path(folder)
         direct(binary, base)
+        ranges(binary, base / "ranges")
         print("TCP, UDP, cancellation, shared sessions, signals OK")
         demo(binary)
         print("gateway failure and live edits OK")

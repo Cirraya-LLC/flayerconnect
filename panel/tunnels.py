@@ -192,7 +192,7 @@ def manifest(values, hardware, plaintext):
         "idle",
     }:
         raise Problem("请填写隧道两端的端口和地址")
-    app = mapping({k: values[k] for k in PARAMETERS}, allow_same=True)
+    app = mapping({k: values[k] for k in PARAMETERS}, tunnel=True)
     protocol = app["protocol"]
     if protocol == "both":
         raise Problem("每个隧道选择一个应用协议")

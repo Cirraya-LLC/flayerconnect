@@ -28,7 +28,35 @@ def session_name(value):
     return unicodedata.normalize("NFC", value.strip())
 
 
-def mapping(values, *, allow_same=False):
+def unicast(text):
+    if text.startswith("[") and text.endswith("]") and ":" in text:
+        text = text[1:-1]
+    ip = ipaddress.ip_address(text)
+    if ip.is_unspecified or ip.is_multicast or "%" in text:
+        raise ValueError
+    return str(ip)
+
+
+def port_range(text, *, count=None):
+    first, dash, last = text.partition("-")
+    try:
+        start = number(first, 1, 65535)
+        end = number(last, 1, 65535) if dash else start
+    except Problem as exc:
+        raise Problem("请输入 1 到 65535 之间的端口或范围，例如 8080-8082") from exc
+    ports = range(start, end + 1)
+    if not 1 <= len(ports) <= 256:
+        raise Problem("端口范围须从小到大，最多 256 个端口")
+    if count is not None and len(ports) != count:
+        raise Problem("本地和目标的端口数量必须相同")
+    return ports
+
+
+def port_text(ports):
+    return str(ports[0]) if len(ports) == 1 else f"{ports[0]}-{ports[-1]}"
+
+
+def mapping(values, *, tunnel=False):
     if (
         not isinstance(values, dict)
         or not PARAMETERS <= values.keys() <= PARAMETERS.union(LIMITS)
@@ -41,19 +69,24 @@ def mapping(values, *, allow_same=False):
         result[key] = str(number(result.get(key, default), low, high))
     try:
         for key in ("listen", "target"):
-            ip = ipaddress.ip_address(result[key])
-            if ip.is_unspecified or ip.is_multicast or "%" in result[key]:
-                raise ValueError
-            result[key] = str(ip)
+            result[key] = unicast(result[key])
     except ValueError as exc:
         raise Problem("请填写具体的 IPv4 或 IPv6 单播地址") from exc
-    for key in ("port", "destination"):
-        result[key] = str(number(result[key], 1, 65535))
-    if not allow_same and (result["listen"], result["port"]) == (
-        result["target"],
-        result["destination"],
-    ):
-        raise Problem("转发目标不能指向当前监听端口")
+    if tunnel:
+        # Tunnel services are single endpoints and may live on different hosts.
+        for key in ("port", "destination"):
+            result[key] = str(number(result[key], 1, 65535))
+    else:
+        listen = port_range(result["port"])
+        target = port_range(result["destination"], count=len(listen))
+        if result["listen"] == result["target"] and (
+            listen[0] in target or target[0] in listen
+        ):
+            if len(listen) == 1:
+                raise Problem("转发目标不能指向当前监听端口")
+            raise Problem("同一地址的本地和目标端口范围不能重叠")
+        result["port"] = port_text(listen)
+        result["destination"] = port_text(target)
     local = ipaddress.ip_address(result["listen"])
     if not result["sources"] and not local.is_loopback:
         raise Problem("监听非回环地址时必须明确指定允许的来源网段")

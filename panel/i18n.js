@@ -132,7 +132,9 @@ const english = {
   已保存的隧道: "Saved tunnels",
   查看位置: "Show folder",
   "打开…": "Open…",
-  指定转发的端口: "Forward a port",
+  指定转发的端口: "Forward ports",
+  "可填单个端口或等长范围，例如 18080-18082 → 8080-8082，最多 256 个端口。":
+    "Use one port or equal ranges of up to 256 ports, e.g. 18080-18082 → 8080-8082.",
   监听地址: "Listen address",
   目标地址: "Target address",
   连接类型: "Protocol",

@@ -304,6 +304,9 @@ legend {
 .pair + .pair {
   margin-top: 7px;
 }
+#basic .pair {
+  grid-template-columns: minmax(0, 1fr) 8.5em;
+}
 .radios,
 .line,
 .path-options,

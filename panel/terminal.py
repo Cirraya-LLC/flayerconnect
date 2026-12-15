@@ -18,7 +18,15 @@ from control import options, workspace
 from experiment import MEASUREMENT_NOTE
 from experiment import report as lab_report
 from monitor import PATH_HINTS, Problem, number, path_hints
-from sessions import LIMITS, endpoint, mapping, session_name
+from sessions import (
+    LIMITS,
+    endpoint,
+    mapping,
+    port_range,
+    port_text,
+    session_name,
+    unicast,
+)
 from tunnels import (
     CIPHERS,
     DEFAULT_CIPHER,
@@ -204,9 +212,7 @@ def hint_summary(capacity, cost):
 def address(label, default=LOCAL):
     while True:
         try:
-            ip = ipaddress.ip_address(prompt(label, default))
-            if not ip.is_unspecified and not ip.is_multicast and "%" not in str(ip):
-                return str(ip)
+            return unicast(prompt(label, default))
         except ValueError:
             pass
         print("请填写具体的数字 IP 地址，例如 127.0.0.1 或 ::1。")
@@ -374,6 +380,8 @@ def topology(state):
                 print(
                     f"     往返 {p['rtt_ms']:.2f} ms   探测丢失 {p['loss']:.1%}   已发送 {amount(p['tx_bytes'])}"
                 )
+    if n.get("map"):
+        print(f"  端口映射 {len(n['map'])} 条")
     for row in n.get("map", []):
         print(
             f"  {row['protocol'].upper()}  本地 {row['listen_port']} → 目标 {row['target_port']}   活跃 {row['active']}   累计 {row['opened']}"
@@ -756,14 +764,23 @@ def events(n):
         print("尚无事件。")
 
 
+def ask_ports(label, default, count=None):
+    while True:
+        try:
+            return port_range(prompt(label, default), count=count)
+        except Problem as exc:
+            print(exc)
+
+
 def edit_mapping(previous=None):
     values = dict(previous or {})
-    values["port"] = integer(
-        "本地端口（客户端要连接的端口）", 1, 65535, values.get("port")
+    print("可填单个端口或等长范围，例如 18080-18082 → 8080-8082，最多 256 个端口。")
+    local = ask_ports("本地端口（客户端要连接的端口）", values.get("port"))
+    dest = ask_ports(
+        "目标端口（服务实际监听的端口）", values.get("destination"), len(local)
     )
-    values["destination"] = integer(
-        "目标端口（服务实际监听的端口）", 1, 65535, values.get("destination")
-    )
+    values["port"] = port_text(local)
+    values["destination"] = port_text(dest)
     values["target"] = address("目标 IP", values.get("target", LOCAL))
     protocols = {"1": "tcp", "2": "udp", "3": "both"}
     default = next(
@@ -795,6 +812,9 @@ def show_mapping(values):
     target = endpoint(values["target"], values["destination"])
     proto = "TCP + UDP" if values["protocol"] == "both" else values["protocol"].upper()
     print(f"\n  {proto}  {listen} → {target}")
+    count = len(port_range(values["port"]))
+    if count > 1:
+        print(f"  端口映射 {count * (2 if values['protocol'] == 'both' else 1)} 条")
     print(
         "  允许来源 "
         + (values["sources"] or "仅本机回环")

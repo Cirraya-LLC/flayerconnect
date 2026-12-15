@@ -175,9 +175,9 @@
                   >本地端口<input
                     name="port"
                     required
-                    inputmode="numeric"
-                    pattern="[0-9]{1,5}"
-                    maxlength="5"
+                    aria-describedby="range-help"
+                    pattern="[0-9]{1,5}(-[0-9]{1,5})?"
+                    maxlength="11"
                     placeholder="18080"
                 /></label>
               </div>
@@ -194,12 +194,15 @@
                   >目标端口<input
                     name="destination"
                     required
-                    inputmode="numeric"
-                    pattern="[0-9]{1,5}"
-                    maxlength="5"
+                    aria-describedby="range-help"
+                    pattern="[0-9]{1,5}(-[0-9]{1,5})?"
+                    maxlength="11"
                     placeholder="8080"
                 /></label>
               </div>
+              <p class="note" id="range-help">
+                可填单个端口或等长范围，例如 18080-18082 → 8080-8082，最多 256 个端口。
+              </p>
               <div class="radios" role="radiogroup" aria-label="连接类型">
                 连接类型
                 <label><input type="radio" name="protocol" value="tcp" checked /> TCP</label>

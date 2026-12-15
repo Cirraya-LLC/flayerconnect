@@ -623,7 +623,62 @@ def quick(binary):
             )
 
 
+def range_validation(binary):
+    with (
+        tempfile.TemporaryDirectory(prefix="flayer-range-") as root,
+        contextlib.ExitStack() as stack,
+    ):
+        ui = Session(stack, binary, "--sessions", root)
+        revision = ui.request()["sessions"]["revision"]
+        values = {
+            "listen": "[::1]",
+            "target": "::1",
+            "port": "1-256",
+            "destination": "65280-65535",
+            "sources": "::1/128",
+            "protocol": "both",
+        }
+        for invalid in (
+            {"port": "0-255"},
+            {"port": "256-1"},
+            {"port": "1-257", "destination": "400-656"},
+            {"port": "1-2-3"},
+            {"port": "1-"},
+            {"port": "1-256\nmap udp"},
+            {"destination": "65281-65536"},
+            {"destination": "8080"},
+            {"destination": "256-511"},
+            {"listen": "2001:db8::1", "sources": ""},
+        ):
+            error = ui.command(
+                "save",
+                expected=409,
+                name="invalid",
+                values={**values, **invalid},
+                revision=revision,
+            )
+            check(error["messages"]["en"].isascii(), "missing English range error")
+        ui.command("save", name="bounds", values=values, revision=revision)
+        loaded = ui.command("load", name="bounds")["values"]
+        check(
+            loaded["listen"] == "::1"
+            and loaded["port"] == "1-256"
+            and loaded["destination"] == "65280-65535",
+            "IPv6 or range boundaries changed",
+        )
+        check(ui.request()["current"] is None, "saving a range started a listener")
+
+
 if __name__ == "__main__":
-    for test in (quick, demo, edit, mapping, delayed_snapshot, relays, server_quotas):
+    for test in (
+        quick,
+        range_validation,
+        demo,
+        edit,
+        mapping,
+        delayed_snapshot,
+        relays,
+        server_quotas,
+    ):
         test(Path(sys.argv[1]).resolve())
         print(test.__name__, "OK")

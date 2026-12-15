@@ -420,7 +420,7 @@ function processList() {
 function services(n) {
   if (n.map)
     return table(
-      tr("端口映射"),
+      `${tr("端口映射")} (${format(n.map.length)})`,
       [
         tr("本机端口"),
         tr("协议"),
