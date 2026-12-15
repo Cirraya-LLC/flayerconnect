@@ -1,6 +1,7 @@
 #include "addresses.hpp"
 #include "console.hpp"
 #include "dns.hpp"
+#include "doctor.hpp"
 #include "drill.hpp"
 #include "kernel.hpp"
 #include "mesh.hpp"
@@ -29,6 +30,7 @@ constexpr auto usage =
     "Usage: flayer menu|gui [--demo | --sessions DIR | --bundle DIR | NAME=CONFIG ...] [--edit]\n"
     "       flayer keygen KEY | id KEY | check CONFIG | run CONFIG\n"
     "       flayer --version | version [--json]\n"
+    "       flayer doctor [--json] [CONFIG]\n"
     "       flayer metrics [--format json|prometheus] [LOG|-]\n"
     "       flayer forward tcp|udp|both LISTEN TARGET [SOURCE_CIDRS]\n"
     "              IP:PORT or IP:FIRST-LAST, brackets around IPv6 addresses\n"
@@ -100,6 +102,8 @@ int main(int argc, char** argv) {
         }
         if (action == "metrics")
             launch_console(Console::metrics, argc, argv);
+        if (action == "doctor")
+            return doctor_command(argc, argv);
         if (action == "quota")
             return quota_command(argc, argv);
         if (action == "dns") {
@@ -234,12 +238,7 @@ int main(int argc, char** argv) {
                           << '\n';
         };
         if (action == "check") {
-            if (cfg.role == Role::entry || cfg.role == Role::exit) {
-                Codec validation(cfg.key, cfg.protocol, cfg.role, cfg.numbered(), cfg.cipher);
-                if (cfg.permit)
-                    verify_permit(*cfg.permit, validation.service_id(), cfg.mask(), 0,
-                                  PermitUse::check);
-            }
+            validate_config(cfg);
             std::cout << "Configuration OK\n";
             report_cipher();
             return 0;
