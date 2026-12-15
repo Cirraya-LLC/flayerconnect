@@ -182,6 +182,18 @@ void queues() {
     require(!queue.push(Bytes(1), Priority::interactive));
     require(queue.bytes() == OutputQueue::capacity);
 }
+
+void deadlines() {
+    require(feedback_deadline(30, false) == 61ms);
+    require(feedback_deadline(30, true) == 90ms);
+    require(feedback_deadline(30, false, 80) == 61ms);
+    require(feedback_deadline(30, true, 140) == 100ms);
+    require(feedback_deadline(30, false, 300) == 111ms);
+    require(feedback_deadline(30, true, 300) == 140ms);
+    require(feedback_deadline(300, true, 30) == 495ms);
+    require(feedback_deadline(0, false) == 60ms);
+    require(feedback_deadline(3000, false, 12000) == 4000ms);
+}
 } // namespace
 
 int main() {
@@ -190,5 +202,6 @@ int main() {
     rates();
     feedback();
     schedule();
+    deadlines();
     queues();
 }

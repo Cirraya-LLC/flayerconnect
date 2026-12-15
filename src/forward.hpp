@@ -67,7 +67,7 @@ protected:
     // A single, unambiguous send can be credited when its receipt arrives.
     PathId send(Route& flow, Kind kind, std::uint64_t serial, std::span<const Byte> data = {},
                 PathId reply_on = 0, bool repair = false);
-    Millis recovery_wait(PathId id) const;
+    Millis recovery_wait(const Route& route, PathId id) const;
     void received_feedback(Route& route, PathId path) {
         confirmed_ |= bit(path);
         if (path == route.choice.primary)

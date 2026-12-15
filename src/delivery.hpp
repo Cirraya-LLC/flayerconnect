@@ -5,6 +5,16 @@
 #include <algorithm>
 
 namespace flayer {
+// Feedback may briefly queue after the data has arrived. When even the
+// fallback's extra RTT exceeds the full feedback deadline, spend at most
+// half of that difference waiting for an ACK. The cap also bounds the
+// extra delay on a genuine outage. No extra probes or data copies.
+inline Millis feedback_deadline(double rtt_ms, bool udp, double reserve_rtt_ms = 0) {
+    const auto base = std::clamp(1.5 * rtt_ms + (udp ? 45.0 : 16.0), 60.0, 4000.0);
+    const auto grace = std::clamp((reserve_rtt_ms - rtt_ms - base) / 2, 0.0, 50.0);
+    return Millis{static_cast<Millis::rep>(std::min(4000.0, base + grace))};
+}
+
 // Only authenticated receipts for original application bytes enter the
 // estimate. An application-limited trickle is not a capacity measurement.
 class DeliveryRate {

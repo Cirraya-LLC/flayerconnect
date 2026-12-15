@@ -212,6 +212,13 @@ handover beyond the UDP repair window. Control traffic still counts. Each
 endpoint can limit encrypted bytes sent per path and probe less often
 when idle, including quiet open sessions using `auto`, `game`, `cost` or `economy`.
 
+A delayed receipt can make a healthy fast link look unavailable. For a
+single-copy send on a healthy primary, `economy`, `cost` and `auto` can wait
+up to 50 ms longer when the reserve RTT is much higher. This reduces
+unnecessary moves to a distant path and can add up to 50 ms to the initial
+receipt deadline during a real outage. `game` keeps the shorter deadline.
+The extra wait sends no traffic. A gap report still requests selective repair.
+
 [Persistent transfer allowances](traffic.zh-CN.md) can group paths and
 processes on one machine, stop an entire group at a threshold and resume it
 after a top-up or a monthly reset. Choose tunnel bytes or an OS interface

@@ -872,14 +872,19 @@ bool Forwarder::select(Route& flow, Time now, Trigger trigger) {
     return true;
 }
 
-Millis Forwarder::recovery_wait(PathId id) const {
-    // Allow for a full data/feedback round trip plus scheduling jitter.
-    // UDP batches receipts. Reserve an additional interval for that batch.
+Millis Forwarder::recovery_wait(const Route& route, PathId id) const {
     if (!id)
         return Millis{250};
     const auto& path = paths_[table_.index(id)];
-    const double margin = cfg_.protocol == Protocol::udp ? 45.0 : 16.0;
-    return Millis{static_cast<Millis::rep>(std::clamp(path.rtt_ms * 1.5 + margin, 60.0, 4000.0))};
+    const auto& choice = route.choice;
+    double reserve_rtt = 0;
+    // Never extend a game deadline, a striped or replicated send, or the
+    // deadline of a path already showing trouble.
+    if (route.policy.mode != Mode::game && id == choice.primary && choice.reserve && !choice.pool &&
+        !choice.backup && !((suspect_ | overdue_) & bit(id)) && path.live && path.loss < 0.05 &&
+        path.segment_loss < 0.05 && path.kernel_penalty_ms == 0)
+        reserve_rtt = paths_[table_.index(choice.reserve)].rtt_ms;
+    return feedback_deadline(path.rtt_ms, cfg_.protocol == Protocol::udp, reserve_rtt);
 }
 
 void Forwarder::follow_handoff(Route& route, PathId path) {
@@ -1017,7 +1022,7 @@ void Forwarder::report_route(const Route& r, const Address& client) const {
                   << " switches=" << r.switches;
     if (uses_feedback(r.policy.mode)) {
         std::cout << " reserve_path=" << +r.choice.reserve
-                  << " recovery_ms=" << recovery_wait(r.choice.primary).count();
+                  << " recovery_ms=" << recovery_wait(r, r.choice.primary).count();
         if (auto remaining = r.selector.cooldown(Clock::now()); remaining.count() > 0)
             std::cout << " deferred_path=" << +r.selector.deferred()
                       << " cooldown_ms=" << remaining.count();

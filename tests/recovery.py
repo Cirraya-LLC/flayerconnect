@@ -257,6 +257,39 @@ def delayed_feedback():
             lab.cleanup(failed)
 
 
+def late_receipts():
+    # The payload arrives promptly, but a short reverse-path queue delays
+    # its receipt. Switching to the 300 ms path would slow the *next* request.
+    for protocol in ("tcp", "udp"):
+        with tempfile.TemporaryDirectory() as root, contextlib.ExitStack() as stack:
+            lab = Lab(root, protocol, sys.argv[1])
+            failed = True
+            try:
+                target, fast, _ = tunnel(stack, lab, "economy", 60)
+                tcp = protocol == "tcp"
+                if tcp:
+                    source, dest = pair(stack, target, lab.app)
+                    source.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                else:
+                    source, dest = client(stack, lab.app), target
+
+                for index in range(3):
+                    fast.return_lag = 0.045 if index == 1 else 0
+                    message = bytes([index]) * 300
+                    source.sendall(message)
+                    data = read_exact(dest, len(message)) if tcp else dest.recv(1024)
+                    check(
+                        data == message, "late feedback affected application delivery"
+                    )
+                    time.sleep(0.18)
+                check(not lab.entry.traffic(2)["tx_flow_bytes"], "unnecessary slow leg")
+                check(not lab.entry.traffic(1)["repairs"], "unexpected retransmission")
+                check(not lab.finish()[0]["early_switches"], "premature handover")
+                failed = False
+            finally:
+                lab.cleanup(failed)
+
+
 def single_tcp():
     with tempfile.TemporaryDirectory() as root, contextlib.ExitStack() as stack:
         lab = Lab(root, "tcp", sys.argv[1])
@@ -307,6 +340,7 @@ if __name__ == "__main__":
         bounded,
         single_tcp,
         delayed_feedback,
+        late_receipts,
     ):
         scenario()
         print(scenario.__name__, "OK", flush=True)

@@ -275,7 +275,8 @@ private:
             return;
         }
         const auto now = Clock::now();
-        h.pending.push_back({serial, path, now, now + std::min(1000ms, recovery_wait(path)),
+        h.pending.push_back({serial, path, now,
+                             now + std::min(1000ms, recovery_wait(f.route, path)),
                              Bytes(bytes.begin(), bytes.end()), leg && f.route.measure(now),
                              f.route.choice.pool != 0});
         ++cached_;

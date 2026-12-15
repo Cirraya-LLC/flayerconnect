@@ -241,7 +241,7 @@ private:
         if (uses_feedback(f->route.policy.mode) && f->route.choice.primary) {
             if (f->route.choice.reserve ||
                 (cfg_.outer() == Protocol::udp && f->route.policy.allowed == bit(segment.path))) {
-                const auto wait = recovery_wait(segment.path);
+                const auto wait = recovery_wait(f->route, segment.path);
                 segment.deadline = now + wait;
                 if (f->pending.size() > 1) {
                     // The next segment can reveal a hole. Give its gap
@@ -307,7 +307,8 @@ private:
                 item.path = stream->route.choice.primary;
             }
             stream->retry =
-                now + std::max(stream->backoff, recovery_wait(stream->route.choice.primary));
+                now + std::max(stream->backoff,
+                               recovery_wait(stream->route, stream->route.choice.primary));
         });
     }
 
@@ -441,7 +442,7 @@ private:
             repair(f->route, found->kind, found->serial, found->data);
             // TCP acknowledgements are cumulative. Segments queued behind
             // this gap cannot be acknowledged before the repair arrives.
-            const auto ready = Clock::now() + recovery_wait(f->route.choice.primary);
+            const auto ready = Clock::now() + recovery_wait(f->route, f->route.choice.primary);
             for (auto next = found; next != f->pending.end(); ++next)
                 if (next->deadline != Time{} && next->path == found->path)
                     next->deadline = std::max(next->deadline, ready);
