@@ -45,4 +45,10 @@ until [ -s "$work/entry.log" ] && [ -s "$work/exit.log" ] &&
     sleep 0.1
 done
 echo "Tunnel ready. Press Ctrl+C to stop."
-wait "$entry_pid"
+# POSIX sh has no portable wait-for-either operation. Stop the other process
+# and remove private state if one endpoint disappears after startup.
+while kill -0 "$entry_pid" 2>/dev/null && kill -0 "$exit_pid" 2>/dev/null; do
+    sleep 1
+done
+echo "A tunnel endpoint stopped unexpectedly. Shutting down the pair." >&2
+exit 1

@@ -3,7 +3,7 @@
 [English](quickstart.md) · [编译 FlayerConnect](../README.zh-CN.md)
 
 在项目根目录操作，准备好 `./build/flayer` 和 POSIX Shell 即可。运行隧道无需 Python
-或图形界面。三个端口都只使用本机回环地址 `127.0.0.1`。
+或图形界面。没有 Python 时可按[原生编译说明](../README.zh-CN.md#编译)跳过测试依赖。三个端口都只使用本机回环地址 `127.0.0.1`。
 
 ```text
 客户端 → 入口 :18080 → 加密 TCP 线路 → 出口 :24001 → 目标服务 :8080
@@ -31,7 +31,7 @@
    ```
 
 4. 在启动隧道的终端按 Ctrl+C，脚本会停止两端进程并删除临时密钥。
-   如有仍在运行的 netcat，手动退出即可。
+   如有仍在运行的 netcat，手动退出即可。任一端意外退出时，脚本会停止另一端并报错。
 
 [启动脚本](../examples/quickstart/run.sh) 先用 `flayer pair` 生成两个私有目录，
 用 `flayer check` 分别检查配置，再用 `flayer run` 启动出口和入口。就绪提示表示

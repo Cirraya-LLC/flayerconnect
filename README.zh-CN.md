@@ -24,6 +24,21 @@ cmake --build build --parallel 2
 ctest --test-dir build -L smoke --output-on-failure
 ```
 
+<details>
+<summary>没有 Python 时，只编译原生命令</summary>
+
+安装上述依赖时可以省略 Python，再关闭测试和独立选路库。原生转发、配置检查和 `doctor` 均可直接运行。交互控制台和 `metrics` 仍需 Python。
+
+```sh
+cmake -S . -B out/native -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DFLAYER_BUILD_SDK=OFF
+cmake --build out/native --parallel 2
+./out/native/flayer doctor
+```
+
+示例中的 `./build/flayer` 相应改用 `./out/native/flayer`。
+
+</details>
+
 ## 在本机体验故障切换
 
 ```sh

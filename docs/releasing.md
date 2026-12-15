@@ -26,8 +26,8 @@ common private filenames and missing license files. Review the contents too,
 since secrets can appear under ordinary filenames. Use a fresh output directory
 for another build of the same version. Existing artifacts are preserved.
 
-The test compares the archive file list with Git, checks the commit ID stored
-in the tar header, and compares two independent builds byte for byte. Git supplies
+The test compares the archive file list with Git, checks internal guide links
+and the commit ID stored in the tar header, and compares two independent builds byte for byte. Git supplies
 the commit time and file modes. The gzip header omits the input name and uses
 time zero. Use the same Git, Python and compression library versions when
 reproducing the bytes.
@@ -74,5 +74,6 @@ batched UDP disabled.
 To collect the candidate, select **Actions → CI → Run workflow** on the
 reviewed ref. After all builds pass, download the artifact named
 `flayerconnect-source-<commit>` within seven days. It contains the source
-archive and its SHA-256 file. Publication and tagging are separate maintainer
+archive and its SHA-256 file. Upload requires a match with the digest of the
+archive used for the Linux release build. Publication and tagging are separate maintainer
 decisions. The workflow has read-only repository access.

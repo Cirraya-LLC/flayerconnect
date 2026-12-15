@@ -3,6 +3,7 @@
 [简体中文](quickstart.zh-CN.md) · [Build FlayerConnect](../README.md)
 
 Run from the checkout with a built `./build/flayer` and a POSIX shell.
+The [native-only build](../README.md#build) skips the Python test dependency.
 The tunnel needs no Python or GUI. All three ports stay on `127.0.0.1`.
 
 ```text
@@ -32,7 +33,8 @@ client → entry :18080 → encrypted TCP path → exit :24001 → service :8080
    ```
 
 4. Press Ctrl+C in the launcher terminal to stop both endpoints and delete the
-   temporary keys. Close any remaining netcat sessions.
+   temporary keys. Close any remaining netcat sessions. If either endpoint
+   exits unexpectedly, the launcher stops the other and reports a failure.
 
 The [launcher](../examples/quickstart/run.sh) uses `flayer pair` to generate
 private endpoint directories, `flayer check` on both files and `flayer run`

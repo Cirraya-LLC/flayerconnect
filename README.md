@@ -27,6 +27,23 @@ cmake --build build --parallel 2
 ctest --test-dir build -L smoke --output-on-failure
 ```
 
+<details>
+<summary>Build the native command without Python</summary>
+
+Omit Python from the packages above and skip the test suite and standalone
+library. The native forwarding commands, configuration checks and
+`doctor` work on their own. The interactive consoles and `metrics` need Python.
+
+```sh
+cmake -S . -B out/native -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DFLAYER_BUILD_SDK=OFF
+cmake --build out/native --parallel 2
+./out/native/flayer doctor
+```
+
+Use `./out/native/flayer` in place of `./build/flayer` in the examples.
+
+</details>
+
 ## Try failover locally
 
 ```sh
