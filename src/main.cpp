@@ -1,5 +1,6 @@
 #include "addresses.hpp"
 #include "console.hpp"
+#include "dns.hpp"
 #include "drill.hpp"
 #include "kernel.hpp"
 #include "mesh.hpp"
@@ -32,6 +33,8 @@ constexpr auto usage =
     "       flayer drill CONFIG SOURCE_IP [SERVICE_ID]\n"
     "       flayer lab [tcp|udp] [--mode compare|auto|economy|duplicate|adaptive|best] [--json]\n"
     "       flayer quota create FILE LIMIT | update FILE [OPTIONS] | show FILE\n"
+    "       flayer dns check CONFIG | lookup CONFIG NAME A|AAAA SOURCE | pipe CONFIG\n"
+    "       flayer dns health CHECKS STATUS [--interval SECONDS] [--valid-for SECONDS]\n"
     "       flayer plan MESH_FILE\n"
     "       flayer pool init PROFILE MESH DIRECTORY | pool stage DIRECTORY MESH [REVISION]\n"
     "       flayer pool publish DIRECTORY REVISION | pool renew DIRECTORY\n"
@@ -78,6 +81,11 @@ int main(int argc, char** argv) {
         const std::string_view action(argv[1]);
         if (action == "quota")
             return quota_command(argc, argv);
+        if (action == "dns") {
+            if (argc >= 3 && std::string_view(argv[2]) == "health")
+                launch_console(Console::dns_health, argc - 1, argv + 1);
+            return dns_command(argc, argv);
+        }
         if (action == "pool")
             return pool_command(argc, argv);
         if (action == "menu")

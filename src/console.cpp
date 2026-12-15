@@ -35,10 +35,11 @@ fs::path executable() {
     // In particular, no script is loaded from the caller's working directory.
     const auto binary = executable();
     const auto bin = binary.parent_path();
-    const auto* name = mode == Console::gui   ? "run.py"
-                       : mode == Console::lab ? "experiment.py"
-                                              : "terminal.py";
-    const auto resource = fs::path("share/flayer/panel") / name;
+    const auto* name = mode == Console::gui          ? "panel/run.py"
+                       : mode == Console::lab        ? "panel/experiment.py"
+                       : mode == Console::dns_health ? "tools/edge_health.py"
+                                                     : "panel/terminal.py";
+    const auto resource = fs::path("share/flayer") / name;
     auto script = bin / resource;
     if (!fs::is_regular_file(script) && bin.filename() == "bin")
         script = bin.parent_path() / resource;

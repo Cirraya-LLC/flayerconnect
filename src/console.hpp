@@ -2,6 +2,6 @@
 #include <cstdint>
 
 namespace flayer {
-enum class Console : std::uint8_t { menu, gui, lab };
+enum class Console : std::uint8_t { menu, gui, lab, dns_health };
 [[noreturn]] void launch_console(Console mode, int argc, char** argv);
 } // namespace flayer
