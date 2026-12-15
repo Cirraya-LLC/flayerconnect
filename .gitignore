@@ -5,7 +5,12 @@ compile_commands.json
 *.key
 *.quota
 *.pool
-pool-ca.pem
+*.pem
+*.p12
+*.pcap*
+*.log
+.env
+.env.*
 *.pool.lock
 *.pool.tmp.*
 *.pool-state

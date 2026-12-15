@@ -2,11 +2,11 @@
 
 # FlayerConnect
 
-English · [Simplified Chinese](README.zh-CN.md)
+English · [Simplified Chinese](README.zh-CN.md) · [Apache-2.0](LICENSE)
 
-FlayerConnect routes TCP and UDP services over multiple paths. Applications
-connect to one address and port. The two endpoints can switch relays while
-keeping the application connection open.
+FlayerConnect is a self-hosted TCP and UDP forwarder for Linux and macOS.
+Applications connect to one address and port. The two endpoints choose paths
+locally and can switch relays while keeping an application connection open.
 
 - **Match the traffic.** New tunnels favor low delay for interactive flows and throughput for sustained transfers.
 - **Connect without installing a client.** Publish a service address with optional [health-aware DNS](docs/usage.md#clientless-access).
@@ -23,7 +23,8 @@ and libsodium 1.0.18+. The consoles and tests also need Python 3.10+.
 
 ```sh
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build build
+cmake --build build --parallel 2
+ctest --test-dir build -L smoke --output-on-failure
 ```
 
 ## Try failover locally
@@ -37,19 +38,27 @@ TCP echo stream over two local paths. Select **Stop entry A** and watch the
 other path take over in the topology and traffic counters. Press Ctrl+C in
 the terminal to stop the demo.
 
+For a terminal-only setup, follow the [first encrypted tunnel](docs/quickstart.md)
+walkthrough. It uses the native command and a shell.
+
 | Task | Command |
 | --- | --- |
 | Create an encrypted tunnel | `./build/flayer gui` |
 | Open the terminal menu (Chinese) | `./build/flayer menu` |
 | Compare recovery strategies | `./build/flayer lab tcp` |
-| Forward TCP and UDP directly, without encryption | `./build/flayer forward both 127.0.0.1:18080 127.0.0.1:8080` |
-| Run the tests | `ctest --test-dir build --output-on-failure` |
+| Check local capabilities | `./build/flayer doctor --json` |
+| Forward ports directly, without encryption | `./build/flayer forward both 127.0.0.1:18080-18082 127.0.0.1:8080-8082` |
+| Install for your account | `cmake --install build --prefix "$HOME/.local"` |
 
 ## Deployment limits
 
 This research prototype assumes trusted endpoints.
 Tunnels use XChaCha20-Poly1305 between entry and exit by default. Protect the
 application links separately. Losing an endpoint or all paths can interrupt
-a session.
+a session. DNS steers new lookups. It cannot move an established TCP connection.
 
-[Usage and configuration](docs/usage.md) · [Relay failure tests](docs/relay-test.md) · [All guides in Chinese](README.zh-CN.md)
+## Documentation
+
+- [Configuration](docs/usage.md) · [Preflight checks](docs/doctor.md) · [JSON and Prometheus](docs/metrics.md)
+- [Standalone C routing library](docs/route-api.md) · [Tunnel protocol](docs/protocol.md) · [Relay tests](docs/relay-test.md)
+- [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Changes](CHANGELOG.md) · [Roadmap](docs/roadmap.md) · [Source releases](docs/releasing.md)

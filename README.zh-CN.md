@@ -2,9 +2,9 @@
 
 # FlayerConnect
 
-[English](README.md) · 简体中文
+[English](README.md) · 简体中文 · [Apache-2.0](LICENSE)
 
-FlayerConnect 通过多条线路转发 TCP 和 UDP 服务。应用只需连接一个地址和端口。两端分别测量线路质量，切换中继时可以保留原有的应用连接。
+FlayerConnect 是支持 Linux 和 macOS 的自托管 TCP、UDP 转发工具。应用只需连接一个地址和端口。两端独立测量和选择线路，切换中继时可以保留原有的应用连接。
 
 - **[按流自动选路](docs/automatic.zh-CN.md)**。同一端口上的交互连接优先低延迟，持续传输优先带宽。
 - **[免安装接入](docs/edge.zh-CN.md)**。客户使用原来的应用，服务方可用[智能 DNS](docs/dns.zh-CN.md)选择健康入口。
@@ -20,7 +20,8 @@ FlayerConnect 通过多条线路转发 TCP 和 UDP 服务。应用只需连接�
 
 ```sh
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build build
+cmake --build build --parallel 2
+ctest --test-dir build -L smoke --output-on-failure
 ```
 
 ## 在本机体验故障切换
@@ -31,20 +32,25 @@ cmake --build build
 
 右上角可切换简体中文和 English。演示会启动两条本机回环线路和一条持续收发的 TCP 连接。点击「停用入口 A」，通过拓扑图和流量计数观察另一条线路接手。在终端按 Ctrl+C 结束。
 
+只用原生命令和 shell 也能[建立第一条加密隧道](docs/quickstart.zh-CN.md)，无需 Python 或图形界面。
+
 | 用途 | 命令 |
 | --- | --- |
 | 新建加密隧道 | `./build/flayer gui` |
 | 打开纯终端菜单 | `./build/flayer menu` |
 | 对比省流补发与持续双发 | `./build/flayer lab tcp` |
-| 在本机直接转发 TCP 和 UDP，不附加加密 | `./build/flayer forward both 127.0.0.1:18080 127.0.0.1:8080` |
-| 运行测试 | `ctest --test-dir build --output-on-failure` |
+| 检查本机能力 | `./build/flayer doctor --json` |
+| 在本机直接转发连续端口，不附加加密 | `./build/flayer forward both 127.0.0.1:18080-18082 127.0.0.1:8080-8082` |
+| 安装到当前账户 | `cmake --install build --prefix "$HOME/.local"` |
 
 ## 部署边界
 
-当前版本是面向可信端点的研究原型。隧道默认使用 XChaCha20-Poly1305 加密入口到出口的流量，应用到入口、出口到目标的两段需另行保护。端点退出或所有路径同时失效仍可能中断会话。
+当前版本是面向可信端点的研究原型。隧道默认使用 XChaCha20-Poly1305 加密入口到出口的流量，应用到入口、出口到目标的两段需另行保护。端点退出或所有路径同时失效仍可能中断会话。DNS 只影响新的解析，不能迁移已有 TCP 连接。
 
 ## 使用指南
 
+- **检查与集成**　[启动前检查](docs/doctor.zh-CN.md) · [JSON 和 Prometheus](docs/metrics.zh-CN.md) · [独立 C 选路库](docs/route-api.zh-CN.md) · [隧道协议](docs/protocol.zh-CN.md)
+- **参与项目**　[贡献指南](CONTRIBUTING.md) · [安全反馈](SECURITY.md) · [变更记录](CHANGELOG.md) · [路线图](docs/roadmap.md) · [源码发布](docs/releasing.md)
 - **开始使用**　[图形控制台](docs/panel.zh-CN.md) · [纯终端](docs/terminal.zh-CN.md) · [配置与运行](docs/guide.zh-CN.md)
 - **管理线路**　[节点池订阅与逐段选路](docs/pool.zh-CN.md) · [多 IP 自动选路](docs/ip-pool.zh-CN.md) · [服务器流量包](docs/traffic.zh-CN.md)
 - **组网与容错**　[多跳组网](docs/mesh.zh-CN.md) · [NAT 与中继](docs/nat.zh-CN.md) · [网关故障保护](docs/protect.zh-CN.md) · [省流与恢复](docs/economy.zh-CN.md)

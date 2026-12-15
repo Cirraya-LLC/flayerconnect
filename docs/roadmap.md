@@ -1,0 +1,49 @@
+# Project scope and roadmap
+
+[English guide](usage.md) · [中文指南](../README.zh-CN.md) · [Contributing](../CONTRIBUTING.md)
+
+FlayerConnect helps operators route TCP and UDP services through paths they
+control. Each endpoint keeps making local forwarding decisions when an
+optional publisher or dashboard is unavailable. Permissions, signed
+configuration expiry and local traffic budgets still apply.
+
+## Available in the development tree
+
+| Goal | Try it | Current boundary |
+| --- | --- | --- |
+| Run one service | [Local encrypted tunnel](quickstart.md) | The endpoints must remain available. |
+| Forward multiple ports | [Direct mappings](usage.md#forward-a-port-on-one-machine) | One-to-one mappings, up to 256 ports per rule. Direct mode adds no encryption. |
+| Change paths during a flow | [Mode selection](usage.md#choosing-paths) | Recovery depends on the surviving paths, queues and feedback. |
+| Select an entry without installing a client | [DNS integration](usage.md#clientless-access) | Resolver caches affect new connections. |
+| Diagnose before and after starting | [Doctor](doctor.md) · [Metrics](metrics.md) | Local checks and explicit snapshots. No hosted telemetry service. |
+| Integrate a scheduler | [C API](route-api.md) | Caller-managed measurements, admission and transport. |
+
+## Priorities before a stable release
+
+1. **Make upgrades reproducible.** Exercise a previous release against the
+   candidate in both directions, including rejected mode changes, rolling
+   relay replacement and preserved local quota state. Publish the exact
+   build options, checksums and compatibility results for each release.
+2. **Make failure behavior measurable.** Reproduce high jitter, asymmetric
+   loss, outages, queue pressure and route changes using synthetic topologies.
+   Report application-level missing and duplicate records, latency
+   distributions and extra bytes. Distinguish relay loss from losing the
+   endpoint that owns an application socket.
+3. **Make deployment easier to maintain.** Expand platform testing on Linux
+   and macOS, including x86-64 and arm64, distribution packages and service
+   examples. Require a clean install, upgrade and rollback test for each
+   packaging format before advertising support.
+4. **Stabilize integrations.** Test the C interface and snapshot schemas
+   against external consumers, document compatibility changes and publish
+   migration examples. Expand English coverage of the operational guides.
+
+## Longer-term work
+
+Explore scoped peer delegation and independent verification after the core
+service, upgrade path and diagnostic interfaces are stable. Any design must
+retain the owner's authority to withdraw access and keep forwarding decisions
+local. Dates, new platform support and uninterrupted recovery across endpoint
+crashes remain open questions.
+
+A proposal is easiest to evaluate with a small topology, a measurable outcome,
+one failure case and its traffic or CPU cost. See the [contribution guide](../CONTRIBUTING.md).

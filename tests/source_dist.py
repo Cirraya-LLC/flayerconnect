@@ -1,11 +1,14 @@
 """Check release metadata, archive safety and byte-for-byte reproducibility."""
 
 import hashlib
+import posixpath
+import re
 import sys
 import tarfile
 import tempfile
 import unittest
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -19,6 +22,40 @@ def member(name):
 
 
 class SourceDistribution(unittest.TestCase):
+    def check_guides(self, archive, files):
+        # Validate the actual archive, so a link to a local-only document fails.
+        pages = {
+            name: archive.extractfile(name).read().decode("utf-8")
+            for name in files
+            if name.endswith(".md")
+        }
+        for name, text in pages.items():
+            body = re.sub(r"^```.*?^```", "", text, flags=re.MULTILINE | re.DOTALL)
+            links = re.findall(r"\]\(([^)\n]+)\)", body)
+            links.extend(re.findall(r'<img\s+src="([^"]+)"', body))
+            for link in links:
+                ref = urlsplit(link)
+                if ref.scheme or ref.netloc:
+                    continue
+                path = (
+                    posixpath.normpath(
+                        posixpath.join(posixpath.dirname(name), unquote(ref.path))
+                    )
+                    if ref.path
+                    else name
+                )
+                with self.subTest(page=name, link=link):
+                    self.assertIn(path, files)
+                    if ref.fragment and path in pages:
+                        headings = re.findall(
+                            r"^#{1,6} (.+)$", pages[path], re.MULTILINE
+                        )
+                        anchors = {
+                            re.sub(r"[^\w -]", "", h.strip().lower()).replace(" ", "-")
+                            for h in headings
+                        }
+                        self.assertIn(unquote(ref.fragment), anchors)
+
     def test_version(self):
         def cmake(version):
             return f"project(FlayerConnect VERSION {version} LANGUAGES C CXX)"
@@ -42,6 +79,7 @@ class SourceDistribution(unittest.TestCase):
             "AGENTS.md",
             "local/private.key",
             "private.PEM",
+            "private.p12",
             ".env",
             "CMakeUserPresets.json",
             "compile_commands.json",
@@ -73,6 +111,7 @@ class SourceDistribution(unittest.TestCase):
             self.assertEqual(checksum.read_text(), f"{digest}  {archive.name}\n")
             with tarfile.open(archive) as source:
                 files = [entry.name for entry in source if entry.isfile()]
+                self.check_guides(source, files)
                 self.assertEqual(
                     source.pax_headers["comment"],
                     dist.git("rev-parse", "HEAD").decode().strip(),

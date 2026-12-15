@@ -19,6 +19,7 @@ VERSION = re.compile(
 REQUIRED = (
     "CMakeLists.txt",
     "README.md",
+    "README.zh-CN.md",
     "LICENSE",
     "THIRD_PARTY.md",
     "licenses/BSL-1.0.txt",
@@ -31,6 +32,7 @@ PRIVATE = (
     ".env*",
     "*.key",
     "*.pem",
+    "*.p12",
     "*.local.conf",
     "*.pool*",
     "*.permit*",

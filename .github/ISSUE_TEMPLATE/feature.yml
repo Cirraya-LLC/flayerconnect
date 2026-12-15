@@ -1,0 +1,22 @@
+name: Feature request
+description: Describe a use case and how to verify the outcome.
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What would you like to accomplish?
+      description: Use a fictional topology. English and Simplified Chinese are welcome.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: How would you know it worked?
+      description: Include a short example, expected behavior during a failure and resource limits.
+    validations:
+      required: true
+  - type: textarea
+    id: constraints
+    attributes:
+      label: Compatibility and trade-offs
+      description: Mention older peers, platform support, privacy or traffic costs that matter to this change.
