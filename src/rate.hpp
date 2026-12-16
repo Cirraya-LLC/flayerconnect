@@ -10,6 +10,8 @@ public:
     void configure(const Config&, Time now);
     bool empty() const { return limits_.empty(); }
     bool active(ServiceId id) const { return limits_.contains(id); }
+    // Recompute before admitting held TCP data. A live reload can shrink
+    // the burst while a read is outstanding.
     std::size_t chunk(ServiceId, std::size_t maximum) const;
     struct Admission {
         Time ready;
@@ -23,7 +25,7 @@ private:
         double speed = 0, capacity = 0, credit = 0;
         Time updated{};
         void configure(unsigned kib, std::size_t minimum, Time now);
-        void refill(Time now, double pending = 0);
+        void refill(Time now);
         Time ready(double bytes, Time now);
     };
     struct Limit {
@@ -33,9 +35,13 @@ private:
     };
     std::map<ServiceId, Limit> limits_;
     // NAT clients share a source bucket. Port churn cannot refresh its burst.
-    std::map<std::pair<ServiceId, Address>, Bucket> sources_;
+    using SourceKey = std::pair<ServiceId, Address>;
+    std::map<SourceKey, Bucket> sources_;
+    // Only built on saturation. Subsequent debits can postpone a refill,
+    // so the index gives a lower bound and we recheck before eviction.
+    std::multimap<Time, SourceKey> refills_;
+    void reclaim_source(Time now);
     std::size_t minimum_ = 0;
     bool datagrams_ = false;
-    Time next_prune_{};
 };
 } // namespace flayer

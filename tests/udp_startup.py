@@ -16,7 +16,7 @@ def verify(binary, scenario):
         tempfile.TemporaryDirectory(prefix="flayer-handshake-") as root,
         contextlib.ExitStack() as stack,
     ):
-        lab = Lab(root, "udp", binary)
+        lab = Lab(root, "udp", binary, extra=2)
         failed = True
         try:
             left, middle, right = lab.links[:3]
@@ -28,24 +28,43 @@ def verify(binary, scenario):
             # Authentication-only mode lets this test relay identify the ping
             # kind. It never learns a key, changes frames, or forges a reply.
             base = "cipher none\nkey-file test.key\nprobe-ms 60\nip-pool all\n"
+            reconfigure = scenario in ("other rate", "revoked", "retargeted")
+            entry = f"service {LOCAL}:{lab.app}\nrule {LOCAL}/32 best all"
+            exit_config = f"service {LOCAL}:{lab.origin}"
+            if reconfigure:
+                spare = backend(stack, lab, lab.extra[1])
+                entry = f"""service 7 {LOCAL}:{lab.app}
+service 8 {LOCAL}:{lab.extra[0]}
+rule 7 {LOCAL}/32 best all
+rule 8 {LOCAL}/32 best all"""
+                exit_config = (
+                    f"service 7 {LOCAL}:{lab.origin}\nservice 8 {LOCAL}:{lab.extra[1]}"
+                )
             lab.entry = lab.child(
                 "entry",
                 base
-                + f"""role entry
-service {LOCAL}:{lab.app}
-rule {LOCAL}/32 best all
-path 1 loop {LOCAL}:{left} {LOCAL}:{middle}""",
+                + f"role entry\n{entry}\npath 1 loop {LOCAL}:{left} {LOCAL}:{middle}",
             )
-            initial = scenario == "early client"
+            initial = scenario == "early client" or reconfigure
             if initial:
                 for i in range(68):
                     s.send(bytes([i]))
+            if reconfigure:
+                lab.entry.traffic(1)
+                lab.entry.wait("service id=7 active=1 ")
+                before = lab.entry.path.read_text()
+                if scenario == "revoked":
+                    # Restoring access must not revive datagrams already denied.
+                    lab.entry.replace_config(
+                        before.replace(f"rule 7 {LOCAL}", "rule 7 192.0.2.1")
+                    )
+                    lab.entry.replace_config(before)
+                elif scenario == "other rate":
+                    lab.entry.replace_config(before + "rate 8 1 1\n")
             lab.exit = lab.child(
                 "exit",
                 base
-                + f"""role exit
-service {LOCAL}:{lab.origin}
-path 1 loop {LOCAL}:{right} {LOCAL}:{middle}""",
+                + f"role exit\n{exit_config}\npath 1 loop {LOCAL}:{right} {LOCAL}:{middle}",
             )
 
             captured = 0
@@ -81,16 +100,30 @@ path 1 loop {LOCAL}:{right} {LOCAL}:{middle}""",
                 for i in range(68):
                     s.send(bytes([i]))
                     pump(lambda i=i: captured >= i + 1)
-            else:
+            elif scenario != "revoked":
                 pump(lambda: captured >= 64)
             check("path-up" not in lab.exit.log.read_text(), "exit was paired too soon")
             quiet(True)
+            discarded = scenario in ("expired", "revoked", "retargeted")
+            if scenario == "other rate":
+                lab.exit.replace_config(lab.exit.path.read_text() + "rate 8 1 1\n")
+            if scenario == "retargeted":
+                before = lab.exit.path.read_text()
+                lab.exit.replace_config(
+                    before.replace(f":{lab.origin}\n", f":{lab.extra[1]}\n")
+                )
             if scenario == "expired":
                 end = time.monotonic() + 1.03
                 pump(lambda: time.monotonic() >= end)
             pump(lambda: "path-up id=1 " in lab.exit.log.read_text(), block=False)
-            if scenario == "expired":
+            if discarded:
                 quiet(False)
+                if scenario == "retargeted":
+                    target = spare
+                    check(
+                        not select.select([target], [], [], 0)[0],
+                        "old request reached replacement",
+                    )
             else:
                 received = []
                 for _ in range(64):
@@ -114,7 +147,7 @@ path 1 loop {LOCAL}:{right} {LOCAL}:{middle}""",
             )
             a, b = lab.finish()
             check(
-                a["rejected"] + b["rejected"] == (68 if scenario == "expired" else 4),
+                a["rejected"] + b["rejected"] == (68 if discarded else 4),
                 "unexpected queue accounting",
             )
             failed = False
@@ -123,5 +156,12 @@ path 1 loop {LOCAL}:{right} {LOCAL}:{middle}""",
 
 
 if __name__ == "__main__":
-    for case in ("early client", "early entry", "expired"):
+    for case in (
+        "early client",
+        "early entry",
+        "expired",
+        "other rate",
+        "revoked",
+        "retargeted",
+    ):
         verify(sys.argv[1], case)

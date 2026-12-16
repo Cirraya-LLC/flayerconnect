@@ -22,18 +22,15 @@ void PayloadRates::Bucket::configure(unsigned kib, std::size_t minimum, Time now
     updated = now;
 }
 
-void PayloadRates::Bucket::refill(Time now, double pending) {
+void PayloadRates::Bucket::refill(Time now) {
     if (now > updated) {
-        // A read issued before a rate reduction may be larger than the new
-        // burst. Let it earn the full amount without granting free credit.
-        credit =
-            std::min(std::max(capacity, pending), credit + Seconds(now - updated).count() * speed);
+        credit = std::min(capacity, credit + Seconds(now - updated).count() * speed);
         updated = now;
     }
 }
 
 Time PayloadRates::Bucket::ready(double bytes, Time now) {
-    refill(now, bytes);
+    refill(now);
     if (speed == 0 || credit >= bytes)
         return now;
     return now + std::chrono::ceil<Clock::duration>(Seconds((bytes - credit) / speed));
@@ -52,12 +49,30 @@ void PayloadRates::configure(const Config& cfg, Time now) {
         return !cfg.rates.contains(item.first) ||
                (item.second.total.speed == 0 && !item.second.per_source);
     });
+    refills_.clear();
     std::erase_if(sources_, [&](const auto& item) {
         const auto it = limits_.find(item.first.first);
         return it == limits_.end() || !it->second.per_source;
     });
     for (auto& [key, bucket] : sources_)
         bucket.configure(limits_.at(key.first).per_source, minimum_, now);
+}
+
+void PayloadRates::reclaim_source(Time now) {
+    if (refills_.empty())
+        for (auto& [key, bucket] : sources_)
+            refills_.emplace(bucket.ready(bucket.capacity, now), key);
+    while (!refills_.empty() && refills_.begin()->first <= now) {
+        auto candidate = refills_.extract(refills_.begin());
+        auto current = sources_.find(candidate.mapped());
+        auto& bucket = current->second;
+        candidate.key() = bucket.ready(bucket.capacity, now);
+        if (candidate.key() <= now) {
+            sources_.erase(current);
+            return;
+        }
+        refills_.insert(std::move(candidate));
+    }
 }
 
 std::size_t PayloadRates::chunk(ServiceId id, std::size_t maximum) const {
@@ -88,20 +103,16 @@ PayloadRates::Admission PayloadRates::admit(ServiceId id, const Address& source,
         if (found == sources_.end()) {
             // Reclaim only fully replenished buckets. Evicting a partially
             // used one would give a burst to a client cycling source ports.
-            if (sources_.size() >= max_sources && now >= next_prune_) {
-                next_prune_ = now + Millis{1000};
-                for (auto& [name, bucket] : sources_)
-                    bucket.refill(now);
-                std::erase_if(sources_, [](const auto& item) {
-                    return item.second.credit >= item.second.capacity;
-                });
-            }
+            if (sources_.size() >= max_sources)
+                reclaim_source(now);
             if (sources_.size() >= max_sources) {
                 ++limit.overflow;
                 due = Time::max();
             } else {
                 found = sources_.try_emplace(key).first;
                 found->second.configure(limit.per_source, minimum_, now);
+                if (!refills_.empty())
+                    refills_.emplace(now, key);
             }
         }
         if (found != sources_.end()) {

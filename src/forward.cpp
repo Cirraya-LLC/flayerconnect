@@ -233,7 +233,18 @@ void Forwarder::reconfigure(Config&& next) {
     flush_usage();
     remap(next);
     quotas_ = std::move(quotas);
-    clear_early();
+    // The exit may be waiting for its first authenticated return path.
+    // Never deliver a queued datagram to a replacement service or pool.
+    if (!early_.empty()) {
+        if (cfg_.quotas != next.quotas || cfg_.udp_pools != next.udp_pools)
+            clear_early();
+        else
+            rejected_ += std::erase_if(early_, [&](const Early& item) {
+                const auto id = item.frame.policy.service;
+                return !cfg_.services.contains(id) || !next.services.contains(id) ||
+                       cfg_.services.at(id) != next.services.at(id);
+            });
+    }
     for (std::size_t i = 0; i < paths_.size(); ++i) {
         const auto& link = next.links[i];
         if (rebind[i])

@@ -66,6 +66,36 @@ def unlimited(node):
     node.replace_config(text)
 
 
+def shrink_pending_read(entry, connection):
+    # An unlimited read is waiting on this socket. The new burst applies
+    # before any part of the old read can reach the target. Both buckets
+    # must refill during a single wait, even while the limits keep changing.
+    local, remote = connection
+    original = entry.path.read_text()
+
+    def limit(kib):
+        entry.replace_config(original + f"rate 8 {kib} 0\nsource-rate 8 {kib}\n")
+
+    limit(1)
+    payload = bytes(range(256)) * 64
+    begin = time.monotonic()
+    local.sendall(payload)
+    local.shutdown(socket.SHUT_WR)
+    received = bytearray()
+    for kib in (2, 1, 2, 1):
+        received.extend(read_exact(remote, 153))
+        check(received == payload[: len(received)], "split read lost or repeated bytes")
+        limit(kib)
+    # No setting above allows over 2 KiB/s, with at most 50 ms of burst.
+    check(time.monotonic() - begin >= 0.22, "old read bypassed the reduced rate")
+    entry.replace_config(original)
+    received.extend(read_exact(remote, len(payload) - len(received)))
+    check(received == payload, "lifting a cap changed the held read")
+    check(not remote.recv(1), "split read lost its half-close")
+    remote.sendall(b"done")
+    check(read_exact(local, 4) == b"done", "reverse direction blocked by cap")
+
+
 def tcp(lab, stack):
     base, (slow, other) = setup(lab, stack)
     clients = [pair(stack, slow, base) for _ in range(2)]
@@ -116,6 +146,8 @@ def tcp(lab, stack):
     check(read_exact(local, 4) == b"tail" and not local.recv(1), "reverse half-close")
     exchange(clients[1], b"still live")
     expect_quiet(slow)
+
+    shrink_pending_read(lab.entry, unmetered)
 
     # Small writes from a sibling connection cannot continually steal the
     # credit of a larger, earlier read from the same IP.

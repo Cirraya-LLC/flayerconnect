@@ -70,27 +70,40 @@ void payload_rates() {
     for (unsigned i = 1; i <= 4096; ++i)
         CHECK(rates.admit(9, asio::ip::address_v4(i), 1, t).ready == t);
     CHECK(rates.admit(9, a, 1, t).ready == Time::max());
-    CHECK(rates.admit(9, a, 1, t + Millis{1001}).ready == t + Millis{1001});
+    // An active bucket must not be evicted just because its original
+    // replenishment deadline has arrived. The other 4095 have refilled.
+    CHECK(rates.admit(9, asio::ip::address_v4(1), 1000, t).ready == t);
+    const auto soon = t + Millis{2};
+    CHECK(rates.admit(9, a, 1, soon).ready == soon);
+    CHECK(rates.admit(9, asio::ip::address_v4(1), 1000, soon).ready > soon);
+    CHECK(rates.admit(9, b, 1, soon).ready == soon);
     std::ostringstream report;
     rates.report(report);
     CHECK(report.str().contains("source_overflow=1"));
     CHECK(!report.str().contains("127.0.0.1"));
 
-    // The previous rate can leave one large in-flight TCP read. It must
-    // receive delayed credit even if the new burst is much smaller.
+    // Even an idle connection starts with at most one burst. Service and
+    // per-source credit refill together, including after a live reduction.
     Config slow;
     slow.role = Role::entry;
     slow.protocol = Protocol::tcp;
-    slow.rates[4] = {1, 0};
+    slow.rates[4] = {1, 0, 1};
     PayloadRates changed;
     changed.configure(slow, t);
-    CHECK(changed.chunk(4, tcp_chunk) == 51);
-    const auto due = changed.admit(4, a, tcp_chunk, t).ready;
-    CHECK(due >= t + Millis{15949} && due <= t + Millis{15951});
-    CHECK(changed.admit(4, a, tcp_chunk, t + Millis{1000}).ready == due);
-    changed.configure(slow, t + Millis{2000});
-    CHECK(changed.admit(4, a, tcp_chunk, due + Millis{1}).ready == due + Millis{1});
-    CHECK(changed.admit(4, a, 51, due + Millis{1}).ready > due + Millis{1});
+    const auto chunk = changed.chunk(4, tcp_chunk);
+    CHECK(chunk == 51);
+    const auto idle = t + Millis{5000};
+    CHECK(changed.admit(4, a, chunk, idle).ready == idle);
+    const auto due = changed.admit(4, a, chunk, idle).ready;
+    CHECK(due > idle + Millis{49} && due <= idle + Millis{50});
+    changed.configure(slow, idle + Millis{20});
+    CHECK(changed.admit(4, a, chunk, due).ready == due);
+    slow.rates[4] = {4, 0, 2};
+    changed.configure(slow, due);
+    CHECK(changed.chunk(4, tcp_chunk) == 102);
+    CHECK(changed.chunk(4, 15) == 15);
+    CHECK(changed.admit(4, a, 102, due).ready > due);
+    CHECK(changed.admit(4, a, 102, due + Millis{50}).ready == due + Millis{50});
 }
 
 void replay() {

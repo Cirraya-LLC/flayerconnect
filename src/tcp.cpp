@@ -3,6 +3,7 @@
 #include "kernel.hpp"
 #include "listeners.hpp"
 
+#include <asio/post.hpp>
 #include <asio/write.hpp>
 
 #include <algorithm>
@@ -38,6 +39,7 @@ struct Stream {
     bool connected = false, closed = false, reading = false, writing = false;
     bool sent_fin = false, received_fin = false;
     alignas(64) std::array<Byte, tcp_chunk> input;
+    std::span<const Byte> held; // Remaining bytes of the last socket read.
     std::uint64_t tx = 0, rx = 0;
     std::deque<Segment> pending;
     std::map<std::uint64_t, Segment> waiting;
@@ -212,6 +214,8 @@ private:
         if (f->closed || !f->connected || f->sent_fin || f->reading || f->pending.size() >= window)
             return;
         f->reading = true;
+        if (!f->held.empty())
+            return pace(f);
         auto chunk = cfg_.outer() == Protocol::udp ? udp_payload : tcp_chunk;
         if (!rates_.empty())
             chunk = rates_.chunk(f->route.policy.service, chunk);
@@ -227,18 +231,30 @@ private:
                                       }
                                       if (ec)
                                           return abort(f);
+                                      f->held = std::span(f->input).first(n);
                                       if (!rates_.active(f->route.policy.service))
                                           return send_input(f, n);
-                                      paced_.push_back({f, n});
-                                      release_inputs();
+                                      pace(f);
                                   });
     }
 
+    void pace(const Ptr& f) {
+        paced_.push_back(f);
+        release_inputs();
+    }
+
     void send_input(const Ptr& f, std::size_t bytes) {
+        const auto part = f->held.first(bytes);
+        f->held = f->held.subspan(bytes);
         f->reading = false;
         sent(f->route.policy.service, bytes);
-        enqueue(f, Kind::data, Bytes(f->input.data(), f->input.data() + bytes));
-        read(f);
+        enqueue(f, Kind::data, Bytes(part.begin(), part.end()));
+        if (f->held.empty())
+            read(f);
+        else if (f->pending.size() < window)
+            // A reload shrank the burst during a read. Rejoin the back of
+            // the queue after this pass. A full window resumes on its ACK.
+            asio::post(io_, [this, f] { read(f); });
     }
 
     // Reuse the current read buffer and stop reading while the service is
@@ -253,7 +269,7 @@ private:
         };
         std::vector<Blocked> blocked;
         std::erase_if(paced_, [&](const auto& pending) {
-            auto f = pending.stream.lock();
+            auto f = pending.lock();
             if (!f || f->closed)
                 return true;
             const auto service = f->route.policy.service;
@@ -261,14 +277,15 @@ private:
                     return wait.service == service && (!wait.source || wait.source == f->source);
                 }))
                 return false;
-            const auto limit = rates_.admit(service, f->source, pending.bytes, now);
+            const auto bytes = rates_.chunk(service, f->held.size());
+            const auto limit = rates_.admit(service, f->source, bytes, now);
             if (limit.ready == Time::max()) {
                 ++rejected_;
                 abort(f);
                 return true;
             }
             if (limit.ready <= now) {
-                send_input(f, pending.bytes);
+                send_input(f, bytes);
                 return true;
             }
             blocked.push_back(
@@ -627,11 +644,7 @@ private:
             release_inputs();
     }
 
-    struct PendingRead {
-        std::weak_ptr<Stream> stream;
-        std::size_t bytes;
-    };
-    std::deque<PendingRead> paced_;
+    std::deque<std::weak_ptr<Stream>> paced_;
     asio::steady_timer pace_timer_{io_};
     Time pace_due_ = Time::max();
     std::map<ServiceId, std::shared_ptr<TcpListener>> listeners_;

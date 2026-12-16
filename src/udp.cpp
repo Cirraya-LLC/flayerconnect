@@ -102,8 +102,12 @@ private:
                 });
         else
             backends_.configure(next.udp_pools);
-        rejected_ += waiting_.size();
-        waiting_.clear();
+        // drain_waiting rechecks live flows, authorization, quota and the
+        // original deadline. Changing a rate must not discard other services.
+        if (!waiting_.empty() && cfg_.quotas != next.quotas) {
+            rejected_ += waiting_.size();
+            waiting_.clear();
+        }
         for (auto it = flows_.begin(); it != flows_.end();) {
             auto f = (it++)->second;
             const auto& policy = f->route.policy;

@@ -9,7 +9,7 @@ quotas](traffic.zh-CN.md) for the actual metered paths.
 
 ## Set the limits
 
-Add the following lines to a `pair` or `protect` manifest containing
+Add the following lines to a `pair`, `protect` or `pool init` manifest containing
 services 20 and 21. Service 20 allows 512 KiB/s of upload in total and
 1024 KiB/s of download. Service 21 has a separate download allowance.
 Each source IP can send up to 128 KiB/s on each service.
@@ -38,8 +38,8 @@ source-rate 20-21 128
 
 TCP pauses new reads and keeps up to one already-read buffer per active
 flow. Waiting reads get first claim on the exhausted service or source
-bucket. A rate reduction can leave a larger read in flight. It earns the
-required credit before forwarding. A rate increase or removal wakes
+bucket. If a rate reduction leaves a larger read in flight, the sender
+releases it in smaller pieces at the new rate. A rate increase or removal wakes
 queued traffic. A peer or path outage can still end the connection.
 
 UDP drops whole over-limit datagrams immediately. A dropped first packet

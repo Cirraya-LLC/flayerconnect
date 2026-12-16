@@ -81,6 +81,7 @@ using UdpPoolKey = std::variant<ServiceId, Endpoint>;
 struct UdpPool {
     std::filesystem::path file;
     std::vector<std::pair<std::string, Endpoint>> targets;
+    bool operator==(const UdpPool&) const = default;
 };
 using UdpPools = std::map<UdpPoolKey, UdpPool>;
 struct DirectConfig {
