@@ -64,22 +64,27 @@ def switch_relay(lab, original_flow, conflict):
     )
     check("path-replaced" not in entry.log.read_text(), "partial path change")
     original_flow()
-    previous = entry.traffic(1)
+    previous = entry.traffic(1)["tx_flow_bytes"]
     up = "path-up id=1 "
     counts = [child.log.read_text().count(up) for child in (entry, out)]
     # The old relay is still running. Traffic must use the other path during
     # the cut, even before a replacement process starts listening.
     entry.replace_config(new_entry)
     entry.wait("path-replaced id=1")
+    # A delayed copy can still trigger a TCP ACK on the old relay between
+    # the first snapshot and the reload. Start the no-send check at the cut.
+    cut = entry.traffic(1)["tx_flow_bytes"]
+    check(cut >= previous > 0, "relay replacement reset traffic history")
     original_flow()
     out.replace_config(new_exit)
     if not tcp:
         out.wait("path-replaced id=1")
     original_flow()
     check(
-        entry.traffic(1)["tx_flow_bytes"] == previous["tx_flow_bytes"],
-        "data sent to an unverified relay or accounting reset",
+        entry.traffic(1)["tx_flow_bytes"] == cut,
+        "flow traffic changed while replacement relay was unavailable",
     )
+    check(entry.log.read_text().count(up) == counts[0], "unverified relay became live")
     lab.child(
         "replacement",
         f"role relay\nlisten {peer}\nleft {LOCAL}:{0 if tcp else client}\n"
@@ -98,9 +103,11 @@ def switch_relay(lab, original_flow, conflict):
     lab.b.stop(crash=True)
     for child in (entry, out):
         child.wait("path-down id=2")
+    ready = entry.traffic(1)["tx_flow_bytes"]
+    check(ready >= cut, "relay activation reset traffic history")
     original_flow()
     check(
-        entry.traffic(1)["tx_flow_bytes"] > previous["tx_flow_bytes"],
+        entry.traffic(1)["tx_flow_bytes"] > ready,
         "new relay did not carry the existing flow",
     )
 
