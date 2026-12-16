@@ -16,7 +16,9 @@ public:
     bool empty() const { return bytes_ == 0; }
     std::size_t bytes() const { return bytes_; }
 
-    bool push(Bytes&& packet, Priority priority) {
+    // Take ownership only on success. The caller can recycle a rejected
+    // packet with its original size and storage.
+    [[nodiscard]] bool try_push(Bytes& packet, Priority priority) {
         const auto limit = priority == Priority::bulk ? capacity - reserve : capacity;
         if (packet.empty() || packet.size() > limit || bytes_ > limit - packet.size())
             return false;

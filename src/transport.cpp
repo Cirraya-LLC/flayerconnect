@@ -305,7 +305,7 @@ public:
     std::size_t queued_bytes() const override { return pipe_ ? pipe_->output.bytes() : 0; }
     bool send(Bytes packet, Priority priority) override {
         const bool start_write = pipe_ && pipe_->output.empty();
-        if (!pipe_ || !pipe_->connected || !pipe_->output.push(std::move(packet), priority)) {
+        if (!pipe_ || !pipe_->connected || !pipe_->output.try_push(packet, priority)) {
             receiver_.buffers.recycle(std::move(packet));
             return false;
         }

@@ -166,20 +166,28 @@ void schedule() {
 
 void queues() {
     OutputQueue queue;
-    require(queue.push(Bytes(3, 1), Priority::bulk));
-    const auto* active = queue.front().data();
-    require(queue.push(Bytes(3, 2), Priority::normal));
-    for (int i = 0; i < 9; ++i)
-        require(queue.push(Bytes(3, 3), Priority::interactive));
+    Bytes first(3, 1), second(3, 2);
+    const auto* active = first.data();
+    require(queue.try_push(first, Priority::bulk));
+    require(queue.try_push(second, Priority::normal));
+    for (int i = 0; i < 9; ++i) {
+        Bytes urgent(3, 3);
+        require(queue.try_push(urgent, Priority::interactive));
+    }
     require(queue.front().data() == active && queue.complete()[0] == 1);
     for (int i = 0; i < 8; ++i)
         require(queue.complete()[0] == 3);
     require(queue.complete()[0] == 2 && queue.complete()[0] == 3);
     require(queue.empty());
-    require(queue.push(Bytes(OutputQueue::capacity - OutputQueue::reserve), Priority::bulk));
-    require(!queue.push(Bytes(1), Priority::bulk));
-    require(queue.push(Bytes(OutputQueue::reserve), Priority::interactive));
-    require(!queue.push(Bytes(1), Priority::interactive));
+    Bytes bulk(OutputQueue::capacity - OutputQueue::reserve), reserved(OutputQueue::reserve);
+    Bytes pending(1, 42);
+    const auto* storage = pending.data();
+    require(queue.try_push(bulk, Priority::bulk));
+    require(!queue.try_push(pending, Priority::bulk));
+    require(pending.data() == storage && pending == Bytes(1, 42));
+    require(queue.try_push(reserved, Priority::interactive));
+    require(!queue.try_push(pending, Priority::interactive));
+    require(pending.data() == storage && pending == Bytes(1, 42));
     require(queue.bytes() == OutputQueue::capacity);
 }
 
