@@ -91,6 +91,7 @@ class Manager:
         self.log = self.root / (NAME + ".log")
         self.foreign = self.enabled = self.loaded = False
         self.child = self.error = self.fail = self.concurrent = None
+        self.edit_on_start = self.edit_on_reload = None
         self.signals = 0
 
     def __enter__(self):
@@ -154,6 +155,9 @@ class Manager:
             argv == [str(self.binary), "run", str(self.cfg)] and log == self.log,
             "bad quoting",
         )
+        if self.edit_on_start:
+            self.cfg.write_text(self.edit_on_start)
+            self.edit_on_start = None
         with log.open("ab") as output:
             self.child = subprocess.Popen(
                 argv, stdout=output, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL
@@ -213,6 +217,11 @@ class Manager:
                 self.cfg.write_text(self.concurrent)
                 self.concurrent = None
                 return 1, "private-test"
+            if self.edit_on_reload and name == "SIGUSR2":
+                content, mode = self.edit_on_reload
+                self.cfg.write_text(content)
+                self.cfg.chmod(mode)
+                self.edit_on_reload = None
             self.child.send_signal(getattr(signal, name))
         else:
             check(cmd == "daemon-reload", "unexpected manager action")
@@ -337,6 +346,66 @@ def check_logs(f):
         log.write(b"\nsnapshot version=1 role=relay\nsummary bytes=1 active=0\n")
 
 
+def check_reserved_paths(f, initial):
+    # Even a valid private config can collide with the service log or another
+    # registration's accepted copy. Include a directory alias and a hard link.
+    alias = f.home / "record-alias"
+    alias.symlink_to(f.root, target_is_directory=True)
+    other = f.root / "other.accepted"
+    for path in (f.log, other):
+        path.write_text(initial)
+        path.chmod(0o600)
+    hardlink = f.cfg.with_name("hardlink")
+    hardlink.hardlink_to(other)
+    f.cli("install", NAME, hardlink, code=1)
+    hardlink.unlink()
+    for path in (f.log, other, alias / other.name):
+        f.cli("install", NAME, path, code=1)
+        check(not f.unit.exists() and not f.child, "registered an internal file")
+        check(path.read_text() == initial, "overwrote a service file")
+    other.unlink()
+    f.log.unlink()
+
+
+def check_acknowledged_edit(f, initial, changed):
+    # The manager actually starts/reloads a valid third version. Neither the
+    # unconfirmed candidate nor the unrelated edit may replace the saved copy.
+    accepted = f.root / (NAME + ".accepted")
+    current = initial + "# replaced before the process read it\n"
+    candidate = f.cfg.with_name("proposed")
+    candidate.write_text(changed)
+    candidate.chmod(0o600)
+    pid = f.child.pid
+    alias = f.cfg.with_name(f.cfg.name.upper())
+    if alias.exists() and alias.samefile(f.cfg):
+        count = f.signals
+        f.cli("reload", NAME, "--from", alias, code=1)
+        check(f.signals == count, "accepted a case alias for the live file")
+    for edit in ((current, 0o600), (changed, 0o644)):
+        before = f.log.stat().st_size
+        f.edit_on_reload = edit
+        f.cli("reload", NAME, "--from", candidate, code=1)
+        check(f.child.pid == pid and f.edit_on_reload is None, "reload did not run")
+        with f.log.open("rb") as log:
+            log.seek(before)
+            check(
+                b"reloaded\n" in log.read(65536).splitlines(keepends=True),
+                "missing acknowledgement",
+            )
+        check(f.cfg.read_text() == edit[0], "overwrote the later edit")
+        check(accepted.read_text() == initial, "saved the wrong reload candidate")
+        f.cfg.chmod(0o600)
+        f.cfg.write_text(initial)
+    f.cfg.write_text(changed)
+    f.edit_on_start = current
+    f.cli("restart", NAME, code=1)
+    check(f.child.pid != pid and f.edit_on_start is None, "restart did not run")
+    check(f.cfg.read_text() == current, "overwrote the later startup edit")
+    check(accepted.read_text() == initial, "saved the wrong startup candidate")
+    f.inspect("running")
+    f.cfg.write_text(initial)
+
+
 def test(f):
     with (
         socket.create_server((LOCAL, 0)) as first,
@@ -380,6 +449,7 @@ def test(f):
         invoke("--binary", f.binary, "check", f.cfg, code=2)
         invoke("status", "x\nprivate-test", code=2)
         f.inspect("unregistered", restart=False)
+        check_reserved_paths(f, initial)
         f.unit.parent.mkdir(parents=True, exist_ok=True)
         f.unit.symlink_to(f.cfg)
         invoke("install", NAME, f.cfg, code=1)
@@ -501,6 +571,7 @@ def test(f):
             first.accept()[0] as backend,
         ):
             exchange(client, backend)
+        check_acknowledged_edit(f, initial, changed)
         invoke("enable", NAME)
         invoke("stop", NAME)
         invoke("stop", NAME)

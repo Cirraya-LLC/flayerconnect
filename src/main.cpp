@@ -15,6 +15,7 @@
 #include "udp_batch.h"
 
 #include <asio/signal_set.hpp>
+#include <pthread.h>
 #include <sodium.h>
 #include <unistd.h>
 
@@ -89,9 +90,20 @@ int main(int argc, char** argv) {
             std::cerr << usage;
             return 2;
         }
+        const std::string_view action(argv[1]);
+        // A service manager may report the PID before configuration loading or
+        // binding finishes. Queue control requests until the loop owns them.
+        sigset_t previous_mask{};
+        if (action == "run" || action == "forward") {
+            sigset_t control{};
+            sigemptyset(&control);
+            for (int signal : {SIGHUP, SIGUSR1, SIGUSR2})
+                sigaddset(&control, signal);
+            if (const int error = pthread_sigmask(SIG_BLOCK, &control, &previous_mask))
+                throw std::system_error(error, std::generic_category(), "defer control signals");
+        }
         if (sodium_init() < 0)
             throw std::runtime_error("libsodium initialization failed");
-        const std::string_view action(argv[1]);
         if (action == "version" && argc == 3 && std::string_view(argv[2]) == "--json") {
             std::cout << "{\"schema_version\":1,\"version\":\"" FLAYER_VERSION "\",\"pool_https\":"
                       << std::boolalpha << pool_https_supported()
@@ -298,6 +310,8 @@ int main(int argc, char** argv) {
             updates.async_wait(update);
         };
         updates.async_wait(update);
+        if (const int error = pthread_sigmask(SIG_SETMASK, &previous_mask, nullptr))
+            throw std::system_error(error, std::generic_category(), "restore signal mask");
         std::cout << "ready\n";
         io.run();
         report();

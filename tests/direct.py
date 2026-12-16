@@ -1,6 +1,7 @@
 """Process tests for direct port forwarding. No external interfaces or peers."""
 
 import contextlib
+import errno
 import os
 import secrets
 import signal
@@ -69,6 +70,31 @@ class DirectTests(unittest.TestCase):
         self.stack.callback(self.child.stop)
         self.child.wait("ready")
         return self.child
+
+    def test_poll_during_startup(self):
+        # Hold configuration loading open until a monitor requests a snapshot.
+        path = self.root / "loading"
+        os.mkfifo(path)
+        child = Child(BINARY, self.root, "early", self.initial, ["run", path])
+        self.stack.callback(child.stop)
+        deadline = time.monotonic() + 4
+        while True:
+            try:
+                writer = os.open(path, os.O_WRONLY | os.O_NONBLOCK)
+                break
+            except OSError as error:
+                if error.errno != errno.ENXIO or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.01)
+        with os.fdopen(writer, "wb") as stream:
+            child.path.replace(path)
+            child.process.send_signal(signal.SIGUSR1)
+            child.process.send_signal(signal.SIGUSR2)
+            stream.write(self.initial.encode())
+        child.wait("ready")
+        child.wait("summary ")
+        child.wait("reloaded")
+        self.exchange(self.pair(self.sock(TCP, self.target)), b"early control")
 
     def sock(self, kind, port=None, family=socket.AF_INET):
         s = self.stack.enter_context(socket.socket(family, kind))

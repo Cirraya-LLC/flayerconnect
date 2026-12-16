@@ -27,8 +27,10 @@ flayer service enable office
 - Use a short name of 1–48 lowercase ASCII letters, digits, underscores or
   hyphens, starting with a letter or digit. Avoid sensitive names.
 - Use an operator-owned regular config of at most 1 MiB with mode 600 and
-  no links. Keep it in a trusted directory, preferably mode 700. Protect
-  all referenced files as well. The executable and enclosing directories
+  no links. Keep it in a trusted directory, preferably mode 700, outside
+  the [private service directory](#platform-and-storage). That directory
+  and its subdirectories are reserved for logs and records for all registrations.
+  Protect all referenced files as well. The executable and enclosing directories
   must belong to this account or root and deny writes by group and others.
   Use a trusted PATH and HOME. Do not use sudo.
 - `check` runs the native configuration check privately without contacting a
@@ -68,8 +70,12 @@ service directory before restoration. Restoration checks for intervening
 edits and stops on a mismatch. Use one writer per config. A second editor,
 independent signal, automatic restart, interrupted command or disk error
 can make the live file and running process disagree. Registration saves
-the initial file. Successful starts and reloads through this command
-update the saved copy. This covers only the config file. Keys, permits,
+the initial file. After an acknowledged start, restart or reload the command
+rereads the live file before updating the saved copy. If the contents have
+changed since validation, the command reports an error and leaves the newer
+edit and the previous saved copy in place. The process may already be using
+that edit. Inspect the file and the running service before retrying.
+This covers only the config file. Keys, permits,
 revision records, quotas, remote nodes and open connections have their
 own lifetimes.
 
@@ -98,6 +104,13 @@ ownership, size and permission checks. The restored file is private.
 Restoration leaves login policy unchanged and starts no process.
 An accepted configuration may depend on a key, permit or quota file that
 has since changed. Review those resources separately.
+
+If installation or removal was interrupted, `status` may show `unregistered`
+while `office.accepted` remains in the [private service directory](#platform-and-storage).
+That file blocks a new registration under the same name. Keep it private.
+Verify the job is stopped and the unit and login item are gone before moving
+the saved copy to a separate private directory. Keep the original bytes for
+recovery and validate a working copy beside the node before registering again.
 
 ## Stop or remove
 

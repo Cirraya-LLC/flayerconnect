@@ -126,6 +126,16 @@ def config_path(path):
     return parent / path.name
 
 
+def node_config(manager, path):
+    config = config_path(path)
+    # Reserve every registration's logs and saved files. Compare directory
+    # identities because the filesystem may accept several spellings of a path.
+    records = manager.root.stat()
+    if any(os.path.samestat(parent.stat(), records) for parent in config.parents):
+        raise Problem("keep node configurations outside the service records directory")
+    return config
+
+
 def call(*args, inspect=False):
     try:
         result = subprocess.run(
@@ -622,6 +632,19 @@ def restore_job(manager, job, status, accepted):
         raise
 
 
+def record_accepted(job, accepted, previous, data):
+    # Acknowledgements confirm only that the process finished its operation.
+    # On a conflicting edit keep both the new live file and the old backup.
+    if config_path(job.config) != job.config or read_private(job.config) != data:
+        raise Problem(
+            "live configuration changed, saved copy unchanged, review the running node"
+        )
+    if previous != data:
+        publish(accepted, data, replacing=previous)
+    elif read_private(accepted) != previous:
+        raise Problem("saved configuration changed, review before continuing")
+
+
 def reload_job(manager, job, status, accepted, source):
     if status.state != "running" or not status.pid:
         raise Problem("start the service before reloading it")
@@ -631,7 +654,7 @@ def reload_job(manager, job, status, accepted, source):
     original = read_private(job.config)
     if source:
         candidate = config_path(source)
-        if candidate.parent != job.config.parent or candidate == job.config:
+        if candidate.parent != job.config.parent or candidate.samefile(job.config):
             raise Problem("use a separate candidate beside the installed configuration")
         if original != previous:
             raise Problem(
@@ -656,9 +679,7 @@ def reload_job(manager, job, status, accepted, source):
                 f"{reason}. Restored last accepted file, review the candidate"
             ) from exc
         raise
-    publish(accepted, data, replacing=previous)
-    if read_private(job.config) != data:
-        raise Problem("live configuration changed during reload, review before restart")
+    record_accepted(job, accepted, previous, data)
 
 
 def report(manager, job, status, as_json):
@@ -687,7 +708,7 @@ def operate(manager, args):
             return
         if cmd != "install":
             raise Problem("service is not registered")
-        job = Job(args.binary, config_path(args.config), not args.no_restart)
+        job = Job(args.binary, node_config(manager, args.config), not args.no_restart)
         data = validate(job.binary, job.config)
         install(manager, job, accepted, data, args.autostart)
         return
@@ -708,6 +729,8 @@ def operate(manager, args):
         return
     if job.binary != args.binary:
         raise Problem("use the installed executable or uninstall before moving it")
+    if cmd != "metrics" and node_config(manager, job.config) != job.config:
+        raise Problem("configuration path changed")
     if cmd == "install":
         if (
             job.config != config_path(args.config)
@@ -741,8 +764,7 @@ def operate(manager, args):
         except Rejected:
             stop(manager, manager.status())
             raise
-        if previous != data:
-            publish(accepted, data, replacing=previous)
+        record_accepted(job, accepted, previous, data)
 
 
 class Parser(argparse.ArgumentParser):
