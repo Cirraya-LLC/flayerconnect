@@ -182,6 +182,10 @@ if(BUILD_TESTING)
         set_tests_properties(${scenario} PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
     endforeach()
     set_tests_properties(service_ops tunnel_services PROPERTIES TIMEOUT 90)
+    if(FLAYER_HAVE_BPF)
+        # The system may only provide a versioned clang executable.
+        set_tests_properties(xdp PROPERTIES ENVIRONMENT "BPF_CLANG=${BPF_CLANG}")
+    endif()
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         flayer_test(users)
         add_test(NAME affinity
