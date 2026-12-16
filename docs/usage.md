@@ -4,12 +4,12 @@
 
 This is a **research prototype** for trusted endpoints. Bind the entry to a specific
 local IP and restrict its source CIDRs. The exit connects only to its configured
-target. The encrypted portion runs between entry and exit. Losing either endpoint,
+targets. The encrypted portion runs between entry and exit. Losing either endpoint,
 the target application or all paths can still interrupt service. If one endpoint
 restarts with the original configuration, the pair recovers automatically for
 new connections. Applications must reconnect interrupted TCP streams.
 
-The links to detailed configuration guides below open in Simplified Chinese.
+Some detailed configuration guides are available in Simplified Chinese.
 
 ## Optional features and tests
 
@@ -61,6 +61,38 @@ Keep the browser URL private. Ctrl+C stops the managed processes.
 
 Use `cmake --install build --prefix "$HOME/.local"` to install the executable
 and its matching `share/flayer` resources.
+
+For a node that should keep running after you close the terminal, use
+[`flayer service`](service.md) with systemd or launchd. Register one node
+per name. Stop its foreground copy first. The consoles manage only the
+processes they start.
+
+## Share one tunnel across services
+
+Select **Use IDs for live service changes** in the browser, enter a range such as
+`18080-18082` mapped to `8080-8082`, or type `m` at the terminal menu's
+first listening port prompt. Each port gets its own ID. With both ends
+running under one console you can add, edit and remove numbered services.
+Plan a coordinated restart to convert an older unnumbered tunnel.
+
+For scripts, use a [manifest](ports.md) with `pair`, `protect` or `pool init`.
+Choose source networks, path IDs and a mode for each service. A single
+pair carries one application protocol. For a target behind a firewall,
+a manual `reverse-path` lets the exit initiate the TCP transport to the
+entry. Check that the entry is reachable from the exit.
+
+- Set [upload and download limits](rates.md) per service. You can also
+  limit uploads per source IP. TCP waits for credit. UDP drops excess
+  datagrams. Transfer plans meter tunnel traffic separately.
+- Configure [TCP backups](backend.md) when several targets can accept a
+  new connection. A successful connection stays on its original target.
+- Use [UDP health records](udp-backend.md) to admit new mappings. A
+  withdrawn target loses its mappings. The next datagram can select
+  another target. No previously delivered request is replayed.
+
+Both backend options also work on direct mappings. Reverse paths and UDP
+health pools use configuration files. Protect private files and treat
+backend readiness, tunnel health and application state separately.
 
 ## Compare recovery strategies offline
 

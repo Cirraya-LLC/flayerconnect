@@ -9,11 +9,12 @@ FlayerConnect 是支持 Linux 和 macOS 的自托管 TCP、UDP 转发工具。�
 - **[按流自动选路](docs/automatic.zh-CN.md)**。同一端口上的交互连接优先低延迟，持续传输优先带宽。
 - **[免安装接入](docs/edge.zh-CN.md)**。客户使用原来的应用，服务方可用[智能 DNS](docs/dns.zh-CN.md)选择健康入口。
 - **控制流量开销**。可按需补发，服务器的流量包接近上限时自动换路。
+- **多端口共用隧道**。为每个端口分别设置允许来源、线路、限速和备用目标。
 - **在线更新节点池**。发布带签名的入口、中转和出口池变更，客户端继续使用原来的端口。
 
 ## 编译
 
-需要 CMake 3.22+、Ninja、支持 C11 和 C++23 的编译器、独立版 Asio、pkg-config 和 libsodium 1.0.18+。控制台和测试还需要 Python 3.10+。
+需要 CMake 3.22+、Ninja、支持 C11 和 C++23 的编译器、独立版 Asio、pkg-config 和 libsodium 1.0.18+。控制台、辅助命令和测试还需要 Python 3.10+。
 
 - **Debian 13** 执行 `sudo apt install g++ cmake ninja-build pkg-config libasio-dev libsodium-dev libcurl4-openssl-dev python3`。
 - **macOS** 安装 Xcode 命令行工具后执行 `brew install cmake ninja pkgconf asio libsodium python`。
@@ -27,7 +28,7 @@ ctest --test-dir build -L smoke --output-on-failure
 <details>
 <summary>没有 Python 时，只编译原生命令</summary>
 
-安装上述依赖时可以省略 Python，再关闭测试和独立选路库。原生转发、配置检查和 `doctor` 均可直接运行。交互控制台和 `metrics` 仍需 Python。
+安装上述依赖时可以省略 Python，再关闭测试和独立选路库。原生转发、配置检查和 `doctor` 均可直接运行。交互控制台、`service`、`metrics`、`lab` 和 `dns health` 仍需 Python。
 
 ```sh
 cmake -S . -B out/native -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DFLAYER_BUILD_SDK=OFF
@@ -68,6 +69,7 @@ cmake --build out/native --parallel 2
 - **检查与集成**　[启动前检查](docs/doctor.zh-CN.md) · [JSON 和 Prometheus](docs/metrics.zh-CN.md) · [独立 C 选路库](docs/route-api.zh-CN.md) · [隧道协议](docs/protocol.zh-CN.md)
 - **参与项目**　[贡献指南](CONTRIBUTING.md) · [安全反馈](SECURITY.md) · [变更记录](CHANGELOG.md) · [路线图](docs/roadmap.md) · [源码发布](docs/releasing.md)
 - **开始使用**　[图形控制台](docs/panel.zh-CN.md) · [纯终端](docs/terminal.zh-CN.md) · [配置与运行](docs/guide.zh-CN.md)
+- **部署服务**　[多端口和反向线路](docs/ports.zh-CN.md) · [业务限速](docs/rates.zh-CN.md) · [TCP 后端](docs/backend.zh-CN.md) · [UDP 后端](docs/udp-backend.zh-CN.md) · [后台运行](docs/service.zh-CN.md)
 - **管理线路**　[节点池订阅与逐段选路](docs/pool.zh-CN.md) · [多 IP 自动选路](docs/ip-pool.zh-CN.md) · [服务器流量包](docs/traffic.zh-CN.md)
 - **组网与容错**　[多跳组网](docs/mesh.zh-CN.md) · [NAT 与中继](docs/nat.zh-CN.md) · [网关故障保护](docs/protect.zh-CN.md) · [省流与恢复](docs/economy.zh-CN.md)
-- **诊断与性能**　[本机网络与故障预演](docs/diagnostics.zh-CN.md) · [硬件优化](docs/hardware.zh-CN.md) · [Linux eBPF 与 XDP](docs/kernel.zh-CN.md) · [中继故障实验记录（英文）](docs/relay-test.md)
+- **诊断与性能**　[本机网络与故障预演](docs/diagnostics.zh-CN.md) · [硬件优化](docs/hardware.zh-CN.md) · [Linux eBPF 与 XDP](docs/kernel.zh-CN.md) · [中继耐久测试](docs/soak.zh-CN.md) · [中继故障实验记录（英文）](docs/relay-test.md)

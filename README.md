@@ -11,12 +11,13 @@ locally and can switch relays while keeping an application connection open.
 - **Match the traffic.** New tunnels favor low delay for interactive flows and throughput for sustained transfers.
 - **Connect without installing a client.** Publish a service address with optional [health-aware DNS](docs/usage.md#clientless-access).
 - **Control data use.** Repair missing packets on demand and switch paths as a server approaches its transfer limit.
+- **Share a tunnel.** Give each port its own sources, paths, rate limits and backup targets.
 - **Update a running network.** Publish signed changes to relay pools without changing the client port.
 
 ## Build
 
 Use CMake 3.22+, Ninja, C11 and C++23 compilers, standalone Asio, pkg-config
-and libsodium 1.0.18+. The consoles and tests also need Python 3.10+.
+and libsodium 1.0.18+. The consoles, helper commands and tests also need Python 3.10+.
 
 - **Debian 13** — `sudo apt install g++ cmake ninja-build pkg-config libasio-dev libsodium-dev libcurl4-openssl-dev python3`
 - **macOS** — Install the Xcode command line tools and run `brew install cmake ninja pkgconf asio libsodium python`.
@@ -32,7 +33,7 @@ ctest --test-dir build -L smoke --output-on-failure
 
 Omit Python from the packages above and skip the test suite and standalone
 library. The native forwarding commands, configuration checks and
-`doctor` work on their own. The interactive consoles and `metrics` need Python.
+`doctor` work on their own. The consoles, `service`, `metrics`, `lab` and `dns health` need Python.
 
 ```sh
 cmake -S . -B out/native -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DFLAYER_BUILD_SDK=OFF
@@ -76,6 +77,8 @@ a session. DNS steers new lookups. It cannot move an established TCP connection.
 
 ## Documentation
 
+- [Multiple ports and reverse paths](docs/ports.md) · [Rate limits](docs/rates.md) · [TCP failover](docs/backend.md) · [UDP health pools](docs/udp-backend.md)
+- [Background services](docs/service.md) · [Relay endurance test](docs/soak.md)
 - [Configuration](docs/usage.md) · [Preflight checks](docs/doctor.md) · [JSON and Prometheus](docs/metrics.md)
 - [Standalone C routing library](docs/route-api.md) · [Tunnel protocol](docs/protocol.md) · [Relay tests](docs/relay-test.md)
 - [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Changes](CHANGELOG.md) · [Roadmap](docs/roadmap.md) · [Source releases](docs/releasing.md)

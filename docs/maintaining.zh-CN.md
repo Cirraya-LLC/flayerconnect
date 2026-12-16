@@ -25,20 +25,28 @@ ctest --test-dir build -L smoke --output-on-failure --no-tests=error
 5. **实际如何收发**　`Forwarder::send` 与 `transmit` 协调发送，[wire.cpp](../src/wire.cpp) 负责帧格式和认证，[transport.cpp](../src/transport.cpp) 负责底层链路。回程从 `Forwarder::incoming` 看起，按协议追到确认、去重、补发及本地写入。
 6. **操作如何到达进程**　[图形界面](../panel/app.js) 经[本机 HTTP 入口](../panel/run.py)，[终端](../panel/terminal.py) 直接调用共享的 [Console](../panel/control.py)。[monitor.py](../panel/monitor.py) 管理节点、快照和重载。向导负责输入及解释，最终生效以原生程序的校验和重载结果为准。
 
+两个控制台共用 [service_rows.py](../panel/service_rows.py) 管理服务行。脚本部署由 [DeploymentServices](../src/protect.cpp) 展开同一组服务编号。跟踪一个端口时，先核对编号、协议和两侧规则，再检查本地目标。签名节点池的公开清单只发布拓扑，私有的目标和来源规则不会随它分发。
+
 ## 按改动选择回归用例
 
 下表最后一列可直接替换 `ctest --test-dir build -R '表达式' --output-on-failure --no-tests=error` 中的表达式。与时间有关的场景串行执行，避免同时压测。
 
 | 改动 | 先看哪里 | 要验证的失败情形 | CTest 表达式 |
 | --- | --- | --- | --- |
-| 新增端口或地址字段 | [单机映射](../panel/sessions.py)、[隧道向导](../panel/tunnels.py)、[配置生成](../src/protect.cpp) | 新端口被占用，原映射仍可收发。旧会话能重开，来源限制不放宽 | `^(direct|services_.*|reconfigure_.*|tunnels|menu|panel)$` |
-| 新增选路策略 | [策略定义](../src/routing.hpp)、[选路](../src/routing.cpp)、[C API](../include/flayer/route.h) | 唯一健康路径未授权、两路共故障域、额度耗尽、运行中权重变更 | `^(core|demand|route_api|auto_routing_.*|stripe_.*|standby|policy)$` |
-| 调整恢复逻辑 | [反馈等待](../src/delivery.hpp)、[TCP](../src/tcp.cpp)、[UDP](../src/udp.cpp) | 只丢最后一包、回执延迟、单向中断、旧实例数据迟到。记录停顿和额外字节 | `^(recovery|path_cost|restart_.*|udp_startup|protect_.*)$` |
-| 变更密文或许可 | [帧格式](../src/wire.cpp)、[许可](../src/permit.cpp)、[协议向量](../tests/wire_vectors.cpp) | 错方向、篡改、重放、过期和明文降级均不能导致误投 | `^(wire_vectors|ciphers_.*|permit|expiry)$` |
-| 调整节点发现和发布 | [拓扑](../src/mesh.cpp)、[运行中更新](../src/mesh_service.cpp)、[签名池](../src/pool.cpp) | 地址变化、坏签名、版本倒退、站点失联、有效期结束 | `^(mesh_.*|layers_.*|pool_.*|publisher|subscriptions)$` |
-| 改动 IP、上行或 NAT | [地址](../src/addresses.cpp)、[登记](../src/rendezvous.cpp) | 重绑冲突、直连失败、映射变化、备用路径权限不足 | `^(ip_pool_.*|ip_quality|punch_.*|via)$` |
-| 修改额度或入口健康 | [流量包](../src/quota.cpp)、[健康检查](../tools/edge_health.py)、[DNS](../src/dns.cpp) | 共用套餐耗尽、计数源消失、健康信息过期、恢复及重启 | `^(quota|quotas|dns|edge_health)$` |
-| 修改诊断、控制台或脚本 | [诊断](../panel/diagnostics.py)、[指标](../tools/metrics.py)、[预检](../src/doctor.cpp) | 快照不完整、外部编辑冲突、安装后资源丢失或意外输出私密信息 | `^(doctor|metrics|drill|panel|menu|tunnels|quickstart)$` |
+| 新增端口或地址字段 | [单机映射](../panel/sessions.py)、[隧道向导](../panel/tunnels.py)、[配置生成](../src/protect.cpp) | 新端口被占用，原映射仍可收发。旧会话能重开，来源限制不放宽 | `^(direct\|services_.*\|service_ranges\|reconfigure_.*\|tunnel_services\|tunnels\|menu\|panel)$` |
+| 调整反向拨号与编号清单 | [生成清单](../src/protect.cpp)、[链路](../src/transport.cpp)、[部署](../src/pool_deploy.cpp) | 出口只能主动连接、来源地址不匹配、切换拨号方向被拒、业务字段外泄 | `^(reverse_path\|service_ranges\|publisher\|pool_https\|subscriptions)$` |
+| 修改业务后端 | [TCP 建连](../src/backend.cpp)、[UDP 目标](../src/udp_backend.cpp)、[健康状态](../src/health_snapshot.cpp) | 建连超时与取消、未授权目标、健康文件失效、迟到响应、已交付请求重复发送 | `^(backend_pool\|udp_backend\|edge_health\|dns\|metrics)$` |
+| 修改限速 | [额度](../src/rate.cpp)、[等待与唤醒](../src/tcp.cpp)、[数据报](../src/udp.cpp) | 多来源共享、等待中降速、来源表已满、受限首包建立映射、重载清空有效暂存 | `^(core\|service_rates\|udp_startup\|tunnel_services\|metrics)$` |
+| 修改后台服务 | [管理器](../tools/service.py)、[命令入口](../src/console.cpp) | 注册冲突、端口占用、配置被外部修改、拒绝危险文件、停止后恢复 | `^service_ops$` |
+| 新增选路策略 | [策略定义](../src/routing.hpp)、[选路](../src/routing.cpp)、[C API](../include/flayer/route.h) | 唯一健康路径未授权、两路共故障域、额度耗尽、运行中权重变更 | `^(core\|demand\|route_api\|auto_routing_.*\|stripe_.*\|standby\|policy)$` |
+| 调整恢复逻辑 | [反馈等待](../src/delivery.hpp)、[TCP](../src/tcp.cpp)、[UDP](../src/udp.cpp) | 只丢最后一包、回执延迟、单向中断、旧实例数据迟到。记录停顿和额外字节 | `^(recovery\|path_cost\|restart_.*\|udp_startup\|protect_.*)$` |
+| 变更密文或许可 | [帧格式](../src/wire.cpp)、[许可](../src/permit.cpp)、[协议向量](../tests/wire_vectors.cpp) | 错方向、篡改、重放、过期和明文降级均不能导致误投 | `^(wire_vectors\|ciphers_.*\|permit\|expiry)$` |
+| 调整节点发现和发布 | [拓扑](../src/mesh.cpp)、[运行中更新](../src/mesh_service.cpp)、[签名池](../src/pool.cpp) | 地址变化、坏签名、版本倒退、站点失联、有效期结束 | `^(mesh_.*\|layers_.*\|pool_.*\|publisher\|subscriptions)$` |
+| 改动 IP、上行或 NAT | [地址](../src/addresses.cpp)、[登记](../src/rendezvous.cpp) | 重绑冲突、直连失败、映射变化、备用路径权限不足 | `^(ip_pool_.*\|ip_quality\|punch_.*\|via)$` |
+| 修改额度或入口健康 | [流量包](../src/quota.cpp)、[健康检查](../tools/edge_health.py)、[DNS](../src/dns.cpp) | 共用套餐耗尽、计数源消失、健康信息过期、恢复及重启 | `^(quota\|quotas\|dns\|edge_health)$` |
+| 修改诊断、控制台或脚本 | [诊断](../panel/diagnostics.py)、[指标](../tools/metrics.py)、[预检](../src/doctor.cpp) | 快照不完整、外部编辑冲突、安装后资源丢失或意外输出私密信息 | `^(doctor\|metrics\|drill\|panel\|menu\|tunnels\|quickstart)$` |
+
+常规 `service_ops` 使用临时目录、模拟管理器和真实转发进程，不会在宿主注册服务。真实的系统服务、登录自启与机器重启需单独验证。运行[中继耐久测试](soak.zh-CN.md)时，避开对整个回环接口计量的测试。
 
 ## 写代码时怎样取舍
 
@@ -52,7 +60,7 @@ ctest --test-dir build -L smoke --output-on-failure --no-tests=error
 
 | 观察 | 影响 | 下次触及该处时的最小改进 |
 | --- | --- | --- |
-| 单机端口段、隧道编号服务和向导支持范围不同 | 一个界面接受的输入可能无法在另一个入口重开 | 用同一份业务样例核对生成、保存、重开、重载和拒绝结果 |
+| 单机端口段与编号服务的解析和展开各有约束 | 一个界面接受的输入可能无法在另一个入口重开 | 用同一份业务样例核对生成、保存、重开、重载和拒绝结果 |
 | `Forwarder` 同时协调链路、重载、探测、额度和收发 | 修复一条故障路径可能改变另一条路径的状态 | 先写失败用例，再把明确独立的状态转换和判定抽成可单测的小函数 |
 | 终端与网页分别展示策略、错误和状态 | 新增配置时可能漏掉另一种操作方式或译文 | 从共享控制逻辑核对选项和错误码，同时检查两种入口与界面语言 |
 | 脚本和控制台依赖原生输出 | 快照字段改名或中途截断可能误导操作者 | 同步检查输出方、解析方和样例，明确旧数据与未知版本如何处理 |

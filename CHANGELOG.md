@@ -12,6 +12,20 @@ The development version is 0.1.0. No release date has been set.
 - Encrypted tunnels support multiple services, source-specific rules,
   health-aware routing, signed relay pool updates and local traffic budgets.
   The terminal and browser share saved sessions.
+- Both consoles create and edit [numbered services](docs/ports.md).
+  `pair`, `protect` and `pool init` expand encrypted port ranges into IDs.
+  A manual `reverse-path` lets the exit dial the entry over TCP.
+- [TCP backups](docs/backend.md) handle failed connection attempts.
+  [UDP health pools](docs/udp-backend.md) withdraw unhealthy mappings.
+  Neither operation transfers backend application state.
+- [Payload limits](docs/rates.md) control both directions per tunnel service
+  and uploads per source IP. Snapshots and metrics report waits, drops
+  and backend selection without adding a monitoring port.
+- [`flayer service`](docs/service.md) manages individual nodes with the
+  current user's systemd or launchd instance. It can restore the last
+  accepted configuration while stopped.
+- Probes sent before a path first responds no longer inflate its loss
+  estimate when the endpoints start at different times.
 - A late receipt on a healthy fast path can get up to 50 ms of additional
   time before a switch to a much slower reserve. See the
   [recovery trade-off](docs/usage.md#choosing-paths).
@@ -28,7 +42,9 @@ The development version is 0.1.0. No release date has been set.
 - Added the [tunnel record specification](docs/protocol.md) and known-answer
   tests. The public test nonces and keys are for fixtures only.
 - Added an optional [upgrade check](docs/releasing.md#check-upgrades-and-rollback)
-  for mixed builds, relay replacement and persisted quota state.
+  for mixed builds, relay replacement, persisted quota state and signed
+  subscription updates. A bounded [endurance test](docs/soak.md) repeats
+  relay outages and replacements on one application session.
 - Added an Apache-2.0 [license](LICENSE), [dependency notices](THIRD_PARTY.md),
   [contribution guide](CONTRIBUTING.md), [security policy](SECURITY.md),
   CI, installation checks and [source packaging](docs/releasing.md).
@@ -36,7 +52,9 @@ The development version is 0.1.0. No release date has been set.
 ### Upgrade notes
 
 Start new features on peers with compatible versions. Upgrade both ends
-before choosing a new mode or cipher. Range syntax applies to direct
-mappings. Encrypted tunnel services keep individual service IDs. Preserve
+before choosing a new mode or cipher. When converting an unnumbered tunnel,
+restart both endpoints with matching service IDs. Changing the direction
+of a manual TCP path also requires a restart. Older versions may reject
+new configuration directives. Preserve
 local quota and authorization state when replacing binaries. Restarting
 an endpoint can interrupt existing application connections.
