@@ -82,7 +82,7 @@ def parse_group(text, available):
     return selected
 
 
-def handle(node, body):
+def handle(node, body, *, check_size=None):
     role = node.meta["role"]
     if role not in ("entry", "exit", *SERVERS):
         raise Problem("此进程没有可切换的隧道线路")
@@ -160,9 +160,7 @@ def handle(node, body):
     else:
         settings = body.get("settings")
         args = arguments(settings)
-        if new:
-            command(node, "create", file, settings["limit"], *args)
-        else:
+        if not new:
             revision = str(number(str(body.get("profile_revision")), 1, 2**53 - 1))
             args = ["--expect-revision", revision, "--limit", settings["limit"], *args]
     changed = new or current != paths
@@ -176,6 +174,10 @@ def handle(node, body):
             suffix = " #" + comment[-1].rstrip("\r\n") if comment[1] else ""
             lines[position] = f"quota {names(paths)} {filename}{suffix}\n"
         updated = "".join(lines).encode()
+        if check_size:
+            check_size(updated)
+        if new and not attach:
+            command(node, "create", file, settings["limit"], *args)
         node.commit_change(previous, updated, selected)
     if not new:
         try:

@@ -28,7 +28,7 @@ MAX_RATE = 1_000_000_000
 
 def check_size(content):
     if len(content) > MAX_CONFIG:
-        raise Problem("服务和来源规则展开后配置过大，请减少端口或网段数量")
+        raise Problem("隧道配置超过 64 KiB，请减少端口、来源规则或注释")
 
 
 def rates(row):
@@ -209,6 +209,17 @@ def read(configs):
     return [result[key] for key in sorted(result)]
 
 
+def check_targets(mappings, listeners):
+    """A local target must not feed a service or transport listener."""
+    for app in mappings:
+        targets = [
+            (app["target"], app["destination"]),
+            *map(split_address, app["backups"]),
+        ]
+        if listeners.intersection(targets):
+            raise Problem("请检查地址、端口冲突和转发回路")
+
+
 def local_maps(services, protocol, configs):
     """Validate the same-host mapping graph, including ordinary port sessions."""
     listeners = {(row["listen"], row["port"]) for row in services}
@@ -219,14 +230,9 @@ def local_maps(services, protocol, configs):
     result = []
     for row in services:
         app = mapping({"protocol": protocol, **{k: row[k] for k in REQUIRED}})
-        targets = [
-            (app["target"], app["destination"]),
-            *map(split_address, backups(row)),
-        ]
-        if listeners.intersection(targets):
-            raise Problem("请检查地址、端口冲突和转发回路")
         app["backups"] = backups(row)
         result.append(app)
+    check_targets(result, listeners)
     return result
 
 

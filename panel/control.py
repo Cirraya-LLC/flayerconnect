@@ -177,6 +177,16 @@ class Console:
                     ),
                 )
             )
+        if self.tunnels:
+            # Saved pairs must still pass the same checks when reopened.
+            for _, _, updated in changes:
+                service_rows.check_size(updated)
+            local = self.tunnel_maps.get(node.path.parent.parent.name)
+            if pair and local:
+                bindings = pair if "partner" in body else pair[:1]
+                service_rows.check_targets(
+                    local, {service_rows.split_address(addr) for addr in bindings}
+                )
         self.commit_changes(changes, int(settings["id"]))
 
     @staticmethod
@@ -508,7 +518,11 @@ class Console:
             elif action in ("path", "replace-ip"):
                 self.change_path(node, body)
             elif action in ("quota-save", "quota-attach", "quota-info", "quota-remove"):
-                return budget.handle(node, body)
+                return budget.handle(
+                    node,
+                    body,
+                    check_size=service_rows.check_size if self.tunnels else None,
+                )
             elif action == "path-addresses":
                 return {"addresses": node.addresses()}
             elif action == "test" and self.demo:

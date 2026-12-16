@@ -130,7 +130,7 @@ ENGLISH = {
     "主目标和备用目标的地址端口组合不能重复": "Primary and backup targets must use distinct address and port combinations.",
     "两端的服务限速不一致，请核对入口和出口配置": "The service rates differ between the entry and exit configurations.",
     "每个隧道展开后最多 256 个服务端口": "A tunnel can contain up to 256 service ports after expanding ranges.",
-    "服务和来源规则展开后配置过大，请减少端口或网段数量": "The expanded configuration is too large. Reduce the number of ports or source networks.",
+    "隧道配置超过 64 KiB，请减少端口、来源规则或注释": "The tunnel configuration exceeds 64 KiB. Reduce the number of ports, source rules or comments.",
     "服务编号已用尽，无法继续在线添加": "No service IDs remain for live additions.",
     "两端的服务编号不一致，请检查入口和出口配置": "Service IDs differ between the entry and exit configurations.",
     "请在同一控制台打开编号隧道的两端，且每条来源规则都须指定服务编号": "Open both endpoints of a numbered tunnel in this console. Each source rule must specify a service ID.",

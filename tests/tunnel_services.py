@@ -16,6 +16,16 @@ from reconfigure import exchange, pair
 
 from panel import PANEL, Session
 
+QUOTA = {
+    "limit": "1GB",
+    "reserve": "0",
+    "used": "1MB",
+    "day": "0",
+    "offset": "+00:00",
+    "interface": "",
+    "direction": "tx",
+}
+
 
 def row(port, destination, **extra):
     return {
@@ -261,15 +271,7 @@ def verify(binary, root, protocol):
             id=1,
             name="shared",
             paths="1,2",
-            settings={
-                "limit": "1GB",
-                "reserve": "0",
-                "used": "1MB",
-                "day": "0",
-                "offset": "+00:00",
-                "interface": "",
-                "direction": "tx",
-            },
+            settings=QUOTA,
         )
         flows = [connect(stack, servers[i], base + i) for i in range(3)]
         for i, send in enumerate(flows):
@@ -311,6 +313,29 @@ def verify(binary, root, protocol):
             add(
                 row(base + 4, base + 17)
             )  # Target points at the entry's transport port.
+            # The same conflict can arise in reverse when a backend is down.
+            servers[3].close()
+            conflict = f"{LOCAL}:{target + 3}"
+            transport = f"{LOCAL}:{base + 18}"
+            for endpoint, local, peer_address, versions in (
+                (node, conflict, transport, {"revision": revision["entry"]}),
+                (
+                    other,
+                    transport,
+                    conflict,
+                    {"revision": revision["exit"], "partner": revision["entry"]},
+                ),
+            ):
+                rejected = ui.command(
+                    "replace-ip",
+                    endpoint,
+                    409,
+                    settings={"id": 2},
+                    addresses={"local": local, "peer": peer_address},
+                    **versions,
+                )
+                check("回路" in rejected["error"], "missed transport/target conflict")
+            check(catalog()["revisions"] == revision, "reloaded a conflicting path")
         add(row(base + 4, target + 4, allowed="9"))
         new_port.close()
         add(extra)  # The last port is occupied. Roll back both files and listeners.
@@ -896,6 +921,58 @@ def terminal_udp(binary, root):
     print("terminal legacy UDP limits and readback passed")
 
 
+def full_config(ui, name, peer):
+    # A live edit must leave both private files readable after shutdown.
+    # Leave room on the first endpoint but none on the second.
+    saved = peer.read_bytes()
+    full = (saved + b"#").ljust(64 * 1024 - 1, b"x") + b"\n"
+    peer.write_bytes(full)
+    node = ui.command("tunnel-open", name=name, side="both")["name"]
+    current = ready(ui, node, 1)
+    partner = current["partner"]
+    weight = ui.command(
+        "path",
+        node,
+        409,
+        revision=current["revision"],
+        partner=partner["revision"],
+        settings={
+            "id": 1,
+            "penalty": "0",
+            "weight": "4",
+            "standby": False,
+            "limit": None,
+        },
+    )
+    quota = ui.command(
+        "quota-save",
+        partner["name"],
+        409,
+        revision=partner["revision"],
+        id=1,
+        paths="1",
+        name="monthly",
+        settings=QUOTA,
+    )
+    check(
+        all("64 KiB" in result["error"] for result in (weight, quota)),
+        "missed oversize configuration",
+    )
+    check(
+        peer.read_bytes() == full
+        and not peer.with_name("monthly.quota").exists()
+        and ui.command("tunnel-services", name=name)["revisions"]
+        == {"entry": current["revision"], "exit": partner["revision"]},
+        "oversize edit changed the tunnel or left an orphaned quota",
+    )
+    ui.command("stop", node)
+    ui.command("stop", partner["name"])
+    ui.command("tunnel-open", name=name, side="both")
+    ui.command("stop", node)
+    ui.command("stop", partner["name"])
+    peer.write_bytes(saved)
+
+
 def boundaries(binary, root):
     with contextlib.ExitStack() as stack:
         ui = Session(stack, binary, "--sessions", root)
@@ -970,6 +1047,7 @@ def boundaries(binary, root):
         folder = Path(info["directory"])
         entry = folder / "entry" / "flayer.local.conf"
         peer = folder / "exit" / "flayer.local.conf"
+        full_config(ui, "one", peer)
         original = entry.read_text()
         reverse = "".join(
             f"reverse-path 1 ip-1 {LOCAL}:{base + 2} {LOCAL}:0\n"
