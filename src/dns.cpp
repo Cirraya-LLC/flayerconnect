@@ -1,21 +1,15 @@
 #include "dns.hpp"
 #include "addresses.hpp"
-
-#include <fcntl.h>
-#include <sys/stat.h>
-#include <unistd.h>
+#include "health_snapshot.hpp"
+#include "permit.hpp"
 
 #include <algorithm>
 #include <array>
 #include <bit>
-#include <charconv>
-#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <iostream>
-#include <limits>
 #include <map>
-#include <optional>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -28,89 +22,12 @@ namespace flayer {
 namespace {
 namespace fs = std::filesystem;
 using Error = std::runtime_error;
-using Words = std::vector<std::string>;
-constexpr unsigned max_rate = 1'000'000'000;
-constexpr std::size_t max_line = 4096;
+using snapshot::max_line;
+using snapshot::max_rate;
+using snapshot::number;
+using snapshot::rows;
+using snapshot::Words;
 constexpr unsigned zone_id = 1;
-
-// Only local regular files. Observe renames even for equal sizes and mtimes.
-auto version(const struct stat& s) {
-#ifdef __APPLE__
-    const auto modified = s.st_mtimespec;
-    const auto changed = s.st_ctimespec;
-#else
-    const auto modified = s.st_mtim;
-    const auto changed = s.st_ctim;
-#endif
-    return std::tuple{s.st_dev,         s.st_ino,       s.st_size,      modified.tv_sec,
-                      modified.tv_nsec, changed.tv_sec, changed.tv_nsec};
-}
-
-template <typename T> struct Snapshot {
-    std::optional<decltype(version({}))> seen;
-    std::optional<T> value;
-
-    // A malformed replacement cannot partially update the live set or leave
-    // a withdrawn endpoint serving from an old snapshot.
-    const T& read_snapshot(const fs::path& file, auto parse) {
-        struct stat s{};
-        if (lstat(file.c_str(), &s) || !S_ISREG(s.st_mode) || s.st_size < 1 ||
-            s.st_size > 1'048'576)
-            throw Error("expected a non-empty regular DNS file of at most 1 MiB: " + file.string());
-        const auto stamp = version(s);
-        if (seen == stamp) {
-            if (!value)
-                throw Error("invalid DNS snapshot");
-            return *value;
-        }
-        std::string body(static_cast<std::size_t>(s.st_size), '\0');
-        const int fd = open(file.c_str(), O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
-        if (fd < 0)
-            throw Error("cannot open DNS file");
-        const auto unchanged = [&] {
-            return !fstat(fd, &s) && S_ISREG(s.st_mode) && stamp == version(s);
-        };
-        const bool ok =
-            unchanged() && read(fd, body.data(), body.size()) == s.st_size && unchanged();
-        close(fd);
-        if (!ok)
-            throw Error("changed or unreadable DNS file");
-        seen = stamp;
-        value.reset();
-        if (body.contains('\0'))
-            throw Error("invalid DNS file content");
-        return value.emplace(parse(std::move(body)));
-    }
-};
-
-template <class T = unsigned>
-T number(std::string_view s, T maximum = std::numeric_limits<T>::max(), T minimum = 0) {
-    T result{};
-    const auto [end, ec] = std::from_chars(s.data(), s.data() + s.size(), result);
-    if (ec != std::errc{} || end != s.data() + s.size() || result < minimum || result > maximum)
-        throw Error("invalid DNS integer");
-    return result;
-}
-
-void rows(std::string text, std::string_view label, auto parse) {
-    std::istringstream input(std::move(text));
-    unsigned n = 0;
-    for (std::string line; std::getline(input, line);) {
-        ++n;
-        try {
-            if (line.size() > max_line)
-                throw Error("line too long");
-            std::istringstream in(line.substr(0, line.find('#')));
-            Words fields;
-            for (std::string field; in >> field;)
-                fields.push_back(std::move(field));
-            if (!fields.empty())
-                parse(fields);
-        } catch (const std::exception& e) {
-            throw Error(std::string(label) + " line " + std::to_string(n) + ": " + e.what());
-        }
-    }
-}
 
 std::string canonical(std::string name) {
     if (name.ends_with('.'))
@@ -207,8 +124,7 @@ Zone parse_zone(std::string text) {
     rows(std::move(text), "DNS config", [&](const Words& w) {
         const auto& key = w[0];
         if (key == "endpoint" && w.size() == 6) {
-            if (!valid_label(w[1]) || w[1] == "all" || w[1].contains('.') || w[2].contains('%') ||
-                z.sites.size() >= 256)
+            if (!valid_health_id(w[1]) || w[2].contains('%') || z.sites.size() >= 256)
                 throw Error("invalid or excessive DNS endpoint");
             const auto ip = asio::ip::make_address(w[2]);
             if (!usable_pool_ip(ip) || std::ranges::any_of(z.sites, [&](const auto& pair) {
@@ -280,31 +196,6 @@ Zone parse_zone(std::string text) {
     return z;
 }
 
-struct State {
-    std::uint64_t until;
-    unsigned available, load;
-    bool ready;
-};
-using Status = std::map<std::string, State>;
-
-Status parse_status(std::string text, const Zone& z) {
-    Status status;
-    rows(std::move(text), "DNS health", [&](const Words& w) {
-        if (w.size() < 3 || w.size() > 6 || !z.sites.contains(w[0]) ||
-            (w[1] != "up" && w[1] != "down"))
-            throw Error("expected endpoint up|down valid-until [kbps [load [budget]]]");
-        const auto available = w.size() >= 4 ? number(w[3], max_rate) : max_rate;
-        const auto load = w.size() >= 5 ? number(w[4], 100u) : 0u;
-        const bool budget = w.size() < 6 || number(w[5], 1u);
-        State row{number<std::uint64_t>(w[2]), available, load, w[1] == "up" && budget};
-        if (!status.emplace(w[0], row).second)
-            throw Error("duplicate DNS health row");
-    });
-    if (status.empty())
-        throw Error("empty DNS health snapshot");
-    return status;
-}
-
 // Each site's most specific known prefix overrides its default RTT. Scope
 // also covers losing candidates, including disjoint and nested exceptions.
 unsigned latency(const Site& site, const Prefix& client, unsigned& scope) {
@@ -344,7 +235,7 @@ struct Response {
 
 // The automatic score models the time for 128 KiB plus load and cost
 // penalties. Other policies use it as a secondary key for deterministic ties.
-auto rank(const Site& site, const State& state, std::string_view policy, unsigned ms) {
+auto rank(const Site& site, const HealthState& state, std::string_view policy, unsigned ms) {
     const auto rate = std::min<std::uint64_t>(
         state.available,
         std::max<std::uint64_t>(1, std::uint64_t(site.capacity) * (100 - state.load) / 100));
@@ -363,8 +254,8 @@ auto rank(const Site& site, const State& state, std::string_view policy, unsigne
 
 class Backend {
     fs::path file_;
-    Snapshot<Zone> zone_;
-    Snapshot<Status> status_;
+    snapshot::File<Zone> zone_;
+    snapshot::File<HealthTable> status_;
 
 public:
     explicit Backend(fs::path file) : file_(std::move(file)) {}
@@ -376,9 +267,10 @@ public:
         });
     }
 
-    const Status& health(const Zone& zone) {
+    const HealthTable& health(const Zone& zone) {
         return status_.read_snapshot(file_.parent_path() / zone.health, [&](std::string text) {
-            return parse_status(std::move(text), zone);
+            return snapshot::parse_health(
+                std::move(text), [&](const std::string& id) { return zone.sites.contains(id); });
         });
     }
 
@@ -410,10 +302,7 @@ public:
             return reply;
         const auto& record = it->second;
         const auto& states = health(zone);
-        const auto now =
-            static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::seconds>(
-                                           std::chrono::system_clock::now().time_since_epoch())
-                                           .count());
+        const auto now = unix_seconds();
         bool configured = false;
         for (const auto* rr : {"A", "AAAA"}) {
             if (!want(rr))
@@ -429,7 +318,7 @@ public:
                 if (row == states.end())
                     continue;
                 const auto& state = row->second;
-                if (!state.ready || state.until <= now || !state.available || state.load == 100)
+                if (!state.usable(now))
                     continue;
                 const auto score =
                     rank(site, state, record.policy, latency(site, client, reply.scope));

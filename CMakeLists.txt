@@ -72,6 +72,7 @@ add_library(flayer_core STATIC
     src/carrier.cpp
     src/config.cpp
     src/drill.cpp
+    src/health_snapshot.cpp
     src/mesh.cpp
     src/network.cpp
     src/segments.cpp
