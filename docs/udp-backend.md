@@ -111,13 +111,16 @@ silence and a successful UDP send cannot establish application health.
 - Keep files on a trusted local filesystem. Only the trusted publisher should
   have write access to the file and its directory. Write a complete temporary
   file with mode 0600 or 0640 in that directory and atomically rename it.
-  The reader rejects symlinks, nonregular files and group or other write access.
+  Use one path per file. The reader rejects symlinks, multiple hard links,
+  nonregular files and group or other write access.
 - Each file is limited to 64 KiB and each line to 4096 bytes. A missing,
   unreadable or malformed file, including duplicate names, withdraws all
   targets using it. Additional valid rows are allowed. An absent, expired
   or disabled row withdraws only that name.
 - The process checks each file at startup, on reload and about once per second.
-  It checks cached expiry during forwarding. When no target is eligible, it
+  It checks cached expiry during forwarding. Renew early enough for the next
+  poll to observe the change. A renewal first seen after expiry closes the
+  old mappings before admitting new ones. When no target is eligible, it
   drops the datagram. Recovery only affects fresh traffic. An observed withdrawal
   stops late replies on the retired socket. Packets already sent may still arrive,
   and UDP ports can be reused. Include application request IDs when needed.

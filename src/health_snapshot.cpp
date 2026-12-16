@@ -26,8 +26,8 @@ std::optional<std::string> changed_file(const std::filesystem::path& file,
                         std::to_string(limit) + " bytes");
         throw Error("expected a non-empty regular DNS file of at most 1 MiB: " + file.string());
     }
-    if (rules.reject_shared_writes && (s.st_mode & (S_IWGRP | S_IWOTH)))
-        throw Error("health files must not allow group or other writes");
+    if (rules.reject_shared_writes && (s.st_nlink != 1 || (s.st_mode & (S_IWGRP | S_IWOTH))))
+        throw Error("health files need one link and private write access");
     const auto stamp = version(s);
     if (seen == stamp)
         return std::nullopt;

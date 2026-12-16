@@ -220,6 +220,75 @@ class UdpPoolTests(unittest.TestCase):
         expect_quiet(backup)
         exchange(stream, b"TCP survived policy change")
 
+    def test_status_alias_on_reload(self):
+        app, first, second, other = free_ports(4)
+        target = self.sock(first)
+        config = (
+            f"role forward\nmap udp {ep(app)} {ep(first)}\n"
+            f"udp-pool {ep(app)} status primary\n"
+        )
+        self.publish("primary up @\n")
+        relative = Path(os.path.relpath(self.root))
+        child = Child(BINARY, relative, "alias", config)
+        self.stack.callback(child.stop)
+        child.wait("ready")
+        client = self.client(app)
+        peer = udp_roundtrip(client, target, b"initial")
+        (self.root / "same").symlink_to(self.root, target_is_directory=True)
+        paths = ["same/status"]
+        alias = self.root / "STATUS"
+        if alias.exists() and alias.samefile(self.status):
+            paths.append(alias.name)
+        if not any(c.isspace() for c in str(self.status)):
+            paths.append(str(self.status))
+        for name in paths:
+            changed = config.replace("status", name).replace(ep(first), ep(second))
+            child.replace_config(changed, "reload-rejected")
+            self.assertEqual(udp_roundtrip(client, target, b"still here"), peer)
+
+        if alias.name in paths:
+            # Both spellings can also be configured before a file exists.
+            # Publishing it later must not authorize two different addresses.
+            self.status.unlink()
+            both = config + (
+                f"map udp {ep(other)} {ep(second)}\n"
+                f"udp-pool {ep(other)} {alias.name} primary\n"
+            )
+            child.replace_config(both)
+            self.publish("primary up @\n")
+            child.replace_config(both)
+            for port in (app, other):
+                wait_pool(child, f"listen={ep(port)}", [0], [0])
+
+    def test_renewal_after_gap(self):
+        app, first = free_ports(2)
+        target = self.sock(first)
+        config = f"role forward\nmap udp {ep(app)} {ep(first)}\nudp-pool {ep(app)} status one\n"
+        self.publish("one up @\n")
+        child = self.direct(config)
+        client = self.client(app)
+        peer = udp_roundtrip(client, target, b"leased")
+        until = int(time.time()) + 2
+        self.publish(f"one up {until}\n")
+        child.replace_config(config)
+        self.assertEqual(udp_roundtrip(client, target, b"renewed in time"), peer)
+
+        # A suspended process cannot run the normal expiry timer. Renew only
+        # after the old lease ended and force the next poll to see a valid row.
+        child.process.send_signal(signal.SIGSTOP)
+        try:
+            time.sleep(max(0, until + 0.04 - time.time()))
+            self.publish("one up @\n")
+            child.process.send_signal(signal.SIGUSR2)
+        finally:
+            child.process.send_signal(signal.SIGCONT)
+        child.wait("reloaded", 2)
+        (row,) = snapshot(child, f"listen={ep(app)}")
+        self.assertEqual((row["eligible"], row["active"], row["withdrawn"]), (1, 0, 1))
+        target.sendto(b"stale", peer)
+        expect_quiet(client)
+        udp_roundtrip(client, target, b"new lease")
+
     def test_expired_and_unsafe(self):
         app, first = free_ports(2)
         target = self.sock(first)
@@ -262,6 +331,10 @@ class UdpPoolTests(unittest.TestCase):
         wait_pool(child, key, [0], [0])
         self.status.unlink()
         self.status.symlink_to(valid)
+        child.replace_config(config)
+        wait_pool(child, key, [0], [0])
+        self.status.unlink()
+        self.status.hardlink_to(valid)
         child.replace_config(config)
         wait_pool(child, key, [0], [0])
         self.status.unlink()

@@ -200,8 +200,11 @@ void parse_udp_pool(UdpPools& pools, const std::filesystem::path& root,
         args[0].size() > 2048 || args[0].contains(':') ||
         std::ranges::any_of(args[0], [](unsigned char c) { return c < 32 || c == 127; }))
         throw Error("udp-pool requires a local health file");
-    // Resolve the primary from map/service once all directives are known.
-    UdpPool pool{(root / file).lexically_normal(), {{args[1], {}}}};
+    // A relative spelling or a directory alias must not create a second
+    // identity for the same health file. Never resolve the final component,
+    // since the snapshot reader rejects symlinks there.
+    const auto parent = std::filesystem::absolute(root / file).parent_path();
+    UdpPool pool{std::filesystem::weakly_canonical(parent) / file.filename(), {{args[1], {}}}};
     std::set<std::string> names{args[1]};
     for (const auto& field : args.subspan(2)) {
         const auto sep = field.find('=');

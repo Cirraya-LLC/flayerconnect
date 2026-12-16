@@ -64,11 +64,15 @@ void UdpBackends::configure(const UdpPools& pools) {
             file.targets.push_back(std::move(target));
         }
     }
-    // Invalidate removed targets even if their old lease has time remaining.
-    // The caller reconciles all open sockets after committing its other rules.
-    for (const auto& [key, candidates] : pools_)
-        for (const auto& target : candidates)
-            target->until = 0;
+    // A case-insensitive filesystem can resolve distinct spellings to one
+    // publication. Do not let a spelling change bypass the name check above.
+    for (const auto& [path, file] : files)
+        if (!files_.contains(path))
+            for (const auto& [old, previous] : files_) {
+                std::error_code ec;
+                if (std::filesystem::equivalent(path, old, ec))
+                    throw std::runtime_error("use one path per udp-pool health file");
+            }
     pools_.swap(staged);
     files_.swap(files);
     timer_.cancel();
@@ -78,16 +82,28 @@ void UdpBackends::configure(const UdpPools& pools) {
 void UdpBackends::refresh(bool reconcile) {
     if (files_.empty())
         return;
-    const auto now = unix_seconds();
-    bool lost = false;
     for (auto& [path, file] : files_) {
-        const HealthTable* states{};
         try {
-            states = &file.snapshot.read(path, 65536);
+            file.states = &file.snapshot.read(path, 65536);
         } catch (const std::runtime_error&) {
-            // A missing or malformed publication withdraws every target using it.
+            file.states = nullptr;
         }
+    }
+    bool lost = false;
+    for (const auto& [path, file] : files_) {
+        // A status file may first appear after startup. Check actual file
+        // identities before admitting either alias, with no extra syscalls.
+        const bool ambiguous = std::ranges::any_of(files_, [&](const auto& item) {
+            const auto& other = item.second;
+            return &other != &file && other.states && file.snapshot.same_file(other.snapshot);
+        });
+        const auto* states = ambiguous ? nullptr : file.states;
+        const auto now = unix_seconds();
         for (const auto& target : file.targets) {
+            // A delayed timer or reload may see a fresh publication after
+            // the previous lease expired. Close old sockets before renewal.
+            if (target->active && target->until <= now)
+                withdraw_();
             target->until = 0;
             if (states) {
                 const auto row = states->find(target->name);
@@ -124,9 +140,13 @@ bool UdpBackends::select(const UdpPoolKey& key, UdpBinding& binding, Endpoint& d
 }
 
 bool UdpBackends::keep(const UdpPoolKey& key, const UdpBinding& binding, bool same_primary) const {
-    if (binding.target_)
-        return !binding.expired();
-    return same_primary && !pools_.contains(key);
+    const auto it = pools_.find(key);
+    if (!binding.target_)
+        return same_primary && it == pools_.end();
+    // A removed target may still have a valid lease. Only a target retained
+    // by this service can keep a socket across a configuration change.
+    return it != pools_.end() && !binding.expired() &&
+           std::ranges::find(it->second, binding.target_) != it->second.end();
 }
 
 void UdpBackends::report() const {

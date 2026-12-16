@@ -73,6 +73,11 @@ template <typename T> class File {
     std::optional<T> value_;
 
 public:
+    bool same_file(const File& other) const {
+        return seen_ && other.seen_ && std::get<0>(*seen_) == std::get<0>(*other.seen_) &&
+               std::get<1>(*seen_) == std::get<1>(*other.seen_);
+    }
+
     // A malformed replacement must not leave a withdrawn endpoint serving
     // from an old snapshot. Remember invalid versions until the file changes.
     const T& read_snapshot(const std::filesystem::path& file, auto parse, Rules rules = {}) {
@@ -96,6 +101,7 @@ class HealthSnapshot {
     snapshot::File<HealthTable> file_;
 
 public:
+    bool same_file(const HealthSnapshot& other) const { return file_.same_file(other.file_); }
     const HealthTable& read(const std::filesystem::path&,
                             std::size_t maximum = snapshot::max_bytes);
 };

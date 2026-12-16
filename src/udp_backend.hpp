@@ -34,6 +34,7 @@ private:
     using Candidates = std::vector<std::shared_ptr<UdpTarget>>;
     struct File {
         HealthSnapshot snapshot;
+        const HealthTable* states{}; // Owned by snapshot, refreshed before each use.
         std::map<std::string, Endpoint> names;
         Candidates targets;
     };
