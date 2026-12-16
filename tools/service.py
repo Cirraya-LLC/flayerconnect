@@ -25,6 +25,14 @@ class Problem(Exception):
     """Only these fixed diagnostics are safe to display."""
 
 
+class ManagerRefused(Problem):
+    """The manager explicitly declined the operation."""
+
+
+class Rejected(Problem):
+    """The native node reported a failed start or an unsupported reload."""
+
+
 def absolute(path):
     path = Path(path).absolute()
     if not str(path).isprintable() or ".." in path.parts:
@@ -156,7 +164,9 @@ def call(*args, inspect=False):
     if result.returncode and not inspect:
         if args[1] == "check":
             raise Problem("configuration rejected, run flayer doctor CONFIG privately")
-        raise Problem(
+        if result.returncode < 0:
+            raise Problem("manager command interrupted, check service status")
+        raise ManagerRefused(
             "user manager refused the operation, check permissions and status"
         )
     return result
@@ -507,12 +517,39 @@ def uninstall(manager, status, accepted):
     accepted.unlink(missing_ok=True)
 
 
-class Rejected(Problem):
-    pass
+def acknowledgement(log, action) -> bytes | None:
+    """Read only new, complete native acknowledgement lines, within a fixed budget."""
+    deadline = time.monotonic() + WAIT
+    left = LIMIT
+    pending = b""
+    sample = bytearray()
+    while time.monotonic() < deadline and left:
+        block = log.read(min(left, 65536))
+        if not block:
+            time.sleep(0.04)
+            continue
+        left -= len(block)
+        *rows, pending = (pending + block).split(b"\n")
+        for row in rows:
+            if row.startswith(b"flayer: "):
+                if action == "start":
+                    raise Rejected(
+                        "startup failed, inspect the private log and port bindings"
+                    )
+                raise Problem("node failed, check service status and the private log")
+            if action == "reload" and row.startswith(b"reload-rejected "):
+                return None  # Verify the rejecting process before rolling back.
+            if action == "metrics":
+                sample.extend(row + b"\n")
+                if not row.startswith(b"summary "):
+                    continue
+            elif row != (b"reloaded" if action == "reload" else b"ready"):
+                continue
+            return bytes(sample)
+    raise Problem("no acknowledgement, check service status and the private log")
 
 
 def request(manager, status, action="start"):
-    """Read only new, complete native acknowledgement lines, within a fixed budget."""
     with open_private(manager.log) as log:
         log.seek(0, os.SEEK_END)
         if action == "start":
@@ -525,39 +562,17 @@ def request(manager, status, action="start"):
             ):
                 raise Problem("expected the same running service, check status")
             manager.signal("SIGUSR2" if action == "reload" else "SIGUSR1")
-        deadline = time.monotonic() + WAIT
-        left = LIMIT
-        pending = b""
-        sample = bytearray()
-        while time.monotonic() < deadline and left:
-            block = log.read(min(left, 65536))
-            if not block:
-                time.sleep(0.04)
-                continue
-            left -= len(block)
-            *rows, pending = (pending + block).split(b"\n")
-            for row in rows:
-                if row.startswith(b"flayer: "):
-                    raise Rejected(
-                        "startup failed, inspect the private log and port bindings"
-                    )
-                if action == "reload" and row.startswith(b"reload-rejected "):
-                    raise Rejected("running node rejected reload")
-                if action == "metrics":
-                    sample.extend(row + b"\n")
-                    if not row.startswith(b"summary "):
-                        continue
-                elif row != (b"reloaded" if action == "reload" else b"ready"):
-                    continue
-                now = manager.status()
-                if (
-                    now.state != "running"
-                    or not now.pid
-                    or (action != "start" and now.pid != status.pid)
-                ):
-                    raise Problem("process changed, check service status")
-                return bytes(sample)
-    raise Problem("no acknowledgement, check service status and the private log")
+        reply = acknowledgement(log, action)
+        now = manager.status()
+        if (
+            now.state != "running"
+            or not now.pid
+            or (action != "start" and now.pid != status.pid)
+        ):
+            raise Problem("process changed, check service status")
+        if reply is None:
+            raise Rejected("running node rejected reload")
+        return reply
 
 
 def show_logs(path, lines):
@@ -664,12 +679,24 @@ def reload_job(manager, job, status, accepted, source):
         publish(job.config, data, replacing=previous)
     else:
         data = original
+    validated = False
     try:
         # Check the live path as well. Its permit-state file is path-specific.
-        if validate(job.binary, job.config) != data:
+        validated = validate(job.binary, job.config) == data
+        if not validated:
             raise Problem("configuration changed during reload")
         request(manager, status, "reload")
     except (Problem, OSError) as exc:
+        # A replacement process may have read the file even before the
+        # signal. After validation only undo a definite refusal.
+        if validated and not (
+            isinstance(exc, Rejected)
+            or (isinstance(exc, ManagerRefused) and manager.status() == status)
+        ):
+            raise Problem(
+                "reload unconfirmed, live file left in place, "
+                "check status and the private log before retrying"
+            ) from exc
         if data != previous:
             if not source:
                 save_rejected(accepted, data)

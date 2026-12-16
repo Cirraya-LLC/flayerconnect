@@ -80,9 +80,15 @@ revision records, quotas, remote nodes and open connections have their
 own lifetimes.
 
 The acknowledgement window is five seconds and at most 1 MiB of new log
-data. A missing response leaves runtime state uncertain even if the file
-was restored. Inspect status and the private log, check the live file and
-test a request. A restart closes existing connections.
+data. If signal delivery times out, the reply is missing, or the process
+identity cannot be confirmed, the node may already be using the candidate.
+An automatic restart can load the new file even before the signal is sent.
+The command reports an error and leaves the live file and the saved copy
+in place. Check status, inspect the private log and test a request.
+To confirm the reviewed live file, retry
+`flayer service reload office` without `--from`. To revert to the saved
+copy, stop the node and [restore it](#restore-a-stopped-node). Stopping
+closes existing connections.
 
 ## Restore a stopped node
 

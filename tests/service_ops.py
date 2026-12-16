@@ -92,6 +92,8 @@ class Manager:
         self.foreign = self.enabled = self.loaded = False
         self.child = self.error = self.fail = self.concurrent = None
         self.edit_on_start = self.edit_on_reload = None
+        self.fail_reload_status = False
+        self.restart_on_file = None
         self.signals = 0
 
     def __enter__(self):
@@ -165,6 +167,11 @@ class Manager:
         self.loaded = True
 
     def status(self):
+        if self.restart_on_file and self.cfg.read_text() == self.restart_on_file:
+            self.restart_on_file = None
+            self.child.kill()
+            self.stop()
+            self.start()
         if self.child and self.child.poll() is not None:
             self.child = None
         pid = self.child.pid if self.child else 0
@@ -223,6 +230,9 @@ class Manager:
                 self.cfg.chmod(mode)
                 self.edit_on_reload = None
             self.child.send_signal(getattr(signal, name))
+            if name == "SIGUSR2" and self.fail_reload_status:
+                self.fail_reload_status = False
+                self.fail = "show" if self.linux else "print"
         else:
             check(cmd == "daemon-reload", "unexpected manager action")
         return 0, ""
@@ -561,8 +571,31 @@ def test(f):
                     f.cfg.read_text().endswith("# concurrent edit\n"),
                     "concurrent edit lost",
                 )
-                f.cfg.write_text(initial)
+                f.cfg.write_text(changed)
+
+                # The child applies the change, but the final PID check fails.
+                # Do not turn a transient manager outage into an implicit
+                # backend switch on the next restart.
+                accepted = f.root / (NAME + ".accepted")
+                candidate.write_text(initial)
+                f.fail_reload_status = True
+                invoke("reload", NAME, "--from", candidate, code=1)
+                check(
+                    f.cfg.read_text() == initial and accepted.read_text() == changed,
+                    "unconfirmed reload replaced the live or saved file",
+                )
+                with (
+                    socket.create_connection((LOCAL, port), timeout=3) as probe,
+                    first.accept()[0] as active,
+                ):
+                    active.settimeout(3)
+                    exchange(probe, active)
+                exchange(new_client, new_backend)
+                count = f.signals
+                invoke("reload", NAME, "--from", candidate, code=1)
+                check(f.signals == count, "overwrote an unconfirmed change")
                 invoke("reload", NAME)
+                check(accepted.read_text() == initial, "retry did not save the change")
                 check(f.child.pid == pid, "replaced process")
         invoke("restart", NAME)
         check(f.child.pid != pid, "restart did not replace process")
@@ -572,6 +605,21 @@ def test(f):
         ):
             exchange(client, backend)
         check_acknowledged_edit(f, initial, changed)
+        # A manager can restart the node once the candidate is visible,
+        # before the controller has even sent a signal to the old PID.
+        candidate.write_text(changed)
+        pid, count = f.child.pid, f.signals
+        f.restart_on_file = changed
+        invoke("reload", NAME, "--from", candidate, code=1)
+        check(f.child.pid != pid and f.signals == count, "signalled replacement node")
+        check(f.cfg.read_text() == changed, "reverted a new node's live settings")
+        f.inspect("running")
+        with (
+            socket.create_connection((LOCAL, port), timeout=3) as client,
+            second.accept()[0] as backend,
+        ):
+            backend.settimeout(3)
+            exchange(client, backend)
         invoke("enable", NAME)
         invoke("stop", NAME)
         invoke("stop", NAME)
