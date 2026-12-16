@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <iostream>
+#include <map>
 #include <sstream>
 #include <stdexcept>
 #include <system_error>
@@ -174,6 +175,10 @@ struct Owner {
         const auto& m = *doc.mesh;
         if (m.layers.empty())
             throw Error("pool init requires a layered mesh");
+        // A fixed entry and exit on the same address share a host. A roaming
+        // client has a wildcard address and may live on another machine.
+        const bool local = m.nodes.at("entry").base.address == m.nodes.at("exit").base.address;
+        std::map<Endpoint, Role> services;
         for (const auto& [name, node] : m.nodes) {
             const bool client = name == "entry";
             const bool endpoint = client || name == "exit";
@@ -205,7 +210,13 @@ struct Owner {
             if (cfg.size() > max_size)
                 throw Error("expanded node configuration exceeds the pool file limit");
             write_text(dest / "flayer.local.conf", cfg);
-            (void)load_config(dest / "flayer.local.conf");
+            const auto checked = load_config(dest / "flayer.local.conf");
+            if (local && endpoint)
+                checked.visit_services([&](ServiceId, const Endpoint& address) {
+                    const auto [it, inserted] = services.try_emplace(address, checked.role);
+                    if (!inserted && it->second != checked.role)
+                        throw Error("target points back to a local listener");
+                });
         }
     }
 };

@@ -27,7 +27,10 @@ def scenario(protocol):
             check((proc.returncode == 0) == ok, proc.stderr or "unexpected success")
             return proc.stdout
 
-        base, origin, gate, backup, replacement = reserve(5, 2, [lab.app, lab.origin])
+        other = lab.links[0]
+        base, origin, gate, backup, replacement = reserve(
+            5, 2, [lab.app, lab.origin, other]
+        )
         initial = f"""client 0.0.0.0:{base}
 exit {LOCAL}:{origin}
 layers 2
@@ -55,6 +58,32 @@ lifetime-days 2
             profile.write_text(original + invalid)
             cli("pool", "init", profile, graph, owner, ok=False)
             check(not owner.exists(), "invalid profile left a partial owner directory")
+        # On one fixed host no target may point back at another service.
+        # Two services may, however, share the same application backend.
+        fixed = initial.replace("client 0.0.0.0", f"entry {LOCAL}")
+        graph.write_text(fixed)
+        shared = original.replace(
+            "service ", f"service 7 {LOCAL}:{other} {LOCAL}:{lab.origin}\nservice 8 "
+        ).replace("rule ", "rule 7-8 ")
+        profile.write_text(shared)
+        cli("pool", "init", profile, graph, folder / "shared")
+        backup_line = (
+            f"backend 7 {LOCAL}:{lab.app}"
+            if protocol == "tcp"
+            else f"udp-pool 7 status primary spare={LOCAL}:{lab.app}"
+        )
+        for conflict in (
+            shared.replace(f":{lab.origin}\n", f":{lab.app}\n", 1),
+            shared + backup_line + "\n",
+        ):
+            profile.write_text(conflict)
+            cli("pool", "init", profile, graph, owner, ok=False)
+            check(not owner.exists(), "local loop left a partial pool")
+        # Different hosts may reuse the same loopback address and port.
+        # Only generate their files. No connections are made.
+        graph.write_text(fixed.replace(f"entry {LOCAL}", "entry 192.0.2.1"))
+        cli("pool", "init", profile, graph, folder / "separate")
+        graph.write_text(initial)
         if protocol == "udp":
             # The health publisher belongs beside the exit. Keep it out of
             # the feed and prove its file survives a topology renewal.
