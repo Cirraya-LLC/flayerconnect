@@ -63,7 +63,8 @@ reverse-path 1 office 10.1.0.4:24100 10.2.0.5:0 198.51.100.10 192.0.2.20:34100
   UDP 业务要加 `transport tcp`，丢包重传时后续数据报可能一起等待。
   反向线路用于手工端点，动态拓扑和 `protect` 网关仍有各自固定的拨号方式。
 - 有其他健康且获准的路径时，可以在中继中断时延续业务。持有套接字的端点或目标应用本身
-  退出时原连接仍可能中断。[后端切换](backend.zh-CN.md)只在建连阶段选择目标。
+  退出时原连接仍可能中断。[TCP 备用目标](backend.zh-CN.md)只在建连阶段选择。
+  使用 [UDP 健康池](udp-backend.zh-CN.md)时，目标失效会关闭映射，后续数据报可以建立新映射。
 
 运行 `ctest --test-dir build -R 'service_ranges|reverse_path' --output-on-failure` 复核。
 反向测试用本机 TCP 中继模拟外部端口映射，未经过实体 NAT 路由器。

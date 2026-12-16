@@ -61,7 +61,10 @@ probe-ms 150
 | `access-ip IP` | 常驻接入进程连接两个入口网关时绑定的本机地址。入口网关只允许这个来源 |
 | `origin-ip IP` | 业务侧常驻进程接收两组出口网关连接的本机地址 |
 | `protocol tcp` 或 `protocol udp` | 应用协议。内层帧经两路独立的 TCP 连接传输，UDP 仍保留报文边界 |
-| `service [ID] LISTEN TARGET` | 客户端侧的应用监听地址和业务侧的固定目标，支持同协议多个编号服务 |
+| `service [ID] LISTEN TARGET` | 客户端侧的应用监听地址和业务侧的主目标，支持同协议多个[编号服务和端口段](ports.zh-CN.md) |
+| `backend [ID] TARGET` | 在业务侧常驻端 `origin` 设置 [TCP 备用目标](backend.zh-CN.md)，只在建连阶段尝试 |
+| `udp-pool [ID] FILE PRIMARY [NAME=TARGET ...]` | `origin` 根据[本机健康文件](udp-backend.zh-CN.md)选择 UDP 目标。相对路径以 `origin` 配置所在目录为准 |
+| `rate [ID] UP DOWN`、`source-rate [ID] UP` | 两侧常驻端按服务执行[业务限速](rates.zh-CN.md)，单位 KiB/s。来源 IP 限速仅在 `access` 生效 |
 | `rule [ID] CIDR MODE PATHS` | 限制接入来源和允许的线路。多条规则沿用普通入口的匹配顺序 |
 | `gateway ID DOMAIN FRONT BACK PORT [PENALTY]` | 入口网关应用监听、出口网关隧道监听、`origin-ip` 上的接收端口和可选毫秒惩罚 |
 | `probe-ms`、`idle-probe-ms` | 同时影响内外层的探测间隔 |

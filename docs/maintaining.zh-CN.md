@@ -25,7 +25,7 @@ ctest --test-dir build -L smoke --output-on-failure --no-tests=error
 5. **实际如何收发**　`Forwarder::send` 与 `transmit` 协调发送，[wire.cpp](../src/wire.cpp) 负责帧格式和认证，[transport.cpp](../src/transport.cpp) 负责底层链路。回程从 `Forwarder::incoming` 看起，按协议追到确认、去重、补发及本地写入。
 6. **操作如何到达进程**　[图形界面](../panel/app.js) 经[本机 HTTP 入口](../panel/run.py)，[终端](../panel/terminal.py) 直接调用共享的 [Console](../panel/control.py)。[monitor.py](../panel/monitor.py) 管理节点、快照和重载。向导负责输入及解释，最终生效以原生程序的校验和重载结果为准。
 
-两个控制台共用 [service_rows.py](../panel/service_rows.py) 管理服务行。脚本部署由 [DeploymentServices](../src/protect.cpp) 展开同一组服务编号。跟踪一个端口时，先核对编号、协议和两侧规则，再检查本地目标。签名节点池的公开清单只发布拓扑，私有的目标和来源规则不会随它分发。
+两个控制台共用 [service_rows.py](../panel/service_rows.py) 管理服务行。脚本部署由 [DeploymentServices](../src/protect.cpp) 展开同一组服务编号。跟踪一个端口时，先核对编号、协议和两侧规则，再检查主备目标。UDP 出口的暂存和去重在 [udp.cpp](../src/udp.cpp) 中，候选目标和健康记录由 [udp_backend.cpp](../src/udp_backend.cpp) 管理。签名节点池的公开清单只发布拓扑，私有的目标和来源规则不会随它分发。
 
 ## 按改动选择回归用例
 
@@ -35,11 +35,11 @@ ctest --test-dir build -L smoke --output-on-failure --no-tests=error
 | --- | --- | --- | --- |
 | 新增端口或地址字段 | [单机映射](../panel/sessions.py)、[隧道向导](../panel/tunnels.py)、[配置生成](../src/protect.cpp) | 新端口被占用，原映射仍可收发。旧会话能重开，来源限制不放宽 | `^(direct\|services_.*\|service_ranges\|reconfigure_.*\|tunnel_services\|tunnels\|menu\|panel)$` |
 | 调整反向拨号与编号清单 | [生成清单](../src/protect.cpp)、[链路](../src/transport.cpp)、[部署](../src/pool_deploy.cpp) | 出口只能主动连接、来源地址不匹配、切换拨号方向被拒、业务字段外泄 | `^(reverse_path\|service_ranges\|publisher\|pool_https\|subscriptions)$` |
-| 修改业务后端 | [TCP 建连](../src/backend.cpp)、[UDP 目标](../src/udp_backend.cpp)、[健康状态](../src/health_snapshot.cpp) | 建连超时与取消、未授权目标、健康文件失效、迟到响应、已交付请求重复发送 | `^(backend_pool\|udp_backend\|edge_health\|dns\|metrics)$` |
+| 修改业务后端 | [TCP 建连](../src/backend.cpp)、[UDP 目标](../src/udp_backend.cpp)、[健康状态](../src/health_snapshot.cpp) | 建连超时与取消、健康撤下和续期、启动时换目标、迟到副本、同机多服务回路 | `^(backend_pool\|udp_backend\|udp_startup\|publisher\|edge_health\|dns\|metrics)$` |
 | 修改限速 | [额度](../src/rate.cpp)、[等待与唤醒](../src/tcp.cpp)、[数据报](../src/udp.cpp) | 多来源共享、等待中降速、来源表已满、受限首包建立映射、重载清空有效暂存 | `^(core\|service_rates\|udp_startup\|tunnel_services\|flow_limits\|metrics)$` |
-| 修改后台服务 | [管理器](../tools/service.py)、[命令入口](../src/console.cpp) | 注册冲突、端口占用、配置被外部修改、拒绝危险文件、停止后恢复 | `^service_ops$` |
+| 修改后台服务 | [管理器](../tools/service.py)、[命令入口](../src/console.cpp) | 注册冲突、外部编辑、进程重启、回执丢失、拒绝重载、停机恢复 | `^service_ops$` |
 | 新增选路策略 | [策略定义](../src/routing.hpp)、[选路](../src/routing.cpp)、[C API](../include/flayer/route.h) | 唯一健康路径未授权、两路共故障域、额度耗尽、运行中权重变更 | `^(core\|demand\|route_api\|auto_routing_.*\|stripe_.*\|standby\|policy)$` |
-| 调整恢复逻辑 | [反馈等待](../src/delivery.hpp)、[TCP](../src/tcp.cpp)、[UDP](../src/udp.cpp) | 只丢最后一包、回执延迟、单向中断、旧实例数据迟到。记录停顿和额外字节 | `^(recovery\|path_cost\|restart_.*\|udp_startup\|protect_.*)$` |
+| 调整恢复逻辑 | [反馈等待](../src/delivery.hpp)、[TCP](../src/tcp.cpp)、[UDP](../src/udp.cpp) | 只丢最后一包、回执延迟、单向中断、旧实例数据迟到。记录停顿和额外字节 | `^(recovery\|quiet\|path_cost\|restart_.*\|udp_startup\|protect_.*)$` |
 | 变更密文或许可 | [帧格式](../src/wire.cpp)、[许可](../src/permit.cpp)、[协议向量](../tests/wire_vectors.cpp) | 错方向、篡改、重放、过期和明文降级均不能导致误投 | `^(wire_vectors\|ciphers_.*\|permit\|expiry)$` |
 | 调整节点发现和发布 | [拓扑](../src/mesh.cpp)、[运行中更新](../src/mesh_service.cpp)、[签名池](../src/pool.cpp) | 地址变化、坏签名、版本倒退、站点失联、有效期结束 | `^(mesh_.*\|layers_.*\|pool_.*\|publisher\|subscriptions)$` |
 | 改动 IP、上行或 NAT | [地址](../src/addresses.cpp)、[登记](../src/rendezvous.cpp) | 重绑冲突、直连失败、映射变化、备用路径权限不足 | `^(ip_pool_.*\|ip_quality\|punch_.*\|via)$` |

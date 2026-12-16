@@ -80,8 +80,9 @@ port is zero. The two optional NAT fields above belong to the manifest only.
   directions. The reverse option applies to fixed endpoint paths.
 - A surviving authorized path can carry an existing session across a
   relay outage. Loss of the application or a process holding its socket
-  can still end that session. [Backend failover](backend.md) selects a
-  target only during connection setup.
+  can still end that session. [TCP failover](backend.md) selects a target
+  during connection setup. With a [UDP health pool](udp-backend.md), losing
+  the target closes the mapping. A later datagram can start a new one.
 
 Run `ctest --test-dir build -R 'service_ranges|reverse_path' --output-on-failure`
 to reproduce the loopback checks. The second test uses a local TCP relay to

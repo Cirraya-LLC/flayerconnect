@@ -18,12 +18,19 @@ The development version is 0.1.0. No release date has been set.
 - [TCP backups](docs/backend.md) handle failed connection attempts.
   [UDP health pools](docs/udp-backend.md) withdraw unhealthy mappings.
   Neither operation transfers backend application state.
+- UDP startup queues retain requests for unaffected services across reloads.
+  An exit drops a queued request if its target changes or loses eligibility.
+  Late copies cannot deliver the discarded request after recovery.
+- Saved tunnel edits check both configuration sizes before writing.
+  Fixed local pool deployments reject primary and backup destinations
+  pointing back to another service listener.
 - [Payload limits](docs/rates.md) control both directions per tunnel service
   and uploads per source IP. Snapshots and metrics report waits, drops
   and backend selection without adding a monitoring port.
 - [`flayer service`](docs/service.md) manages individual nodes with the
   current user's systemd or launchd instance. It can restore the last
-  accepted configuration while stopped.
+  accepted configuration while stopped. If a reload cannot be confirmed,
+  it keeps both the live file and the last accepted copy for review.
 - Probes sent before a path first responds no longer inflate its loss
   estimate when the endpoints start at different times.
 - A late receipt on a healthy fast path can get up to 50 ms of additional
