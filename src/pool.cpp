@@ -23,7 +23,6 @@ namespace fs = std::filesystem;
 using Key = std::array<unsigned char, crypto_sign_PUBLICKEYBYTES>;
 using Signature = std::array<unsigned char, crypto_sign_BYTES>;
 constexpr auto magic = "flayer-pool-v1";
-constexpr std::size_t max_size = 256 * 1024;
 struct File {
     int fd;
     ~File() {

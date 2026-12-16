@@ -13,6 +13,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from direct import free_range
 from integration import LOCAL, Child, check, expect_quiet, ports, read_exact
 from mesh import reserve
 from reconfigure import exchange, pair
@@ -168,15 +169,22 @@ def run(folder):
                     p.stop()
             # Deliver only the client directory. There is no path back to
             # the issuer, its staging area or a shared local feed.
-            new_port, new_target = ports(socket.SOCK_STREAM, 2)
-            c, d, g1, g2 = reserve(4, 2, [new_port, new_target, server.server_port])
+            new_port = free_range(6)
+            new_target = new_port + 2
+            spare = new_port + 4
+            c, d, g1, g2 = reserve(
+                4, 2, [*range(new_port, new_port + 6), server.server_port]
+            )
             (folder / "profile.conf").write_text(f"""group https-test
 protocol tcp
 pool-source {url}/current
 pool-interval 1
 pool-ca ca.pem
-service {LOCAL}:{new_port} {LOCAL}:{new_target}
-rule {LOCAL}/32 adaptive all
+service 20 {LOCAL}:{new_port}-{new_port + 1} {LOCAL}:{new_target}-{new_target + 1}
+rule 20-21 {LOCAL}/32 adaptive all
+backend 20 {LOCAL}:{spare}-{spare + 1}
+rate 20-21 128 256
+source-rate 20-21 64
 probe-ms 60
 """)
             topology = folder / "new.mesh"
@@ -187,6 +195,20 @@ probe-ms 60
             execute("pool", "init", "profile.conf", topology, owner)
             feed = owner / "public" / "latest.pool"
             server.release = feed.read_bytes()
+            node = owner / "v1"
+            origin_cfg = (node / "exit" / "flayer.local.conf").read_text()
+            relay_cfg = (node / "node-first" / "flayer.local.conf").read_text()
+            for word in (b"service ", b"rule ", b"rate ", b"backend "):
+                check(
+                    word not in server.release and word.decode() not in relay_cfg,
+                    "leaked private service settings",
+                )
+            check(
+                f"backend 21 {LOCAL}:{spare + 1}\n" in origin_cfg
+                and "rate 21 128 256\n" in origin_cfg
+                and "source-rate " not in origin_cfg,
+                "incorrect generated exit policy",
+            )
             delivered = folder / "received"
             shutil.copytree(owner / "v1" / "entry", delivered)
             catalog = folder / "catalog"
@@ -200,11 +222,20 @@ probe-ms 60
             check((install.stat().st_mode & 0o777) == 0o700, "unprotected installation")
             cfg = delivered / "flayer.local.conf"
             original = cfg.read_text()
+            check(
+                "source-rate 21 64\n" in original
+                and "rate 20 128 256\n" in original
+                and "backend " not in original,
+                "incorrect generated entry policy",
+            )
             for change in [
                 original.replace("key-file tunnel.key", "key-file ../tunnel.key"),
                 original.replace("role entry", "role exit"),
                 original.replace("pool-source https:", "pool-source http:"),
-                original.replace("service 127.0.0.1:", "service 192.0.2.1:"),
+                original.replace("service 21 127.0.0.1:", "service 21 192.0.2.1:"),
+                original + "rate 30 100 100\n",
+                original + "source-rate 20 10\n",
+                original + "backend 20 127.0.0.1:8080\n",
                 original + "kernel required\n",
                 original + "cipher none\n",
                 original + "pool-source ../local.pool\n",
@@ -235,6 +266,11 @@ probe-ms 60
                 observer.bind((LOCAL, new_target))
                 observer.listen()
                 observer.settimeout(4)
+                # Only the backup for service 21 is listening.
+                backup = stack.enter_context(socket.socket())
+                backup.bind((LOCAL, spare + 1))
+                backup.listen()
+                backup.settimeout(4)
 
                 def launch(name, directory):
                     child = Child(
@@ -250,6 +286,8 @@ probe-ms 60
                 client.wait("path-up id=1 ")
                 conn = pair(stack, observer, new_port)
                 exchange(conn, b"distributed bundle")
+                peer = pair(stack, backup, new_port + 1)
+                exchange(peer, b"secondary via its own backup")
                 topology.write_text(
                     topology.read_text() + f"member 1 2 next {LOCAL}:{g2} beta\n"
                 )
@@ -261,6 +299,8 @@ probe-ms 60
                     ch.wait("pool-updated revision=2")
                 client.wait("path-up id=2 ")
                 exchange(conn, b"updated over TLS")
+                exchange(peer, b"secondary kept the same socket")
+                expect_quiet(backup)
                 check(
                     "revision=2 " in execute("pool", "status", install),
                     "downloaded bundle was stale",

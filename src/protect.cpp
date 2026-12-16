@@ -23,9 +23,9 @@ struct Gateway {
 };
 struct Plan {
     std::optional<Address> access, origin;
-    std::string protocol, probes, policy, paths, cipher;
-    Lines services, addresses;
-    std::string pool, target_source;
+    std::string protocol, probes, paths, cipher, pool;
+    DeploymentServices services;
+    Lines addresses;
     std::vector<Gateway> gateways;
 };
 
@@ -46,7 +46,7 @@ std::string endpoint(const Address& ip, unsigned port) {
 
 // Expand only in the manifest. The wire format and the generated configs
 // keep explicit, stable IDs even if a range is later split or reordered.
-void add_ports(Lines& services, const std::vector<std::string>& args, bool backup) {
+void add_ports(DeploymentServices& services, const std::vector<std::string>& args, bool backup) {
     const bool numbered = args.size() == (backup ? 2u : 3u);
     const unsigned first = numbered ? integer(args.front(), 65535) : 0;
     const auto targets = parse_range(args.back());
@@ -60,10 +60,10 @@ void add_ports(Lines& services, const std::vector<std::string>& args, bool backu
     for (unsigned i = 0; i < targets.size(); ++i) {
         const auto id = numbered ? std::to_string(first + i) + " " : std::string{};
         if (!backup)
-            services.first +=
+            services.entry +=
                 "service " + id + endpoint(listeners.first.address, listeners.at(i).port) + "\n";
-        services.second += (backup ? "backend " : "service ") + id +
-                           endpoint(targets.first.address, targets.at(i).port) + "\n";
+        services.exit += (backup ? "backend " : "service ") + id +
+                         endpoint(targets.first.address, targets.at(i).port) + "\n";
     }
 }
 
@@ -81,6 +81,8 @@ std::string expand_ids(const std::string& key, const std::vector<std::string>& a
     std::string suffix, result;
     for (std::size_t i = 1; i < args.size(); ++i)
         suffix += " " + args[i];
+    if (suffix.size() > 4096)
+        throw Error("service range directive too long");
     for (auto id = first; id <= last; ++id)
         result += key + " " + std::to_string(id) + suffix + "\n";
     return result;
@@ -104,6 +106,8 @@ void parse_line(Plan& p, const std::string& line, Deployment layout) {
     std::vector<std::string> v;
     for (std::string arg; in >> arg;)
         v.push_back(arg);
+    if (p.services.add(key, v, line))
+        return;
     const bool paired = layout == Deployment::pair;
     if (paired && key == "path" && (v.size() == 4 || v.size() == 5) && valid_label(v[1])) {
         const auto prefix = "path " + v[0] + " " + v[1] + " ";
@@ -115,8 +119,6 @@ void parse_line(Plan& p, const std::string& line, Deployment layout) {
         add_reverse_path(p.addresses, v);
     else if (paired && key == "ip-pool" && p.pool.empty() && v.size() == 1)
         p.pool = "ip-pool " + v[0] + "\n";
-    else if (paired && key == "target-source" && v.size() == 1 && p.target_source.empty())
-        p.target_source = line + "\n";
     else if (paired && (key == "pin" || key == "transport"))
         p.paths += line + "\n";
     else if (!paired && key == "access-ip" && v.size() == 1 && !p.access)
@@ -127,22 +129,8 @@ void parse_line(Plan& p, const std::string& line, Deployment layout) {
         p.protocol = v[0];
     else if (key == "cipher" && v.size() == 1 && p.cipher.empty())
         p.cipher = "cipher " + std::string(cipher_name(parse_cipher(v[0]))) + "\n";
-    else if (key == "service" && (v.size() == 2 || v.size() == 3))
-        add_ports(p.services, v, false);
-    else if (key == "backend" && (v.size() == 1 || v.size() == 2))
-        add_ports(p.services, v, true);
-    else if (key == "connect-ms" || key == "backend-cooldown-ms" || key == "udp-pool")
-        p.services.second += line + "\n";
     else if (key == "probe-ms" || key == "idle-probe-ms")
         p.probes += line + "\n";
-    else if (key == "rule" || key == "source-rate")
-        p.policy += expand_ids(key, v, line);
-    else if (key == "rate") {
-        const auto limits = expand_ids(key, v, line);
-        p.services.first += limits;
-        p.services.second += limits;
-    } else if (key == "client-rtt-ms")
-        p.policy += line + "\n";
     else if (key == "standby" || key == "weight" || key == "limit" || key == "capacity" ||
              key == "cost")
         p.paths += line + "\n";
@@ -170,8 +158,8 @@ std::vector<Pair> compile_pair(const Plan& p) {
     const auto common = "protocol " + p.protocol + "\nkey-file tunnel.key\n" +
                         (p.cipher.empty() ? "cipher xchacha20-poly1305\n" : p.cipher) +
                         (p.pool.empty() ? "ip-pool all\n" : p.pool) + p.probes + p.paths;
-    Lines result{"role entry\n" + common + p.services.first + p.policy + p.addresses.first,
-                 "role exit\n" + common + p.services.second + p.target_source + p.addresses.second};
+    Lines result{"role entry\n" + common + p.services.entry + p.addresses.first,
+                 "role exit\n" + common + p.services.exit + p.addresses.second};
     std::istringstream inbound(result.first), outbound(result.second);
     const auto entry = read_config(inbound);
     const auto exit = read_config(outbound);
@@ -211,8 +199,8 @@ std::vector<Pair> compile(const Plan& p) {
         throw Error("protect requires access-ip, origin-ip, protocol and at least two gateways");
     const std::string header = "protocol " + p.protocol + "\ntransport tcp\nkey-file tunnel.key\n" +
                                p.cipher + p.probes + p.paths;
-    std::string access = "role entry\n" + header + p.services.first + p.policy;
-    std::string origin = "role exit\n" + header + p.services.second;
+    std::string access = "role entry\n" + header + p.services.entry;
+    std::string origin = "role exit\n" + header + p.services.exit;
     const std::string outer = "protocol tcp\nkey-file tunnel.key\n" + p.cipher + p.probes;
     std::set<Endpoint> listeners;
     std::set<std::string> domains;
@@ -279,6 +267,28 @@ void write_node(const fs::path& dir, const std::string& config, const Secret<32>
                         {reinterpret_cast<const Byte*>(config.data()), config.size()});
 }
 } // namespace
+
+bool DeploymentServices::add(const std::string& key, const std::vector<std::string>& args,
+                             const std::string& line) {
+    if (key == "service" && (args.size() == 2 || args.size() == 3))
+        add_ports(*this, args, false);
+    else if (key == "backend" && (args.size() == 1 || args.size() == 2))
+        add_ports(*this, args, true);
+    else if (key == "target-source" || key == "connect-ms" || key == "backend-cooldown-ms" ||
+             key == "udp-pool")
+        exit += line + "\n";
+    else if (key == "client-rtt-ms")
+        entry += line + "\n";
+    else if (key == "rule" || key == "source-rate")
+        entry += expand_ids(key, args, line);
+    else if (key == "rate") {
+        const auto limits = expand_ids(key, args, line);
+        entry += limits;
+        exit += limits;
+    } else
+        return false;
+    return true;
+}
 
 void deploy(Deployment layout, const fs::path& manifest, const fs::path& destination) {
     std::ifstream in(manifest);

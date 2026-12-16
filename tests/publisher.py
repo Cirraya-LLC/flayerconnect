@@ -46,6 +46,20 @@ probe-ms 60
 measure-ms 250
 lifetime-days 2
 """)
+        original = profile.read_text()
+        for invalid in (
+            "service 65535 127.0.0.1:80-81 127.0.0.1:180-181\n",
+            "rule 1-256 127.0.0.1/32 auto all\n" * 48,
+            "target-source 127.0.0.1\ntarget-source 127.0.0.1\n",
+        ):
+            profile.write_text(original + invalid)
+            cli("pool", "init", profile, graph, owner, ok=False)
+            check(not owner.exists(), "invalid profile left a partial owner directory")
+        if protocol == "udp":
+            # The health publisher belongs beside the exit. Keep it out of
+            # the feed and prove its file survives a topology renewal.
+            original += "udp-pool live.health main\n"
+        profile.write_text(original)
         cli("pool", "init", profile, graph, owner)
         v1 = owner / "v1"
         check("revision=1" in cli("pool", "status", v1 / "entry"), "initial metadata")
@@ -53,11 +67,26 @@ lifetime-days 2
         check((owner.stat().st_mode & 0o777) == 0o700, "owner permissions")
         for item in owner.rglob("*"):
             check(not (item.stat().st_mode & 0o077), "publicly readable deployment")
+        if protocol == "udp":
+            for dest in v1.glob("*/flayer.local.conf"):
+                check(
+                    ("live.health" in dest.read_text()) == (dest.parent.name == "exit"),
+                    "health path distribution",
+                )
+            health = v1 / "exit" / "live.health"
+            health.write_text(f"main up {int(time.time()) + 180}\n")
+            health.chmod(0o600)
         previous = feed.read_bytes()
         check(
             not any(
                 x in previous
-                for x in [b"operator notes", b"service ", b"key-file", b"pool-source"]
+                for x in [
+                    b"operator notes",
+                    b"service ",
+                    b"key-file",
+                    b"pool-source",
+                    b"live.health",
+                ]
             ),
             "leaked profile",
         )

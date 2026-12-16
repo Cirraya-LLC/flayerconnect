@@ -2,6 +2,7 @@
 #include "mesh.hpp"
 #include "permit.hpp"
 #include "pool_files.hpp"
+#include "protect.hpp"
 
 #include <fcntl.h>
 #include <sys/file.h>
@@ -66,7 +67,8 @@ std::string graph(const fs::path& file) {
 }
 
 struct Profile {
-    std::string group, common, endpoints, entry, exit;
+    std::string group, common, endpoints;
+    DeploymentServices services;
     std::uint64_t days = 30;
     fs::path ca;
 };
@@ -84,8 +86,14 @@ Profile parse_profile(const std::string& raw) {
         std::vector<std::string> args;
         for (std::string v; words >> v;)
             args.push_back(v);
-        if (k != "rule" && k != "service" && k != "pool-source" && k != "uplink" && k != "limit" &&
-            k != "weight" && k != "capacity" && k != "cost" && k != "standby" && seen.contains(k))
+        if (p.services.add(k, args, line)) {
+            if (p.services.entry.size() > max_size || p.services.exit.size() > max_size)
+                throw Error("expanded services exceed the pool file limit");
+            seen.insert(k);
+            continue;
+        }
+        if (k != "pool-source" && k != "uplink" && k != "limit" && k != "weight" &&
+            k != "capacity" && k != "cost" && k != "standby" && seen.contains(k))
             throw Error("duplicate profile option");
         seen.insert(k);
         if (k == "group" && args.size() == 1 && valid_label(args[0]))
@@ -109,15 +117,8 @@ Profile parse_profile(const std::string& raw) {
         else if (k == "cipher" || k == "probe-ms" || k == "idle-probe-ms" || k == "standby" ||
                  k == "limit" || k == "weight" || k == "capacity" || k == "cost")
             p.endpoints += line + "\n";
-        else if (k == "service" && (args.size() == 2 || args.size() == 3)) {
-            const auto prefix =
-                args.size() == 2 ? std::string("service ") : "service " + args[0] + " ";
-            p.entry += prefix + args[args.size() - 2] + "\n";
-            p.exit += prefix + args.back() + "\n";
-        } else if (k == "rule" || k == "client-rtt-ms" || k == "access-bind" || k == "uplink")
-            p.entry += line + "\n";
-        else if (k == "target-source")
-            p.exit += line + "\n";
+        else if (k == "access-bind" || k == "uplink")
+            p.services.entry += line + "\n";
         else
             throw Error("invalid pool profile directive");
     }
@@ -183,7 +184,7 @@ struct Owner {
                        trust.issuer + "\nmeasure-key measure.key\n";
             if (endpoint) {
                 cfg += "key-file tunnel.key\n" + profile.endpoints +
-                       (client ? profile.entry : profile.exit);
+                       (client ? profile.services.entry : profile.services.exit);
                 create_private_file(dest / "tunnel.key", tunnel.bytes);
             } else
                 cfg += "self " + name + "\n";
@@ -201,6 +202,8 @@ struct Owner {
                 write_text(dest / "pool-ca.pem", pem);
             create_private_file(dest / "measure.key", measurement.bytes);
             write_text(dest / "initial.pool", doc.envelope);
+            if (cfg.size() > max_size)
+                throw Error("expanded node configuration exceeds the pool file limit");
             write_text(dest / "flayer.local.conf", cfg);
             (void)load_config(dest / "flayer.local.conf");
         }

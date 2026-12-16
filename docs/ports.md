@@ -68,7 +68,7 @@ port is zero. The two optional NAT fields above belong to the manifest only.
   of up to 256 ports. IDs may span 1 through 65535. For instance, ID 21
   above maps 18101 to 8101. `rule 20-21 127.0.0.1/32 auto all` applies to
   both IDs. The first matching rule wins. An unmatched client is denied.
-- `pair` and `protect` expand ranges before writing node configurations.
+- `pair`, `protect` and `pool init` expand ranges before writing node configurations.
   Use explicit IDs when editing the resulting files. Keep IDs consistent on
   both ends. A legacy unnumbered tunnel needs a coordinated restart on both
   ends to become numbered. Changing a live path's TCP direction also

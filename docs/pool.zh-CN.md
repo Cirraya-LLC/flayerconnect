@@ -87,6 +87,28 @@ flayer pool status owner/v1/entry
 
 要验证同一条 TCP 连接跨版本继续传输，可运行仓库里的 `python3 tests/publisher.py build/flayer`。它还覆盖 UDP 目标映射、替换同名节点的地址、续期和下线旧节点。
 
+## 多个业务共用订阅
+
+在第一次执行 `pool init` 前，可以把上例 `site.conf` 的 `service` 和 `rule` 两行替换为下面的设置。
+两项业务分别使用 18080、18081，主目标为 8080、8081，备用目标为 9080、9081。
+
+```text
+service 20 127.0.0.1:18080-18081 127.0.0.1:8080-8081
+rule 20-21 127.0.0.1/32 auto all
+backend 20 127.0.0.1:9080-9081
+rate 20-21 512 2048
+source-rate 20 128
+```
+
+[端口段](ports.zh-CN.md)与[限速](rates.zh-CN.md)按编号展开，每个服务独立计量。
+来源规则和 `source-rate` 只写入入口，[TCP 备用目标](backend.zh-CN.md)只写入出口。
+UDP 业务需要另建 UDP 池，使用 [`udp-pool`](udp-backend.zh-CN.md) 时在运行出口的机器上单独准备健康文件。
+每份展开后的节点配置最大 256 KiB。
+
+这些设置和业务密钥都留在私有节点目录。公开订阅只发布拓扑，后续 `stage` 和 `renew`
+不会向已安装的设备下发新端口、限速或后端。调整私有设置时单独部署相应节点配置，
+保留原有版本记录并先检查兼容性。发布目录里的原始模板和密钥有指纹校验，不能直接改写。
+
 ## 正式发布
 
 先决定需要几层、每层预留几个位置。将示例配置中的 `pool-source local` 换成管理员控制的稳定 HTTPS 地址，例如 `pool-source https://updates.example.org/home/latest.pool`，删除 `pool-interval 1`。正式环境重新生成私有目录。不要拿本机演练密钥上线。
