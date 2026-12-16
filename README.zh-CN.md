@@ -64,6 +64,7 @@ cmake --build out/native --parallel 2
 
 ## 使用指南
 
+- **项目全貌**　[功能清单与使用边界](docs/features.zh-CN.md) · [维护与交接](docs/maintaining.zh-CN.md)
 - **检查与集成**　[启动前检查](docs/doctor.zh-CN.md) · [JSON 和 Prometheus](docs/metrics.zh-CN.md) · [独立 C 选路库](docs/route-api.zh-CN.md) · [隧道协议](docs/protocol.zh-CN.md)
 - **参与项目**　[贡献指南](CONTRIBUTING.md) · [安全反馈](SECURITY.md) · [变更记录](CHANGELOG.md) · [路线图](docs/roadmap.md) · [源码发布](docs/releasing.md)
 - **开始使用**　[图形控制台](docs/panel.zh-CN.md) · [纯终端](docs/terminal.zh-CN.md) · [配置与运行](docs/guide.zh-CN.md)

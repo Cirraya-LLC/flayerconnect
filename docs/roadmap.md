@@ -1,6 +1,6 @@
 # Project scope and roadmap
 
-[English guide](usage.md) · [中文指南](../README.zh-CN.md) · [Contributing](../CONTRIBUTING.md)
+[English guide](usage.md) · [中文指南](../README.zh-CN.md) · [功能清单](features.zh-CN.md) · [Contributing](../CONTRIBUTING.md)
 
 FlayerConnect helps operators route TCP and UDP services through paths they
 control. Each endpoint keeps making local forwarding decisions when an

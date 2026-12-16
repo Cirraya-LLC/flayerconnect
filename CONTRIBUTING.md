@@ -26,6 +26,20 @@ and [C interface](include/flayer/route.h). Fixed mappings use
 share [session handling](panel/sessions.py) and the native command.
 The [protocol guide](docs/protocol.md) and its
 [test vectors](tests/wire_vectors.cpp) describe the endpoint format.
+The [maintainer guide in Chinese](docs/maintaining.zh-CN.md) traces a
+request through these modules and lists focused regression tests.
+
+## Keep a change easy to follow
+
+- Give each rule one owner. Both consoles should use the same action and
+  agree with native validation on valid, invalid and boundary inputs.
+- Make resource ownership visible. For a socket, timer, buffer or quota,
+  explain who releases it on cancellation, reload and shutdown.
+- Keep work bounded. Describe what happens when queues fill, feedback
+  stops or every permitted path is unavailable.
+- Prefer the smallest interface that a caller needs. When you add a public
+  behavior, document its entry point, failure behavior and recovery steps
+  in the [feature inventory](docs/features.zh-CN.md) and relevant guides.
 
 ## Make a change
 
