@@ -468,12 +468,9 @@ void apply_mesh(Config& cfg, std::shared_ptr<const Mesh> topology,
     const bool entry = cfg.role == Role::entry;
     cfg.self = entry ? "entry" : "exit";
     const auto& local = mesh.nodes.at(cfg.self).base;
-    for (const auto& [sid, service] : cfg.services) {
-        for (const auto& [name, node] : mesh.nodes)
-            if (service.address == node.base.address && node.base.port &&
-                service.port >= node.base.port && service.port <= node.base.port + mesh.slots)
-                throw Error("service overlaps mesh port range");
-    }
+    for (const auto& [name, node] : mesh.nodes)
+        if (cfg.overlaps_service(node.base, mesh.slots))
+            throw Error("service overlaps mesh port range");
     for (unsigned i = 0; i < mesh.slots; ++i) {
         const auto id = static_cast<PathId>(i + 1);
         const auto route = std::ranges::find_if(

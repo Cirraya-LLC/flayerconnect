@@ -2,6 +2,7 @@
 
 import contextlib
 import os
+import secrets
 import signal
 import socket
 import sys
@@ -37,20 +38,16 @@ def ep(port):
 
 
 def free_range(count):
-    # Hold both protocols for the whole block until the candidate is complete.
+    # Keep listeners below the usual ephemeral range. Otherwise an unrelated
+    # outbound connect can take port N+1 between this check and process start.
     for _ in range(64):
+        base = 16000 + secrets.randbelow(16001 - count)
         with contextlib.ExitStack() as stack:
-            first = stack.enter_context(socket.socket())
-            first.bind((LOCAL, 0))
-            base = first.getsockname()[1]
-            if base + count > 65536:
-                continue
             try:
                 for port in range(base, base + count):
                     for kind in (TCP, UDP):
-                        if port != base or kind != TCP:
-                            s = stack.enter_context(socket.socket(socket.AF_INET, kind))
-                            s.bind((LOCAL, port))
+                        s = stack.enter_context(socket.socket(socket.AF_INET, kind))
+                        s.bind((LOCAL, port))
             except OSError:
                 continue
             return base

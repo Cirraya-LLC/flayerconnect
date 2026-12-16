@@ -29,11 +29,11 @@ struct Plan {
     std::vector<Gateway> gateways;
 };
 
-unsigned integer(const std::string& s, unsigned high) {
+unsigned integer(std::string_view s, unsigned high) {
     unsigned value{};
     const auto [p, ec] = std::from_chars(s.data(), s.data() + s.size(), value);
     if (ec != std::errc{} || p != s.data() + s.size() || !value || value > high)
-        throw Error("invalid gateway ID or port");
+        throw Error("expected a positive integer up to " + std::to_string(high));
     return value;
 }
 
@@ -42,6 +42,55 @@ std::string endpoint(const Address& ip, unsigned port) {
     if (ip.is_v6())
         host = "[" + host + "]";
     return host + ":" + std::to_string(port);
+}
+
+// Expand only in the manifest. The wire format and the generated configs
+// keep explicit, stable IDs even if a range is later split or reordered.
+void add_ports(Lines& services, const std::vector<std::string>& args, bool backup) {
+    const bool numbered = args.size() == (backup ? 2u : 3u);
+    const unsigned first = numbered ? integer(args.front(), 65535) : 0;
+    const auto targets = parse_range(args.back());
+    const auto listeners = backup ? targets : parse_range(args[args.size() - 2]);
+    if (listeners.size() != targets.size())
+        throw Error("service listener and target ranges must have equal length");
+    if (!numbered && targets.size() > 1)
+        throw Error("port ranges require a starting service ID");
+    if (first + targets.size() - 1 > 65535)
+        throw Error("service ID range exceeds 65535");
+    for (unsigned i = 0; i < targets.size(); ++i) {
+        const auto id = numbered ? std::to_string(first + i) + " " : std::string{};
+        if (!backup)
+            services.first +=
+                "service " + id + endpoint(listeners.first.address, listeners.at(i).port) + "\n";
+        services.second += (backup ? "backend " : "service ") + id +
+                           endpoint(targets.first.address, targets.at(i).port) + "\n";
+    }
+}
+
+void add_rule(std::string& policy, const std::vector<std::string>& args, const std::string& line) {
+    if (args.size() != 4 || !args[0].contains('-')) {
+        policy += line + "\n";
+        return;
+    }
+    const std::string_view ids = args.front();
+    const auto dash = ids.find('-');
+    const auto first = integer(ids.substr(0, dash), 65535);
+    const auto last = integer(ids.substr(dash + 1), 65535);
+    if (last < first || last - first >= 256)
+        throw Error("rule range must be ascending and cover at most 256 services");
+    const auto suffix = " " + args[1] + " " + args[2] + " " + args[3] + "\n";
+    for (auto id = first; id <= last; ++id)
+        policy += "rule " + std::to_string(id) + suffix;
+}
+
+// A reverse path still has an entry and an exit. Only the outer TCP
+// connection changes direction. With NAT, each side can see a different peer.
+void add_reverse_path(Lines& paths, const std::vector<std::string>& args) {
+    const auto prefix = "reverse-path " + args[0] + " " + args[1] + " ";
+    const auto source = args.size() >= 5 ? endpoint(parse_ip(args[4]), 0) : args[3];
+    const auto& destination = args.size() == 6 ? args[5] : args[2];
+    paths.first += prefix + args[2] + " " + source + "\n";
+    paths.second += prefix + args[3] + " " + destination + "\n";
 }
 
 void parse_line(Plan& p, const std::string& line, Deployment layout) {
@@ -58,7 +107,10 @@ void parse_line(Plan& p, const std::string& line, Deployment layout) {
         const auto suffix = (v.size() == 5 ? " " + v[4] : "") + "\n";
         p.addresses.first += prefix + v[2] + " " + v[3] + suffix;
         p.addresses.second += prefix + v[3] + " " + v[2] + suffix;
-    } else if (paired && key == "ip-pool" && p.pool.empty() && v.size() == 1)
+    } else if (paired && key == "reverse-path" && v.size() >= 4 && v.size() <= 6 &&
+               valid_label(v[1]))
+        add_reverse_path(p.addresses, v);
+    else if (paired && key == "ip-pool" && p.pool.empty() && v.size() == 1)
         p.pool = "ip-pool " + v[0] + "\n";
     else if (paired && key == "target-source" && v.size() == 1 && p.target_source.empty())
         p.target_source = line + "\n";
@@ -72,13 +124,17 @@ void parse_line(Plan& p, const std::string& line, Deployment layout) {
         p.protocol = v[0];
     else if (key == "cipher" && v.size() == 1 && p.cipher.empty())
         p.cipher = "cipher " + std::string(cipher_name(parse_cipher(v[0]))) + "\n";
-    else if (key == "service" && (v.size() == 2 || v.size() == 3)) {
-        const auto prefix = v.size() == 3 ? "service " + v[0] + " " : std::string("service ");
-        p.services.first += prefix + v[v.size() - 2] + "\n";
-        p.services.second += prefix + v.back() + "\n";
-    } else if (key == "probe-ms" || key == "idle-probe-ms")
+    else if (key == "service" && (v.size() == 2 || v.size() == 3))
+        add_ports(p.services, v, false);
+    else if (key == "backend" && (v.size() == 1 || v.size() == 2))
+        add_ports(p.services, v, true);
+    else if (key == "connect-ms" || key == "backend-cooldown-ms")
+        p.services.second += line + "\n";
+    else if (key == "probe-ms" || key == "idle-probe-ms")
         p.probes += line + "\n";
-    else if (key == "rule" || key == "client-rtt-ms")
+    else if (key == "rule")
+        add_rule(p.policy, v, line);
+    else if (key == "client-rtt-ms")
         p.policy += line + "\n";
     else if (key == "standby" || key == "weight" || key == "limit" || key == "capacity" ||
              key == "cost")
@@ -116,21 +172,25 @@ std::vector<Pair> compile_pair(const Plan& p) {
     // be able to coexist on that host. Check for a path back to a listener.
     std::set<Endpoint> sockets;
     bool local = false;
-    for (const auto& l : entry.links) {
-        local |= l.bind.address == l.peer.address;
-        if (l.bind.port)
-            sockets.insert(l.bind);
+    for (std::size_t i = 0; i < entry.links.size(); ++i) {
+        const auto& bind = entry.links[i].bind;
+        local |= bind.address == exit.links[i].bind.address;
+        if (bind.port)
+            sockets.insert(bind);
     }
     for (const auto& l : exit.links)
         if (l.bind.port && !sockets.insert(l.bind).second)
             throw Error("tunnel paths overlap between endpoints");
     if (local) {
         std::set<Endpoint> listeners;
+        if (entry.protocol == entry.outer())
+            listeners = std::move(sockets);
         for (const auto& [id, address] : entry.services)
             listeners.insert(address);
-        for (const auto& [id, address] : exit.services)
+        exit.visit_services([&](ServiceId, const Endpoint& address) {
             if (listeners.contains(address))
                 throw Error("target points back to a local listener");
+        });
     }
     std::vector<Pair> out;
     out.push_back({"entry", "exit", std::move(result)});
@@ -182,17 +242,19 @@ std::vector<Pair> compile(const Plan& p) {
         std::istringstream inbound(pair.files.first), outbound(pair.files.second);
         const auto entry = read_config(inbound);
         const auto exit = read_config(outbound);
-        if (pair.entry != "access" || entry.protocol != Protocol::tcp)
+        if (pair.entry != "access")
             continue;
+        if (entry.protocol != Protocol::tcp)
+            listeners.clear();
         for (const auto& [id, address] : entry.services)
             add_listener(address);
-        for (const auto& [id, address] : exit.services) {
+        exit.visit_services([&](ServiceId, const Endpoint& address) {
             // Two separate machines may both use the same loopback service.
             if (address.address.is_loopback() && p.access != p.origin)
-                continue;
+                return;
             if (listeners.contains(address))
                 throw Error("target points back to a protected listener");
-        }
+        });
     }
     return out;
 }

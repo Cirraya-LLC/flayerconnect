@@ -1,3 +1,4 @@
+#include "backend.hpp"
 #include "forward.hpp"
 #include "kernel.hpp"
 #include "listeners.hpp"
@@ -31,6 +32,7 @@ struct Segment {
 struct Stream {
     Stream(Tcp::socket s, Route r) : socket(std::move(s)), route(std::move(r)) {}
     Tcp::socket socket;
+    BackendConnection backend;
     Address source;
     Route route;
     bool connected = false, closed = false, reading = false, writing = false;
@@ -101,6 +103,8 @@ public:
 
 private:
     void report_flows() const override {
+        for (const auto& [service, pool] : backends_)
+            pool.report(service);
         for (const auto& [id, f] : flows_) {
             report_route(f->route, f->source);
             if (entry() && f->client_rtt)
@@ -121,7 +125,7 @@ private:
     }
 
     void remap(const Config& next) override {
-        if (entry())
+        if (entry()) {
             replace_listeners(
                 listeners_, cfg_, next,
                 [this](const auto& address) { return std::make_shared<TcpListener>(io_, address); },
@@ -130,10 +134,21 @@ private:
                         accept(id, std::move(client), source);
                     };
                 });
+        } else {
+            std::map<ServiceId, BackendPool> pools;
+            for (const auto& [id, primary] : next.services) {
+                const auto old = backends_.find(id);
+                pools.try_emplace(id, old == backends_.end() ? nullptr : &old->second, primary,
+                                  next.backups_for(id), next.connect_timeout, next.backend_cooldown,
+                                  next.target_source);
+            }
+            backends_.swap(pools);
+        }
         for (auto it = flows_.begin(); it != flows_.end();) {
             auto f = (it++)->second;
             const auto& policy = f->route.policy;
             if (!next.services.contains(policy.service) ||
+                (!entry() && f->backend.stale(backends_.at(policy.service))) ||
                 (entry() && (next.services.at(policy.service) != cfg_.services.at(policy.service) ||
                              next.policy_for(f->source, policy.service) != policy)))
                 abort(f);
@@ -168,8 +183,8 @@ private:
             return;
         }
         Route route{message.flow, message.policy};
-        const auto target = cfg_.services.find(message.policy.service);
-        if (target == cfg_.services.end() || flows_.size() >= capacity) {
+        const auto pool = backends_.find(message.policy.service);
+        if (pool == backends_.end() || flows_.size() >= capacity || !allowed(message.policy)) {
             ++rejected_;
             select(route, Clock::now());
             send(route, Kind::reset, 0);
@@ -179,19 +194,8 @@ private:
         opened(message.policy.service);
         f->reply_on = path;
         flows_.emplace(message.flow, f);
-        if (cfg_.target_source) {
-            const Tcp::endpoint local(*cfg_.target_source, 0);
-            Error ec;
-            f->socket.open(local.protocol(), ec);
-            if (!ec)
-                f->socket.bind(local, ec);
-            if (ec)
-                return abort(f);
-        }
-        f->socket.async_connect(tcp_endpoint(target->second), [this, f](Error ec) {
-            if (f->closed)
-                return;
-            if (ec)
+        f->backend.start(f->socket, pool->second, [this, f](Error ec) {
+            if (ec || !allowed(f->route.policy))
                 return abort(f);
             f->connected = true;
             f->rx = 1; // OPEN
@@ -486,6 +490,7 @@ private:
     void close(const Ptr& f, bool complete) {
         closed(f->route.policy.service);
         f->closed = true;
+        f->backend.close();
         f->recovery.reset();
         f->reorder.reset();
         Error ignored;
@@ -557,6 +562,7 @@ private:
     }
 
     std::map<ServiceId, std::shared_ptr<TcpListener>> listeners_;
+    std::map<ServiceId, BackendPool> backends_;
     ReplayWindow opened_ids_;
     std::map<std::uint64_t, Ptr> flows_;
     std::map<std::uint64_t, Closed> closed_;

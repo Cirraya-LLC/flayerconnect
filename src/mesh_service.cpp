@@ -402,10 +402,8 @@ private:
         if (n.receiver != index(cfg_.self) || (n.type != offer && n.type != proof) ||
             conflicts(*cfg_.mesh, source))
             return false;
-        for (const auto& [id, service] : cfg_.services)
-            if (service.address == source.address && service.port >= source.port &&
-                service.port <= source.port + cfg_.mesh->slots)
-                return false;
+        if (cfg_.overlaps_service(source, cfg_.mesh->slots))
+            return false;
         for (const auto& name : neighbors_) {
             const auto& node = cfg_.mesh->nodes.at(name);
             if (!node.allowed || n.key != node.key || !node.allowed->matches(source.address))

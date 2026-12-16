@@ -99,7 +99,9 @@ if(FLAYER_HTTPS AND TARGET PkgConfig::CURL)
 endif()
 target_compile_options(flayer_core PRIVATE -Wall -Wextra -Wpedantic -Wconversion -Wshadow)
 
-add_executable(flayer src/main.cpp src/console.cpp src/transport.cpp src/listeners.cpp src/direct.cpp src/forward.cpp src/udp.cpp src/tcp.cpp src/mesh_service.cpp src/rendezvous.cpp)
+add_executable(flayer
+    src/main.cpp src/console.cpp src/transport.cpp src/listeners.cpp src/backend.cpp src/direct.cpp
+    src/forward.cpp src/udp.cpp src/tcp.cpp src/mesh_service.cpp src/rendezvous.cpp)
 target_link_libraries(flayer PRIVATE flayer_core)
 set_property(SOURCE src/main.cpp APPEND PROPERTY COMPILE_DEFINITIONS "FLAYER_VERSION=\"${PROJECT_VERSION}\"")
 target_sources(flayer PRIVATE src/kernel.cpp src/xdp.cpp src/dns.cpp src/doctor.cpp)
@@ -167,7 +169,11 @@ if(BUILD_TESTING)
         set_tests_properties(client_${protocol} client_economy_${protocol} gateway_economy_${protocol}
                              PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
     endforeach()
-    foreach(scenario IN ITEMS direct via panel menu relay ip_quality udp_startup tunnels quotas kernel xdp publisher subscriptions recovery path_cost drill quiet local_net loopback_lab auto_capacity dns edge_health metrics doctor quickstart)
+    foreach(scenario IN ITEMS
+            direct via panel menu relay ip_quality udp_startup tunnels quotas kernel xdp publisher
+            subscriptions recovery path_cost drill quiet local_net loopback_lab auto_capacity dns
+            edge_health metrics doctor quickstart service_ranges backend_pool
+            reverse_path)
         add_test(NAME ${scenario}
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/${scenario}.py"
                     "$<TARGET_FILE:flayer>")

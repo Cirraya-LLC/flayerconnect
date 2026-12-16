@@ -210,6 +210,8 @@ void Forwarder::reconfigure(Config&& next) {
         if (match == next.links.end() ||
             (match->bind != original.bind && (!cfg_.ip_pool || cfg_.permit)))
             throw std::runtime_error("path IDs and local binds require a restart");
+        if (match->reverse != original.reverse)
+            throw std::runtime_error("changing TCP connection direction requires a restart");
         if (match->bind != original.bind) {
             if (!assigned)
                 assigned = assigned_paths(next.links);

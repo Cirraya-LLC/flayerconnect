@@ -1,3 +1,4 @@
+#include "backend.hpp"
 #include "listeners.hpp"
 
 #include <asio/write.hpp>
@@ -32,17 +33,16 @@ using Binding = std::shared_ptr<Port>;
 
 struct Connection {
     Connection(Loop& io, Binding binding, const Address& peer, Tcp::socket socket)
-        : port(std::move(binding)), source(peer), client(std::move(socket)), target(io), timer(io) {
-    }
+        : port(std::move(binding)), source(peer), client(std::move(socket)), target(io) {}
     Binding port;
     Address source;
     Tcp::socket client, target;
-    asio::steady_timer timer;
+    BackendConnection backend;
     // Only the prefix returned by async_read_some is written. Avoid touching
     // both large buffers on connections that never finish dialing.
     alignas(64) std::array<Byte, 32768> request, response;
     int directions = 2;
-    bool connected = false, closed = false;
+    bool closed = false;
 };
 using Stream = std::shared_ptr<Connection>;
 
@@ -59,7 +59,7 @@ struct Association {
 using Datagram = std::shared_ptr<Association>;
 using ClientKey = std::pair<PortKey, Udp::endpoint>;
 
-// Direct port forwarding uses fixed targets only. Each TCP flow has one
+// Direct port forwarding uses configured targets only. Each TCP flow has one
 // outstanding write in each direction. UDP state is scoped to a listener.
 class Direct final : public Service {
 public:
@@ -83,6 +83,8 @@ public:
                       << " active=" << port->active << " opened=" << port->opened
                       << " up_bytes=" << port->up << " down_bytes=" << port->down
                       << " rejected=" << port->rejected << " errors=" << port->errors << '\n';
+            if (port->tcp)
+                backends_.at(key.second).report(key.second);
         }
         std::cout << "summary maps=" << ports_.size() << " tcp=" << streams_.size()
                   << " udp=" << datagrams_.size() << " opened=" << opened_
@@ -93,7 +95,14 @@ private:
     void install(DirectConfig next) {
         // No old socket or rule is changed until every new socket is bound.
         std::map<PortKey, Binding> staged;
+        std::map<Endpoint, BackendPool> pools;
         for (const auto& [key, rule] : next.mappings) {
+            if (key.first == Protocol::tcp) {
+                const auto prior = backends_.find(key.second);
+                pools.try_emplace(key.second, prior == backends_.end() ? nullptr : &prior->second,
+                                  rule.target, rule.backups, next.connect_timeout,
+                                  next.backend_cooldown);
+            }
             const auto old = ports_.find(key);
             if (old != ports_.end()) {
                 staged.emplace(key, old->second);
@@ -110,15 +119,16 @@ private:
             if (!staged.contains(key))
                 port->stop();
         ports_.swap(staged);
+        backends_.swap(pools);
         config_ = std::move(next);
 
-        // A new target applies only to new TCP connections. Removing a port
-        // or withdrawing access closes affected flows. No UDP replies from an
-        // old target may cross into a replacement mapping.
+        // Keep established streams on their current socket. A pending dial
+        // must not try a withdrawn backup. Access revocation closes both.
         for (auto it = streams_.begin(); it != streams_.end();) {
             const auto f = *it++;
             const auto rule = config_.mappings.find(f->port->key);
-            if (rule == config_.mappings.end() || !rule->second.allows(f->source))
+            if (rule == config_.mappings.end() || !rule->second.allows(f->source) ||
+                f->backend.stale(backends_.at(f->port->key.second)))
                 close(f);
         }
         for (auto it = datagrams_.begin(); it != datagrams_.end();) {
@@ -167,16 +177,7 @@ private:
         auto f = std::make_shared<Connection>(io_, port, source, std::move(socket));
         streams_.insert(f);
         opened(port);
-        f->timer.expires_after(config_.connect_timeout);
-        f->timer.async_wait([this, f](Error ec) {
-            if (!ec && !f->closed && !f->connected)
-                close(f, true);
-        });
-        f->target.async_connect(tcp_endpoint(rule.target), [this, f](Error ec) {
-            if (f->closed)
-                return;
-            f->connected = !ec;
-            f->timer.cancel();
+        f->backend.start(f->target, backends_.at(port->key.second), [this, f](Error ec) {
             if (!ec)
                 f->client.set_option(Tcp::no_delay(true), ec);
             if (!ec)
@@ -221,7 +222,7 @@ private:
         if (failed)
             error(f->port);
         f->closed = true;
-        f->timer.cancel();
+        f->backend.close();
         Error ignored;
         f->client.close(ignored);
         f->target.close(ignored);
@@ -313,6 +314,7 @@ private:
     asio::steady_timer timer_;
     DirectConfig config_;
     std::map<PortKey, Binding> ports_;
+    std::map<Endpoint, BackendPool> backends_;
     std::set<Stream> streams_;
     std::map<ClientKey, Datagram> datagrams_;
     std::uint64_t opened_ = 0, rejected_ = 0, errors_ = 0;

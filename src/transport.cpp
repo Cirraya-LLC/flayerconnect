@@ -195,7 +195,7 @@ public:
     TcpLink(Loop& io, const Config& config, const Link& link, Receiver receiver)
         : io_(io), link_(link), receiver_(std::move(receiver)),
           timeout_(std::max(Millis{3000}, config.interval * 8)),
-          listener_(config.role == Role::exit), pooled_(config.ip_pool.has_value()) {
+          listener_(!link.dials_tcp(config.role)), pooled_(config.ip_pool.has_value()) {
         if (listener_ && !pooled_) {
             acceptor_ = Tcp::acceptor(io_, tcp_endpoint(link.bind));
             accept();
@@ -228,7 +228,7 @@ public:
         std::shared_ptr<Tcp::acceptor> next;
         if (active && listener_)
             next = std::make_shared<Tcp::acceptor>(io_, tcp_endpoint(endpoint));
-        // The entry always dials from an ephemeral port. Validate the
+        // Outbound connections use an ephemeral port. Validate the
         // interface here, and let maintain() choose a fresh port on connect.
         if (active && !listener_) {
             Tcp::socket trial(io_, tcp_endpoint(endpoint).protocol());

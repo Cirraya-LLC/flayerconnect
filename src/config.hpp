@@ -27,6 +27,15 @@ struct Endpoint {
     }
 };
 
+struct PortRange {
+    Endpoint first;
+    unsigned last;
+    unsigned size() const { return last - first.port + 1; }
+    Endpoint at(unsigned offset) const {
+        return {first.address, static_cast<unsigned short>(first.port + offset)};
+    }
+};
+
 enum class Role : std::uint8_t { entry, exit, relay, forward, transit, rendezvous };
 std::string_view role_name(Role role);
 enum class KernelMode : std::uint8_t { off, automatic, required };
@@ -43,6 +52,8 @@ struct Link {
     std::optional<std::uint64_t> tx_limit = std::nullopt;
     bool available = true;
     std::string device{};
+    bool reverse = false;
+    bool dials_tcp(Role role) const { return (role == Role::entry) != reverse; }
 };
 struct Uplink {
     std::string device;
@@ -63,11 +74,13 @@ using PortKey = std::pair<Protocol, Endpoint>;
 struct Mapping {
     Endpoint target;
     std::vector<Source> sources;
+    std::vector<Endpoint> backups{};
     bool allows(const Address& address) const;
 };
 struct DirectConfig {
     std::map<PortKey, Mapping> mappings;
     Millis connect_timeout{10000};
+    Millis backend_cooldown{5000};
     Millis udp_idle{60000};
     std::size_t max_flows = 512;
 };
@@ -123,6 +136,23 @@ struct Config {
     DirectConfig direct;
     // Service 0 is reserved for the original, unnumbered single-port format.
     std::map<ServiceId, Endpoint> services;
+    std::map<ServiceId, std::vector<Endpoint>> backups;
+    Millis connect_timeout{30000};
+    Millis backend_cooldown{5000};
+    std::span<const Endpoint> backups_for(ServiceId id) const {
+        const auto it = backups.find(id);
+        if (it == backups.end())
+            return {};
+        return it->second;
+    }
+    template <class Visitor> void visit_services(Visitor visit) const {
+        for (const auto& [id, primary] : services) {
+            visit(id, primary);
+            for (const auto& backup : backups_for(id))
+                visit(id, backup);
+        }
+    }
+    bool overlaps_service(const Endpoint& base, unsigned slots) const;
     std::filesystem::path key;
     std::optional<PermitFile> permit;
     Millis interval{250};
@@ -146,6 +176,7 @@ struct Config {
 
 Address parse_ip(std::string_view text);
 Endpoint parse_endpoint(std::string_view text);
+PortRange parse_range(std::string_view text);
 Source parse_source(const std::string& network);
 Config read_config(std::istream& input, const std::filesystem::path& root = {});
 Config load_config(const std::filesystem::path& path);

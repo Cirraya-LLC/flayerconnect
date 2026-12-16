@@ -84,6 +84,10 @@ Endpoint parse_endpoint(std::string_view text) {
     if (ip.is_v6() != brackets || ip.is_multicast() || (ip.is_v6() && ip.to_v6().is_v4_mapped()) ||
         (ip.is_v4() && ip.to_v4() == asio::ip::address_v4::broadcast()))
         throw Error("expected a unicast IP with brackets for IPv6");
+    // A numeric zone on e.g. ::1 can compare unequal in Asio but resolve to
+    // the very same listener in the kernel, bypassing loop detection.
+    if (brackets && host.contains('%') && (!ip.to_v6().is_link_local() || !ip.to_v6().scope_id()))
+        throw Error("an IPv6 zone requires a link-local address and a valid interface scope");
     return {ip, static_cast<unsigned short>(number(text.substr(colon + 1), 0, 65535))};
 }
 
@@ -110,15 +114,7 @@ bool points_to_self(const Endpoint& local, const Endpoint& other) {
            (local.address.is_unspecified() && other.address.is_loopback());
 }
 
-// Only fixed mappings accept a range, never a relay, peer or service address.
-struct PortRange {
-    Endpoint first;
-    unsigned last;
-    unsigned size() const { return last - first.port + 1; }
-    Endpoint at(unsigned offset) const {
-        return {first.address, static_cast<unsigned short>(first.port + offset)};
-    }
-};
+} // namespace
 
 PortRange parse_range(std::string_view text) {
     const auto colon = text.rfind(':');
@@ -130,6 +126,7 @@ PortRange parse_range(std::string_view text) {
     return {start, end};
 }
 
+namespace {
 void add_map(DirectConfig& c, std::string_view protocol, std::string_view local,
              std::string_view target, std::string_view cidrs) {
     const auto from = parse_range(local);
@@ -174,21 +171,51 @@ void add_map(DirectConfig& c, std::string_view protocol, std::string_view local,
         throw Error("expected tcp, udp or both");
 }
 
+void add_backup(std::vector<Endpoint>& backups, const Endpoint& target) {
+    if (!target.port || target.address.is_unspecified())
+        throw Error("backend requires a specific target address and port");
+    if (backups.size() >= 7)
+        throw Error("at most eight TCP targets including the primary");
+    if (std::ranges::find(backups, target) != backups.end())
+        throw Error("duplicate backend target");
+    backups.push_back(target);
+}
+
 void check_maps(const DirectConfig& c) {
     if (c.mappings.empty())
         throw Error("forward requires at least one map");
-    std::set<PortKey> done;
-    for (auto first = c.mappings.begin(); first != c.mappings.end(); ++first) {
-        std::set<PortKey> chain;
-        auto current = first;
-        const auto protocol = current->first.first;
-        while (current != c.mappings.end() && !done.contains(current->first)) {
-            if (!chain.insert(current->first).second)
-                throw Error("cycle in port mappings");
-            current = c.mappings.find({protocol, current->second.target});
-        }
-        done.merge(chain);
+
+    // Include every possible failover edge. Remove roots iteratively so even a
+    // long acyclic chain of mapped ports cannot exhaust the call stack.
+    std::map<PortKey, std::size_t> incoming;
+    for (const auto& [key, mapping] : c.mappings)
+        incoming.emplace(key, 0);
+    const auto edges = [&](const PortKey& key, auto visit) {
+        const auto& mapping = c.mappings.at(key);
+        const auto follow = [&](const Endpoint& address) {
+            const auto it = incoming.find({key.first, address});
+            if (it != incoming.end())
+                visit(*it);
+        };
+        follow(mapping.target);
+        for (const auto& backup : mapping.backups)
+            follow(backup);
+    };
+    for (const auto& [key, count] : incoming)
+        edges(key, [](auto& next) { ++next.second; });
+    std::vector<PortKey> roots;
+    for (const auto& [key, count] : incoming)
+        if (!count)
+            roots.push_back(key);
+    for (std::size_t i = 0; i < roots.size(); ++i) {
+        const auto key = roots[i];
+        edges(key, [&](auto& next) {
+            if (!--next.second)
+                roots.push_back(next.first);
+        });
     }
+    if (roots.size() != incoming.size())
+        throw Error("cycle in port mappings");
 }
 } // namespace
 
@@ -204,6 +231,19 @@ bool Mapping::allows(const Address& address) const {
     if (sources.empty())
         return address.is_loopback();
     return std::ranges::any_of(sources, [&](const Source& s) { return s.matches(address); });
+}
+
+bool Config::overlaps_service(const Endpoint& base, unsigned slots) const {
+    if (!base.port)
+        return false;
+    const auto matches = [&](const Endpoint& target) {
+        return target.address == base.address && target.port >= base.port &&
+               target.port <= base.port + slots;
+    };
+    for (const auto& [id, primary] : services)
+        if (matches(primary) || std::ranges::any_of(backups_for(id), matches))
+            return true;
+    return false;
 }
 
 Mask parse_paths(std::string_view list) {
@@ -263,6 +303,7 @@ Mask Config::mask() const {
 
 Config read_config(std::istream& input, const std::filesystem::path& root) {
     Config c;
+    std::map<Endpoint, std::vector<Endpoint>> map_backups;
     Mask standby = 0;
     std::map<PathId, unsigned> weights, capacities, costs;
     std::map<PathId, std::uint64_t> limits;
@@ -280,11 +321,11 @@ Config read_config(std::istream& input, const std::filesystem::path& root) {
             args.push_back(s);
         try {
             const auto count = args.size();
-            if (key != "path" && key != "via" && key != "punch" && key != "limit" &&
-                key != "uplink" && key != "quota" && key != "weight" && key != "carrier" &&
-                key != "capacity" && key != "cost" && key != "carrier-file" && key != "rule" &&
-                key != "service" && key != "map" && key != "pool-source" &&
-                !fields.insert(key).second)
+            if (key != "path" && key != "reverse-path" && key != "via" && key != "punch" &&
+                key != "limit" && key != "uplink" && key != "quota" && key != "weight" &&
+                key != "carrier" && key != "capacity" && key != "cost" && key != "carrier-file" &&
+                key != "rule" && key != "service" && key != "map" && key != "backend" &&
+                key != "pool-source" && !fields.insert(key).second)
                 throw Error("repeated option");
             if (key == "kernel" && count == 1) {
                 if (args[0] == "auto")
@@ -338,6 +379,14 @@ Config read_config(std::istream& input, const std::filesystem::path& root) {
                 pool.ca = (root / args[0]).lexically_normal();
             } else if (key == "map" && (count == 3 || count == 4)) {
                 add_map(c.direct, args[0], args[1], args[2], count == 4 ? args[3] : "");
+            } else if (key == "backend" && (count == 1 || count == 2)) {
+                const auto target = parse_endpoint(args.back());
+                if (count == 2 && args[0].contains(':'))
+                    add_backup(map_backups[parse_endpoint(args[0])], target);
+                else {
+                    const ServiceId id = count == 1 ? 0 : number<ServiceId>(args[0], 1, 65535);
+                    add_backup(c.backups[id], target);
+                }
             } else if (key == "carrier-file" && count == 1) {
                 c.carrier_files.emplace_back(args[0]);
             } else if (key == "carrier" && count == 3) {
@@ -376,12 +425,13 @@ Config read_config(std::istream& input, const std::filesystem::path& root) {
                 const auto value = number<unsigned>(args[1], key == "cost" ? 0u : 1u, high);
                 if (!values.emplace(number<PathId>(args[0], 1, max_paths), value).second)
                     throw Error("duplicate " + key);
-            } else if (key == "path" && count >= 4 && count <= 6) {
+            } else if ((key == "path" || key == "reverse-path") && count >= 4 && count <= 6) {
                 const auto id = static_cast<PathId>(number(args[0], 1, max_paths));
                 if (bit(id) & c.mask())
                     throw Error("duplicate path id");
                 const unsigned cost = count >= 5 ? number(args[4], 0, 60000) : 0;
                 Link link{{id, args[1], cost}, parse_endpoint(args[2]), parse_endpoint(args[3])};
+                link.reverse = key == "reverse-path";
                 if (count == 6)
                     link.tx_limit = number<std::uint64_t>(args[5], 0, UINT64_MAX);
                 c.links.push_back(std::move(link));
@@ -424,7 +474,9 @@ Config read_config(std::istream& input, const std::filesystem::path& root) {
             else if (key == "role" && args[0] == "forward")
                 c.role = Role::forward;
             else if (key == "connect-ms")
-                c.direct.connect_timeout = Millis{number(args[0], 50, 60000)};
+                c.connect_timeout = Millis{number(args[0], 50, 60000)};
+            else if (key == "backend-cooldown-ms")
+                c.backend_cooldown = Millis{number(args[0], 50, 600000)};
             else if (key == "udp-idle-ms")
                 c.direct.udp_idle = Millis{number(args[0], 100, 86400000)};
             else if (key == "max-flows")
@@ -473,6 +525,33 @@ Config read_config(std::istream& input, const std::filesystem::path& root) {
     }
     if (input.bad())
         throw Error("reading config failed");
+    if (fields.contains("backend-cooldown-ms") && c.backups.empty() && map_backups.empty())
+        throw Error("backend-cooldown-ms requires a backend");
+    if (!map_backups.empty() && c.role != Role::forward)
+        throw Error("backend LISTEN TARGET requires role forward");
+    for (auto& [listener, backups] : map_backups) {
+        const auto it = c.direct.mappings.find({Protocol::tcp, listener});
+        if (it == c.direct.mappings.end())
+            throw Error("backend requires an existing TCP map listener");
+        if (std::ranges::find(backups, it->second.target) != backups.end())
+            throw Error("backend duplicates the primary target");
+        it->second.backups = std::move(backups);
+    }
+    if (!c.backups.empty() && (c.role != Role::exit || c.protocol != Protocol::tcp))
+        throw Error("backend [ID] TARGET requires a TCP exit");
+    for (const auto& [id, backups] : c.backups) {
+        const auto it = c.services.find(id);
+        if (it == c.services.end())
+            throw Error("backend refers to an unknown service");
+        if (std::ranges::find(backups, it->second) != backups.end())
+            throw Error("backend duplicates the primary target");
+    }
+    if (c.role == Role::exit && c.protocol == Protocol::tcp) {
+        if (c.connect_timeout > Millis{30000})
+            throw Error("TCP exit connect-ms cannot exceed the 30000 ms stall limit");
+        if (!fields.erase("connect-ms") && !c.backups.empty())
+            c.connect_timeout = Millis{10000};
+    }
     c.standby_mask = standby;
     if (c.pinned_ip && !c.ip_pool)
         throw Error("pin requires an ip-pool");
@@ -569,7 +648,8 @@ Config read_config(std::istream& input, const std::filesystem::path& root) {
             if (other != id && uplink.source == peer.source && uplink.device != peer.device)
                 throw Error("one source IP cannot be pinned to multiple devices");
         auto it = std::ranges::find_if(c.links, [id](const Link& l) { return l.path.id == id; });
-        if (it == c.links.end() || it->bind.address.is_v4() != uplink.source.is_v4() ||
+        if (it == c.links.end() || it->reverse ||
+            it->bind.address.is_v4() != uplink.source.is_v4() ||
             (!c.mesh && it->bind.address != uplink.source))
             throw Error("uplink must match a configured path and local source");
         it->device = uplink.device;
@@ -632,9 +712,13 @@ Config read_config(std::istream& input, const std::filesystem::path& root) {
     const auto direct_fields =
         fields.count("connect-ms") + fields.count("udp-idle-ms") + fields.count("max-flows");
     if (c.role == Role::forward) {
-        if (fields.size() != direct_fields + 1 || !c.services.empty() || !c.links.empty() ||
-            !c.rules.empty())
-            throw Error("forward accepts only map, connect-ms, udp-idle-ms and max-flows");
+        if (fields.size() != direct_fields + fields.count("backend-cooldown-ms") + 1 ||
+            !c.services.empty() || !c.links.empty() || !c.rules.empty())
+            throw Error("forward accepts only map, backend, backend-cooldown-ms, connect-ms, "
+                        "udp-idle-ms and max-flows");
+        if (fields.contains("connect-ms"))
+            c.direct.connect_timeout = c.connect_timeout;
+        c.direct.backend_cooldown = c.backend_cooldown;
         check_maps(c.direct);
         return c;
     }
@@ -672,16 +756,17 @@ Config read_config(std::istream& input, const std::filesystem::path& root) {
         throw Error("use either one unnumbered service or consistently numbered services");
     const bool entry = c.role == Role::entry;
     std::set<Endpoint> listeners;
-    for (const auto& [id, address] : c.services) {
+    c.visit_services([&](ServiceId, const Endpoint& address) {
         if (c.target_source && c.target_source->is_v4() != address.address.is_v4())
             throw Error("target-source must match every target address family");
         if (entry && !listeners.insert(address).second)
             throw Error("services cannot share an entry listener");
         for (const auto& l : c.links)
             if (c.outer() == c.protocol &&
-                (points_to_self(l.bind, address) || (entry && points_to_self(address, l.peer))))
+                (points_to_self(l.bind, address) ||
+                 ((entry || l.reverse) && points_to_self(address, l.peer))))
                 throw Error("a path conflicts with a service");
-    }
+    });
     if ((c.role == Role::entry && c.rules.empty()) || (c.role == Role::exit && !c.rules.empty()))
         throw Error("rules are required on entry and forbidden on exit");
     if (standby & ~c.mask())
@@ -712,10 +797,12 @@ Config read_config(std::istream& input, const std::filesystem::path& root) {
                 l.bind.address.is_v4() == other.bind.address.is_v4() &&
                 (l.bind.address == other.bind.address || l.bind.address.is_unspecified()))
                 throw Error("paths cannot share a local listening socket");
+        if (l.reverse && (!tcp || l.bind.address.is_unspecified()))
+            throw Error("reverse-path requires TCP transport and an explicit local IP");
+        const bool dial = l.dials_tcp(c.role);
         if (l.bind.address.is_v4() != l.peer.address.is_v4() || l.peer.address.is_unspecified() ||
-            (l.bind.port == 0) != (tcp && entry) || (l.peer.port == 0) != (tcp && !entry))
-            throw Error("bad path endpoints: TCP entry bind / exit peer use port 0, all other "
-                        "ports are fixed");
+            (l.bind.port == 0) != (tcp && dial) || (l.peer.port == 0) != (tcp && !dial))
+            throw Error("bad path endpoints: only the TCP dialer uses port 0");
     }
     for (const auto& r : c.rules) {
         if (r.policy.service && !c.services.contains(r.policy.service))
