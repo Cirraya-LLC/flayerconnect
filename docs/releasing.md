@@ -97,6 +97,12 @@ Run the [relay endurance check](soak.md) separately from tests that meter
 loopback traffic. Collect the per-protocol JSON, machine configuration and
 cycle count. Check failures before deleting the temporary build directory.
 
+The [flow limit test](../tests/flow_limits.py) fills 128 TCP connections and
+512 UDP mappings in separate runs. It checks rejection of one more client,
+survival of a relay failure and reuse of the slot released by a service
+removal. It skips when the soft file descriptor limit is below 600. Record
+that gap before drawing conclusions about supported capacity.
+
 ## CI and manual artifacts
 
 The [CI workflow](../.github/workflows/ci.yml) runs on pull requests, pushes

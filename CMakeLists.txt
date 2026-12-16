@@ -175,13 +175,14 @@ if(BUILD_TESTING)
             direct via panel menu relay ip_quality udp_startup tunnels quotas kernel xdp publisher
             subscriptions recovery path_cost drill quiet local_net loopback_lab auto_capacity dns
             edge_health metrics doctor quickstart service_ranges tunnel_services backend_pool service_ops
-            reverse_path service_rates udp_backend)
+            reverse_path service_rates udp_backend flow_limits)
         add_test(NAME ${scenario}
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/${scenario}.py"
                     "$<TARGET_FILE:flayer>")
         set_tests_properties(${scenario} PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
     endforeach()
     set_tests_properties(service_ops tunnel_services PROPERTIES TIMEOUT 90)
+    set_tests_properties(flow_limits PROPERTIES SKIP_RETURN_CODE 77)
     if(FLAYER_HAVE_BPF)
         # The system may only provide a versioned clang executable.
         set_tests_properties(xdp PROPERTIES ENVIRONMENT "BPF_CLANG=${BPF_CLANG}")
