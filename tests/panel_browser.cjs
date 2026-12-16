@@ -9,6 +9,105 @@ const assert = require("node:assert/strict");
 const os = require("node:os");
 const fs = require("node:fs/promises");
 const net = require("node:net");
+
+async function listen(server) {
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  return server.address().port;
+}
+
+async function unusedPorts() {
+  const a = net.createServer(),
+    b = net.createServer();
+  try {
+    // Allocate both ports before releasing either of them.
+    return [await listen(a), await listen(b)];
+  } finally {
+    for (const server of [a, b]) if (server.listening) server.close();
+  }
+}
+
+async function exchange(socket, text) {
+  socket.write(text);
+  const [data] = await once(socket, "data");
+  assert.equal(data.toString(), text);
+}
+
+async function checkLiveServices(page, view, ready, checkWidth, widths, dest, echo) {
+  await view("services");
+  await page.locator('[data-command="tunnel-services"]').click();
+  await page.waitForSelector("#service-catalog[open]");
+  await ready();
+  const selected = () => page.inputValue("#service-list");
+  const count = (n) =>
+    page.waitForFunction(
+      (size) => document.querySelectorAll("#service-list option").length === size,
+      n,
+    );
+  const apply = async () => {
+    await page.locator("#service-apply").click();
+    await page.locator("#dialog[open] #confirm").click();
+    await ready();
+  };
+  await count(1);
+  const first = await selected();
+  assert(await page.locator("#service-remove").isDisabled());
+  await page.locator("#service-add").click();
+  const [port, offline] = await unusedPorts();
+  await page.fill("#s-port", String(port));
+  await page.fill("#s-destination", String(offline));
+  await page.fill("#s-sources", "127.0.0.1/32");
+  await page.selectOption("#s-policy", "best");
+  await page.fill("#s-allowed", "2");
+  await page.locator("#service-options-name").click();
+  await page.fill("#service-upload", "200");
+  await page.fill("#service-download", "300");
+  await page.fill("#service-source_rate", "100");
+  await page.fill("#service-backups", "127.0.0.1:" + dest);
+  for (const width of [320, 390, 768, 1280]) await checkWidth(width);
+  await apply();
+  await count(2);
+  await echo("first after add");
+  const second = await selected();
+  assert(second && second !== first);
+  assert((await page.innerText("#service-detail")).includes("127.0.0.1:" + dest));
+
+  // Only the backup answers on this service. A rate edit keeps both flows.
+  const peer = net.createConnection(port, "127.0.0.1");
+  try {
+    peer.setTimeout(15000, () => peer.destroy(new Error("backup echo timed out")));
+    await once(peer, "connect");
+    await exchange(peer, "backup");
+    for (const width of widths) await checkWidth(width);
+    await checkWidth(1280);
+    await page.locator("#service-list").press("Enter");
+    assert.equal(await page.inputValue("#s-policy"), "best");
+    assert.equal(await page.inputValue("#s-allowed"), "2");
+    assert.equal(await page.inputValue("#service-upload"), "200");
+    await page.fill("#service-upload", "220");
+    await page.fill("#service-source_rate", "");
+    await apply();
+    await page.waitForFunction(() =>
+      document.querySelector("#service-detail").textContent.includes("220"),
+    );
+    await echo("first after edit");
+    await exchange(peer, "backup after edit");
+    assert.equal(await selected(), second);
+    await page.locator("#service-remove").click();
+    await page.locator("#dialog[open] #confirm").click();
+    await ready();
+    await count(1);
+    assert.equal(await selected(), first);
+    assert(await page.locator("#service-remove").isDisabled());
+    await echo("first after removal");
+  } finally {
+    peer.destroy();
+  }
+  await page.locator("#service-catalog [data-dismiss]").click();
+  await view("paths");
+  await page.waitForSelector("#ip-options");
+}
+
 async function verify(demo, root) {
   const executable = process.argv[2] || "build/flayer";
   const app = spawn(
@@ -367,11 +466,6 @@ async function verify(demo, root) {
       await capture("saved");
       const server = net.createServer((s) => s.pipe(s));
       const openPort = net.createServer();
-      const listen = async (s) => {
-        s.listen(0, "127.0.0.1");
-        await once(s, "listening");
-        return s.address().port;
-      };
       const port = await listen(openPort),
         dest = await listen(server);
       openPort.close();
@@ -494,6 +588,8 @@ async function verify(demo, root) {
         await page.waitForSelector("#dialog[open]");
         await page.locator("#dialog button[value=no]").click();
         await ready();
+        assert(!(await page.locator("#t-numbered").isChecked()));
+        await page.locator("#t-numbered").check();
         await page.selectOption("#t-cipher", "xchacha20-poly1305");
         await page.keyboard.press("Control+Enter");
         await page.waitForSelector("#ip-options");
@@ -512,12 +608,9 @@ async function verify(demo, root) {
         try {
           live.setTimeout(15000, () => live.destroy(new Error("tunnel timed out")));
           await once(live, "connect");
-          async function echo(value) {
-            live.write(value);
-            const [data] = await once(live, "data");
-            assert.equal(data.toString(), value);
-          }
+          const echo = (text) => exchange(live, text);
           await echo("before");
+          await checkLiveServices(page, view, ready, checkWidth, widths, dest, echo);
           await language("en");
           await visible("本机双路 · Entry");
           await click("Show IPs");
@@ -633,7 +726,7 @@ async function verify(demo, root) {
       "OK",
       demo
         ? "two gateways, live path editing, topology, samples and keyboard"
-        : "saved mappings, default encryption, bilingual policies, live hints, same TCP flow, reopen",
+        : "saved mappings, encrypted services, backup, rate edit, removal, same TCP flow, reopen",
       "12 widths, no external requests",
     );
   } finally {
