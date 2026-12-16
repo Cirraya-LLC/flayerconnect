@@ -233,18 +233,6 @@ void Forwarder::reconfigure(Config&& next) {
     flush_usage();
     remap(next);
     quotas_ = std::move(quotas);
-    // The exit may be waiting for its first authenticated return path.
-    // Never deliver a queued datagram to a replacement service or pool.
-    if (!early_.empty()) {
-        if (cfg_.quotas != next.quotas || cfg_.udp_pools != next.udp_pools)
-            clear_early();
-        else
-            rejected_ += std::erase_if(early_, [&](const Early& item) {
-                const auto id = item.frame.policy.service;
-                return !cfg_.services.contains(id) || !next.services.contains(id) ||
-                       cfg_.services.at(id) != next.services.at(id);
-            });
-    }
     for (std::size_t i = 0; i < paths_.size(); ++i) {
         const auto& link = next.links[i];
         if (rebind[i])
@@ -352,8 +340,9 @@ void Forwarder::down(std::size_t i) {
     rank_dirty_ = true;
 }
 
-bool Forwarder::any_live() const {
-    return std::ranges::any_of(paths_, [](const Path& p) { return p.live; });
+bool Forwarder::any_live(Mask paths) const {
+    return std::ranges::any_of(paths_,
+                               [paths](const Path& p) { return p.live && (paths & bit(p.id)); });
 }
 
 void Forwarder::wake_probes() {
@@ -550,8 +539,6 @@ void Forwarder::heartbeat() {
     if (peer_paused_ && now >= peer_resume_)
         peer_pause(0, now);
     notify_peer(now);
-    if (!early_.empty())
-        drain_early(now);
     if (active_since_tick_) {
         quiet_after_ = now + std::clamp(cfg_.interval * 8, Millis{1000}, Millis{5000});
         active_since_tick_ = false;
@@ -559,7 +546,7 @@ void Forwarder::heartbeat() {
     // An open shell or an idle UDP mapping need not keep sending probes
     // at the busy rate. Never sleep through queued traffic or a handshake.
     const bool idle = cfg_.idle_interval > cfg_.interval && !warmup_probes_ && !suspect_ &&
-                      early_.empty() && (!has_flows() || (now >= quiet_after_ && can_idle()));
+                      (!has_flows() || (now >= quiet_after_ && can_idle()));
     if (idle_ != idle) {
         idle_ = idle;
         std::cout << "probe-mode " << (idle ? "idle" : "active")
@@ -689,31 +676,6 @@ void Forwarder::probe(Time now) {
     }
 }
 
-void Forwarder::clear_early() {
-    rejected_ += early_.size();
-    early_.clear();
-}
-
-void Forwarder::drain_early(Time now) {
-    Mask live = 0;
-    for (const auto& path : paths_)
-        if (path.live)
-            live |= bit(path.id);
-    std::vector<Early> pending;
-    pending.swap(early_);
-    for (auto& item : pending) {
-        auto& frame = item.frame;
-        if (now >= item.deadline || (remote_ && *remote_ != frame.source)) {
-            ++rejected_;
-            continue;
-        }
-        if (!remote_ || !(live & enabled_ & frame.policy.allowed))
-            early_.push_back(std::move(item));
-        else
-            receive(std::move(frame), item.path);
-    }
-}
-
 bool Forwarder::incoming(std::size_t i, std::span<const Byte> packet) {
     check_expiry();
     auto& path = paths_[i];
@@ -783,10 +745,10 @@ bool Forwarder::incoming(std::size_t i, std::span<const Byte> packet) {
                 next_notice_ = {};
             remote_ = f->source;
             pinned_through_ = ping_;
-            if (!live)
+            if (!live) {
                 std::cout << "path-up id=" << +path.id << " rtt_ms=" << path.rtt_ms << '\n';
-            if (!early_.empty())
-                drain_early(Clock::now());
+                path_ready(*remote_);
+            }
         }
         return true;
     }
@@ -796,23 +758,9 @@ bool Forwarder::incoming(std::size_t i, std::span<const Byte> packet) {
         ++rejected_;
         return true;
     }
-    // A fast entry may have received our authenticated pong before our own
-    // probe reached it. Only hold authenticated UDP for this fresh local
-    // epoch. A matching pong is still required before any target is opened.
-    if (!entry() &&
-        (f->kind == Kind::datagram || f->kind == Kind::datagram_receipt ||
-         (cfg_.protocol == Protocol::udp && f->kind == Kind::handoff)) &&
-        (!remote_ || (cfg_.ip_pool && !path.live))) {
-        const auto now = Clock::now();
-        if (early_.size() < startup_limit)
-            early_.push_back({now + startup_wait, std::move(*f), path.id});
-        else
-            ++rejected_;
-        if (remote_)
-            drain_early(now);
-        return true;
-    }
-    if (!remote_) {
+    // Only UDP payloads at the exit may wait for the first return path.
+    // The datagram handler accounts for their serials before queuing them.
+    if (!remote_ && (entry() || cfg_.protocol != Protocol::udp || f->kind == Kind::receipt)) {
         ++rejected_;
         return true;
     }

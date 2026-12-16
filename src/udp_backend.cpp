@@ -12,6 +12,10 @@ struct UdpTarget {
     std::uint64_t until{}, opened{}, active{}, withdrawn{};
 };
 
+const Endpoint& UdpBinding::destination(const Endpoint& primary) const {
+    return target_ ? target_->address : primary;
+}
+
 bool UdpBinding::expired() const {
     return target_ && target_->until <= unix_seconds();
 }
@@ -89,7 +93,8 @@ void UdpBackends::refresh(bool reconcile) {
             file.states = nullptr;
         }
     }
-    bool lost = false;
+    const auto now = unix_seconds();
+    bool expired = false, lost = false;
     for (const auto& [path, file] : files_) {
         // A status file may first appear after startup. Check actual file
         // identities before admitting either alias, with no extra syscalls.
@@ -98,12 +103,15 @@ void UdpBackends::refresh(bool reconcile) {
             return &other != &file && other.states && file.snapshot.same_file(other.snapshot);
         });
         const auto* states = ambiguous ? nullptr : file.states;
-        const auto now = unix_seconds();
         for (const auto& target : file.targets) {
             // A delayed timer or reload may see a fresh publication after
-            // the previous lease expired. Close old sockets before renewal.
-            if (target->active && target->until <= now)
+            // the previous lease expired. Retire old bindings before renewal,
+            // including queued requests that do not own a socket yet.
+            const auto previous = target->until;
+            if (!expired && previous && previous <= now) {
                 withdraw_();
+                expired = true; // The callback checks all bindings at once.
+            }
             target->until = 0;
             if (states) {
                 const auto row = states->find(target->name);
@@ -111,7 +119,7 @@ void UdpBackends::refresh(bool reconcile) {
                     row->second.until - now <= 3600)
                     target->until = row->second.until;
             }
-            lost |= target->active && !target->until;
+            lost |= previous > now && !target->until;
         }
     }
     if (reconcile && lost)
@@ -123,20 +131,18 @@ void UdpBackends::refresh(bool reconcile) {
     });
 }
 
-bool UdpBackends::select(const UdpPoolKey& key, UdpBinding& binding, Endpoint& destination) const {
-    if (pools_.empty())
-        return true;
+std::optional<UdpBinding> UdpBackends::select(const UdpPoolKey& key) const {
     const auto pool = pools_.find(key);
     if (pool == pools_.end())
-        return true;
+        return UdpBinding{};
     const auto now = unix_seconds();
     for (const auto& target : pool->second)
         if (target->until > now) {
+            UdpBinding binding;
             binding.target_ = target;
-            destination = target->address;
-            return true;
+            return binding;
         }
-    return false;
+    return std::nullopt;
 }
 
 bool UdpBackends::keep(const UdpPoolKey& key, const UdpBinding& binding, bool same_primary) const {

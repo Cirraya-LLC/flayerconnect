@@ -253,12 +253,12 @@ private:
         if (!f) {
             if (full())
                 return reject(port);
-            auto target = rule.target;
-            UdpBinding binding;
-            if (!udp_backends_.select(port->key.second, binding, target))
+            auto binding = udp_backends_.select(port->key.second);
+            if (!binding)
                 return reject(port);
+            const auto& target = binding->destination(rule.target);
             f = std::make_shared<Association>(io_, port, client, target);
-            f->backend = std::move(binding);
+            f->backend = std::move(*binding);
             const auto dest = udp_endpoint(target);
             f->socket.open(dest.protocol(), ec);
             if (!ec)

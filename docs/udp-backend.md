@@ -76,6 +76,19 @@ To gate a single target, omit every `NAME=TARGET` field.
   Omit spaces, `#`, colons and control bytes. Prefix a numeric filename with
   `./`. Each process supports up to 256 pools and 16 distinct status files.
 
+### Requests during startup
+
+While the two directions finish pairing, the entry and exit can each hold
+up to 64 datagrams for at most one second. The exit records the request
+serial and the eligible destination before waiting. It opens the application
+socket only after confirming a return path to the same entry process.
+
+Editing another service's pool leaves the request queued. If the destination
+changes, loses eligibility or has no valid health record, the exit discards
+the request. A late copy of a discarded request cannot deliver it after
+recovery. This applies to datagrams the exit has already seen. A packet
+that first arrives after a change uses the current configuration.
+
 ## Publish health
 
 The [DNS health format](dns.zh-CN.md) uses one record per line.
@@ -148,4 +161,6 @@ restarts. Reload rejects changing an existing name's destination within
 the same file. Restore the previous configuration and reload to roll back.
 Removing the directive restores unconditional forwarding to the primary.
 
-Run `python3 tests/udp_backend.py build/flayer` for isolated loopback tests.
+Run `python3 tests/udp_backend.py build/flayer` for backend tests and
+`python3 tests/udp_startup.py build/flayer` for pairing and delayed delivery.
+Both use loopback.

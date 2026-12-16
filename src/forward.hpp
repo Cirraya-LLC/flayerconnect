@@ -43,6 +43,9 @@ public:
 
 protected:
     virtual void receive(Frame, PathId) = 0;
+    virtual void clear_early() {}
+    virtual void path_ready(const Epoch&) {}
+    bool any_live(Mask paths = ~Mask{}) const;
     virtual void tick(Time) = 0;
     virtual bool has_flows() const = 0;
     virtual bool can_idle() const = 0;
@@ -85,11 +88,6 @@ protected:
     bool has_budget(const Policy& policy) const {
         return (policy.allowed & enabled_ & ~paused_ & ~peer_paused_) != 0;
     }
-    // A brief race between the two directions of the initial handshake must
-    // not create an unbounded queue or deliver very late real-time traffic.
-    static constexpr std::size_t startup_limit = 64;
-    static constexpr Millis startup_wait{1000};
-
     Loop& io_;
     Config cfg_;
     PayloadRates rates_;
@@ -112,9 +110,6 @@ private:
     bool claim(std::size_t i, std::size_t tx, std::size_t rx);
     void heartbeat();
     void probe(Time now);
-    void drain_early(Time now);
-    void clear_early();
-    bool any_live() const;
     void wake_probes();
     bool incoming(std::size_t index, std::span<const Byte> packet);
     void down(std::size_t index);
@@ -151,12 +146,6 @@ private:
     Mask enabled_ = 0;
     Epoch local_ = random_epoch();
     std::optional<Epoch> remote_;
-    struct Early {
-        Time deadline;
-        Frame frame;
-        PathId path;
-    };
-    std::vector<Early> early_;
     std::uint64_t pinned_through_ = 0;
     Time next_wake_{};
     Time next_interfaces_{};
