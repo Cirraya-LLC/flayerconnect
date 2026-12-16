@@ -19,6 +19,39 @@ const policyNotes = localLabels({
   duplicate: "持续双发会增加流量。",
   stripe: "按设置的权重在多条线路上分配流量。",
 });
+// The first row and additional rows use the same optional settings control.
+const serviceOptions = ["upload", "download", "source_rate", "backups"];
+function showServiceOptions(container, protocol, row) {
+  const options = byId("service-options");
+  byId(container).append(options);
+  for (const key of serviceOptions) byId("service-" + key).value = row?.[key] || "";
+  options.open = serviceOptions.some((key) => row?.[key]);
+  const hide = protocol !== "tcp" && !row?.backups;
+  put("service-options-name", hide ? tr("服务限速 (KiB/s)") : tr("限速与 TCP 备用目标"));
+  hidden("service-backup-label", hide);
+  hidden("service-backup-note", hide);
+}
+function readServiceOptions(includeEmpty = false) {
+  const values = {};
+  for (const key of serviceOptions) {
+    const text = byId("service-" + key).value.trim();
+    if (text || includeEmpty) values[key] = text;
+  }
+  return values;
+}
+function serviceDetails(row) {
+  const lines = [];
+  const limit = (key) => {
+    if (key === "source_rate" && row.id != null && !row.listen) return "—";
+    return Number(row[key]) ? row[key] : tr("不限");
+  };
+  if (["upload", "download", "source_rate"].some((key) => Number(row[key])))
+    lines.push(
+      tr`KiB/s　上传 ${limit("upload")}　下载 ${limit("download")}　每个来源 IP 上传 ${limit("source_rate")}`,
+    );
+  if (row.backups) lines.push(tr("TCP 备用目标") + "　" + row.backups);
+  return lines;
+}
 function tunnelEditor() {
   const t = (name) => byId("t-" + name);
   const ip = (name) => byId("ip-" + name);
@@ -38,7 +71,7 @@ function tunnelEditor() {
     "capacity",
     "cost",
   ];
-  const basic = ["listen", "port", "target", "destination", "protocol", "cipher", "policy", "pin"];
+  const basic = ["listen", "port", "target", "destination", "policy"];
   const blank = (host) => ({
     entry: host,
     exit: host,
@@ -52,19 +85,33 @@ function tunnelEditor() {
   });
   const local = (host) => host === "::1" || /^127\./.test(host);
   const uses = localLabels({ auto: "自动", standby: "备用", off: "排除" });
-  const defaults = () => ({ sources: "", probe: "250", idle: "10000" });
+  const defaults = () => ({ sources: "", allowed: "", probe: "250", idle: "10000" });
   let paths = [blank("127.0.0.1")],
     options = defaults(),
+    firstSettings = {},
     index = 0,
     savedInfo;
+  const services = serviceEditor(() => paths.length, task, details);
   const onHost = () =>
     paths.filter((p) => p.use !== "off").every((p) => local(p.entry) && local(p.exit));
   const exposed = () =>
     onHost() &&
     t("cipher").value !== "none" &&
-    ["listen", "target"].some((id) => t(id).value.trim() && !local(t(id).value.trim()));
+    ([
+      t("listen").value,
+      t("target").value,
+      ...services.extras.flatMap((row) => [row.listen, row.target]),
+    ].some((ip) => ip.trim() && !local(ip.trim())) ||
+      [firstSettings, ...services.extras].some((row) =>
+        row.backups
+          ?.split(",")
+          .some((item) => item.trim() && !local(item.trim()) && !item.trim().startsWith("[::1]:")),
+      ));
   const scopeNotice = () => tr("两端都在本机，跨机传输的应用数据不受隧道加密保护。请检查 IP 池。");
   function details() {
+    const first = serviceDetails(firstSettings);
+    hidden("t-first-detail", !first.length);
+    put("t-first-detail", first.join("\n"));
     put("t-policy-note", policyNotes[t("policy").value]);
     const clear = t("cipher").value === "none";
     t("protection").classList.toggle("warn", clear);
@@ -136,7 +183,9 @@ function tunnelEditor() {
     put("ip-error", message);
   }
   for (const close of document.querySelectorAll("button[data-dismiss]"))
-    close.addEventListener("click", () => close.closest("dialog").close());
+    close.addEventListener("click", () => {
+      if (!busy) close.closest("dialog").close();
+    });
   const selectedIndex = () => Math.max(0, list.selectedIndex);
   t("add").onclick = () => edit(paths.length);
   t("modify").onclick = () => edit(selectedIndex());
@@ -150,6 +199,13 @@ function tunnelEditor() {
   t("remove").onclick = () => {
     if (paths.length <= 1) return;
     const i = selectedIndex();
+    if (
+      [options, ...services.extras].some(
+        ({ allowed }) =>
+          allowed && allowed !== "all" && allowed.split(",").some((id) => Number(id) >= i + 1),
+      )
+    )
+      return warn("移除后线路编号会变化，请先调整服务允许的线路编号。");
     let pin = Number(t("pin").value);
     paths.splice(i, 1);
     if (pin === i + 1) pin = 0;
@@ -226,6 +282,7 @@ function tunnelEditor() {
   };
   t("more").onclick = () => {
     for (const key in options) t(key).value = options[key];
+    showServiceOptions("t-service-options", t("protocol").value, firstSettings);
     t("idle").setCustomValidity("");
     advanced.showModal();
   };
@@ -238,6 +295,8 @@ function tunnelEditor() {
       return;
     }
     for (const key in options) options[key] = t(key).value.trim();
+    firstSettings = readServiceOptions();
+    details();
     advanced.close();
   };
   t("side").onchange = details;
@@ -307,6 +366,10 @@ function tunnelEditor() {
       await launch(savedInfo, byId("stored-side").value);
     });
   };
+  byId("stored-services").onclick = () => {
+    stored.close();
+    services.show(savedInfo.name);
+  };
   for (const id of ["open", "show"]) {
     t(id).onclick = () =>
       task(async () => {
@@ -317,12 +380,18 @@ function tunnelEditor() {
   form.onsubmit = (event) => {
     event.preventDefault();
     task(async () => {
-      const values = { ...options, paths: paths.map((p) => ({ ...p })) };
-      for (const key of basic) values[key] = t(key).value.trim();
+      const { sources, allowed, probe, idle } = options;
+      const values = { probe, idle, paths: paths.map((p) => ({ ...p })) };
+      for (const key of ["protocol", "cipher", "pin"]) values[key] = t(key).value;
+      const first = { ...firstSettings, sources, allowed };
+      for (const key of basic) first[key] = t(key).value.trim();
+      if (t("numbered").checked || services.extras.length)
+        values.services = [first, ...services.extras];
+      else Object.assign(values, first);
       if (values.cipher === "none" && !(await permitPlain())) return;
       if (exposed() && !(await ask(tr("仅加密本机回环段？"), scopeNotice(), tr("继续创建"))))
         return;
-      const name = t("name").value.trim() || values.protocol + "-" + values.port;
+      const name = t("name").value.trim() || values.protocol + "-" + first.port;
       const side = t("side").value;
       const info = await api("action", {
         action: "tunnel-create",
@@ -346,6 +415,7 @@ function tunnelEditor() {
   };
   draw();
   return {
+    services: services.show,
     replace(item, id, node) {
       const modal = byId("replace-dialog");
       const localField = byId("replace-local");
@@ -385,12 +455,15 @@ function tunnelEditor() {
       localField.select();
     },
     localize() {
+      services.draw();
       draw(Math.max(0, list.selectedIndex));
     },
     reset() {
       form.reset();
       options = defaults();
+      firstSettings = {};
       paths = [blank("127.0.0.1")];
+      services.reset();
       draw(0, "0");
       t("port").focus();
     },
@@ -405,6 +478,244 @@ function tunnelEditor() {
         names.map((n) => [n, n]),
         names.includes(t("saved").value) ? t("saved").value : names[0] || "",
       );
+    },
+  };
+}
+
+// Only explicit inspection fetches saved addresses. The native endpoint files
+// remain the source of truth, including IDs that survive a live removal.
+function serviceEditor(pathCount, task, onChange) {
+  const t = (key) => byId("t-" + key);
+  const field = (key) => byId("s-" + key);
+  const editor = byId("service-editor");
+  const catalog = byId("service-catalog");
+  const list = byId("service-list");
+  const filter = byId("service-filter");
+  const draft = t("service-list");
+  const keys = ["listen", "port", "target", "destination", "sources", "policy", "allowed"];
+  const extras = [];
+  let index,
+    info,
+    editingId,
+    keepNumbered = false;
+  const address = (ip, port) =>
+    ip ? (ip.includes(":") && !ip.startsWith("[") ? "[" + ip + "]" : ip) + ":" + port : "—";
+  const title = (row) =>
+    address(row.listen, row.port) + " → " + address(row.target, row.destination);
+  const policy = (source, mode, allowed) => {
+    const paths = !allowed || allowed === "all" ? tr("全部") : allowed;
+    return tr`${modes[mode]}　来源 ${source || tr("仅本机回环")}　线路 ${paths}`;
+  };
+  function describe(row) {
+    if (!row) return "";
+    const lines = [title(row)];
+    if (row.policy) lines.push(policy(row.sources, row.policy, row.allowed));
+    else if (row.rules?.length) lines.push(...row.rules.map((rule) => policy(...rule)));
+    else if (row.rules) lines.push(tr("没有匹配的来源规则。"));
+    return [...lines, ...serviceDetails(row)].join("\n");
+  }
+  function numbered() {
+    const required = extras.length > 0 || t("port").value.includes("-");
+    t("numbered").disabled = required;
+    t("numbered").checked = required || keepNumbered;
+  }
+  t("numbered").onchange = () => {
+    keepNumbered = t("numbered").checked;
+  };
+  t("port").oninput = numbered;
+  draft.onchange = () => put("t-service-detail", describe(extras[draft.selectedIndex]));
+  function draw(chosen = Math.max(0, draft.selectedIndex)) {
+    numbered();
+    hidden("t-extra", !extras.length);
+    put("t-policy-label", extras.length ? tr("第一行选路策略") : tr("选路策略"));
+    setOptions(
+      draft,
+      extras.map((row, i) => [String(i), title(row) + "　" + modes[row.policy]]),
+      String(chosen),
+    );
+    draft.onchange();
+    onChange();
+  }
+  function edit(i, saved = false) {
+    if (busy) return;
+    index = i;
+    const row = saved ? info.services[i] : extras[i];
+    editingId = saved ? row?.id : null;
+    const protocol = saved ? info.protocol : t("protocol").value;
+    showServiceOptions("s-service-options", protocol, row);
+    const label = editingId ? tr`编辑服务 ${editingId}` : row ? tr("编辑服务") : tr("添加服务");
+    put("service-editor-title", protocol.toUpperCase() + " · " + label);
+    for (const key of ["port", "destination"])
+      field(key).pattern = editingId ? "[0-9]{1,5}" : "[0-9]{1,5}(-[0-9]{1,5})?";
+    put(
+      "service-port-help",
+      editingId
+        ? tr("修改时保留编号，每个编号只对应一个端口。")
+        : tr("可填单个端口或等长范围，例如 18080-18082 → 8080-8082，最多 256 个端口。"),
+    );
+    const ids = saved ? info.paths : Array.from({ length: pathCount() }, (_, id) => id + 1);
+    put("service-paths", tr("可选编号 ") + ids.join(", "));
+    setOptions(field("policy"), Object.entries(modes), row?.policy || "auto");
+    const defaults = { listen: "127.0.0.1", target: "127.0.0.1", policy: "auto" };
+    for (const key of keys) field(key).value = row ? row[key] : defaults[key] || "";
+    field("policy").onchange();
+    put("service-editor-error", "");
+    put("service-apply", saved ? tr("保存并启用") : tr("确定"));
+    editor.showModal();
+    field("port").focus();
+  }
+  field("policy").onchange = () => put("service-policy-note", policyNotes[field("policy").value]);
+  t("add-service").onclick = () => edit(extras.length);
+  t("edit-service").onclick = draft.ondblclick = () => edit(draft.selectedIndex);
+  t("remove-service").onclick = () => {
+    const selected = draft.selectedIndex;
+    extras.splice(selected, 1);
+    draw(Math.max(0, Math.min(selected, extras.length - 1)));
+  };
+  const selected = () => info.services.findIndex((row) => String(row.id) === list.value);
+  list.onchange = () => {
+    const row = info.services[selected()];
+    byId("service-edit").disabled = !row?.policy;
+    byId("service-remove").disabled = !row || info.services.length === 1;
+    const manual = info.revisions && row && !row.policy;
+    put(
+      "service-detail",
+      row
+        ? describe(row) + (manual ? "\n" + tr("此服务有手工来源规则，请用原生配置修改。") : "")
+        : tr("没有匹配的服务。"),
+    );
+  };
+  function filterServices(last = false) {
+    const query = filter.value.trim().toLowerCase();
+    const options = info.services
+      .map((row) => [String(row.id), (row.id || tr("默认")) + "　" + title(row)])
+      .filter(([, label]) => label.toLowerCase().includes(query));
+    const chosen = last ? options.at(-1) : options.find(([id]) => id === list.value) || options[0];
+    setOptions(list, options, chosen?.[0] || "");
+    list.onchange();
+  }
+  filter.oninput = () => filterServices();
+  async function load(name, last = false) {
+    info = await api("action", { action: "tunnel-services", name });
+    put(
+      "service-title",
+      [name, info.protocol.toUpperCase(), cipherLabels[info.cipher]].join(" · "),
+    );
+    filter.value = "";
+    filter.hidden = info.services.length <= 8;
+    filterServices(last);
+    hidden("service-edit", !info.revisions);
+    hidden("service-add", !info.revisions);
+    hidden("service-remove", !info.revisions);
+    byId("service-add").disabled = info.services.length >= 256;
+    put(
+      "service-note",
+      info.revisions
+        ? tr("本机两端逐端更新。移除服务会中断该端口的连接。")
+        : info.numbered
+          ? tr("在线增删需在同一控制台打开两端，且每条来源规则都须指定服务编号。")
+          : tr("未编号的单服务隧道不能在线增删。请在新建时勾选编号服务。"),
+    );
+    put("service-error", "");
+    if (!catalog.open) catalog.showModal();
+  }
+  function serviceTask(fn) {
+    task(async () => {
+      try {
+        await fn();
+      } catch (error) {
+        put(editor.open ? "service-editor-error" : "service-error", error.message);
+      }
+    });
+  }
+  async function update(action, change) {
+    const { name, revisions } = info;
+    await api("action", { action, name, revisions, ...change });
+    editor.close();
+    report(tr("服务端口已更新"));
+    await refresh();
+    await load(name, action === "tunnel-add");
+  }
+  byId("service-add").onclick = () => edit(info.services.length, true);
+  byId("service-edit").onclick = list.ondblclick = () => {
+    const i = selected();
+    if (info.revisions && info.services[i]?.policy) edit(i, true);
+  };
+  list.onkeydown = (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      byId("service-edit").onclick();
+    }
+  };
+  byId("service-refresh").onclick = () => serviceTask(() => load(info.name));
+  byId("service-remove").onclick = () =>
+    serviceTask(async () => {
+      const id = list.value;
+      if (
+        await ask(
+          tr`移除服务 ${id}？`,
+          tr("此端口的连接将中断，其他服务继续运行。"),
+          tr("移除服务"),
+        )
+      )
+        await update("tunnel-remove", { id, confirm: true });
+    });
+  byId("service-form").onsubmit = (event) => {
+    event.preventDefault();
+    serviceTask(async () => {
+      const service = {
+        ...readServiceOptions(Boolean(editingId)),
+        ...Object.fromEntries(keys.map((key) => [key, field(key).value.trim()])),
+      };
+      if (catalog.open) {
+        const reason =
+          info.cipher === "none"
+            ? tr("明文内容可被读取，仍校验报文完整性。")
+            : tr("加密范围为入口到出口。应用两侧沿用原协议。");
+        const notice = [describe(service), reason];
+        if (editingId)
+          notice.push(
+            tr("仅修改限速会保留原连接。更换监听、来源、策略或目标时，受影响的连接可能中断。"),
+          );
+        const question = editingId
+          ? tr`在本机两端更新服务 ${editingId}？`
+          : tr("在本机两端立即启用？");
+        if (!(await ask(question, notice.join("\n"), tr("保存并启用")))) return;
+        if (editingId) await update("tunnel-edit", { id: editingId, service, confirm: true });
+        else await update("tunnel-add", { service });
+        return;
+      }
+      await api("action", {
+        action: "tunnel-check-row",
+        protocol: t("protocol").value,
+        paths: pathCount(),
+        service,
+      });
+      extras[index] = service;
+      draw(index);
+      editor.close();
+    });
+  };
+  for (const modal of [editor, catalog]) {
+    modal.addEventListener("cancel", (event) => {
+      if (busy) event.preventDefault();
+    });
+  }
+  editor.onclose = () => byId("service-form").reset();
+  catalog.onclose = () => {
+    info = null;
+    filter.value = "";
+    setOptions(list, [], "");
+    put("service-detail", "");
+  };
+  return {
+    extras,
+    show: (name) => task(() => load(name)),
+    draw,
+    reset() {
+      extras.length = 0;
+      keepNumbered = false;
+      draw();
     },
   };
 }

@@ -226,6 +226,28 @@ def ranges(binary, root):
         web.command("stop", "range")
 
 
+def target_status(binary, root):
+    with contextlib.ExitStack() as stack:
+        port = free_range(3)
+        cfg = root / "status.conf"
+        cfg.write_text(
+            f"role forward\nmap both {LOCAL}:{port} {LOCAL}:{port + 1}\n"
+            f"backend {LOCAL}:{port} {LOCAL}:{port + 2}\n"
+            f"udp-pool {LOCAL}:{port} targets.status east west={LOCAL}:{port + 2}\n"
+        )
+        health = root / "targets.status"
+        health.write_text(f"west up {int(time.time()) + 120}\n")
+        health.chmod(0o600)
+        ui = Menu(stack, binary, f"ports={cfg}")
+        ui.wait("回车刷新")
+        ui.send("r", 2, 0)
+        ui.wait("TCP 目标（1 为主目标）")
+        ui.wait("UDP 目标（1 为主目标）")
+        ui.wait("目标 1  暂不可用")
+        ui.wait("目标 2  可接收新映射")
+        ui.finish()
+
+
 def demo(binary):
     with contextlib.ExitStack() as stack:
         ui = Menu(stack, binary, "--demo")
@@ -560,6 +582,7 @@ if __name__ == "__main__":
         base = Path(folder)
         direct(binary, base)
         ranges(binary, base / "ranges")
+        target_status(binary, base)
         print("TCP, UDP, cancellation, shared sessions, signals OK")
         demo(binary)
         print("gateway failure and live edits OK")

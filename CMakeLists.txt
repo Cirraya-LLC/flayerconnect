@@ -174,14 +174,14 @@ if(BUILD_TESTING)
     foreach(scenario IN ITEMS
             direct via panel menu relay ip_quality udp_startup tunnels quotas kernel xdp publisher
             subscriptions recovery path_cost drill quiet local_net loopback_lab auto_capacity dns
-            edge_health metrics doctor quickstart service_ranges backend_pool service_ops
+            edge_health metrics doctor quickstart service_ranges tunnel_services backend_pool service_ops
             reverse_path service_rates udp_backend)
         add_test(NAME ${scenario}
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/${scenario}.py"
                     "$<TARGET_FILE:flayer>")
         set_tests_properties(${scenario} PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
     endforeach()
-    set_tests_properties(service_ops PROPERTIES TIMEOUT 90)
+    set_tests_properties(service_ops tunnel_services PROPERTIES TIMEOUT 90)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         flayer_test(users)
         add_test(NAME affinity
@@ -206,7 +206,7 @@ install(TARGETS flayer RUNTIME DESTINATION bin)
 foreach(resource IN ITEMS
     tools/edge_health.py tools/metrics.py tools/service.py
     panel/budget.py panel/control.py panel/demo.py panel/diagnostics.py panel/experiment.py panel/monitor.py panel/network.py
-    panel/sessions.py panel/tunnels.py panel/run.py panel/terminal.py panel/translations.py
+    panel/sessions.py panel/service_rows.py panel/tunnels.py panel/run.py panel/terminal.py panel/translations.py
     panel/i18n.js panel/app.js panel/budget.js panel/subscriptions.js panel/tunnels.js panel/style.css panel/index.html assets/icon.svg)
     configure_file("${resource}" "share/flayer/${resource}" COPYONLY)
     get_filename_component(folder "${resource}" DIRECTORY)

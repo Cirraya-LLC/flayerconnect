@@ -8,9 +8,10 @@ import stat
 import subprocess
 import tempfile
 
+import service_rows
 from budget import FILENAME
 from monitor import PATH_HINTS, Problem, number, path_hints, rows
-from sessions import PARAMETERS, endpoint, mapping, session_name
+from sessions import endpoint, session_name
 
 DEFAULT_CIPHER = "xchacha20-poly1305"
 CIPHERS = {
@@ -20,18 +21,6 @@ CIPHERS = {
     "none": "明文，仅认证",
 }
 SIDES = {"entry": "入口", "exit": "出口"}
-MODE = {
-    "auto": "自动智能",
-    "game": "游戏优先",
-    "bandwidth": "极速带宽",
-    "stable": "极致稳定",
-    "cost": "最低成本",
-    "best": "优选",
-    "adaptive": "自适应",
-    "duplicate": "双发",
-    "stripe": "分流",
-    "economy": "省流补发",
-}
 FIELDS = {"entry", "exit", "port", "entry_port", "weight", "use", "domain", *PATH_HINTS}
 # Only adjacent private key and quota files are allowed in a saved tunnel.
 DIRECTIVES = {
@@ -51,6 +40,9 @@ DIRECTIVES = {
     "idle-probe-ms",
     "rule",
     "service",
+    "rate",
+    "source-rate",
+    "backend",
 }
 
 
@@ -183,19 +175,23 @@ def loopback_port(host, protocol, taken):
 
 
 def manifest(values, hardware, plaintext):
-    if not isinstance(values, dict) or not PARAMETERS <= values.keys() <= PARAMETERS | {
-        "cipher",
-        "policy",
-        "paths",
-        "pin",
-        "probe",
-        "idle",
-    }:
+    common = {"protocol", "cipher", "paths", "pin", "probe", "idle"}
+    if not isinstance(values, dict) or "protocol" not in values:
         raise Problem("请填写隧道两端的端口和地址")
-    app = mapping({k: values[k] for k in PARAMETERS}, tunnel=True)
-    protocol = app["protocol"]
-    if protocol == "both":
-        raise Problem("每个隧道选择一个应用协议")
+    protocol = values["protocol"]
+    paths = values.get("paths")
+    if not isinstance(paths, list) or not 1 <= len(paths) <= 32:
+        raise Problem("IP 池需要 1 到 32 条线路")
+    fields = values.keys() - common
+    if fields == {"services"}:
+        rows = values["services"]
+    elif service_rows.REQUIRED <= fields <= service_rows.FIELDS:
+        rows = [{key: values[key] for key in fields}]
+    else:
+        raise Problem("请填写隧道两端的端口和地址")
+    services = service_rows.expand(rows, protocol, set(range(1, len(paths) + 1)))
+    if "services" not in values and len(services) == 1:
+        services[0]["id"] = 0
     cipher = values.get("cipher", DEFAULT_CIPHER)
     if not isinstance(cipher, str) or cipher not in CIPHERS:
         raise Problem("请选择支持的流量保护方式")
@@ -203,27 +199,22 @@ def manifest(values, hardware, plaintext):
         raise Problem("本机不支持 AES-256-GCM，请使用默认加密")
     if cipher == "none" and plaintext is not True:
         raise Problem("关闭加密后内容可被读取，需要明确确认")
-    policy = values.get("policy", "auto")
-    if not isinstance(policy, str) or policy not in MODE:
-        raise Problem("请指定选路策略")
     probe = number(str(values.get("probe", "250")), 50, 5000)
     idle = number(str(values.get("idle", "10000")), probe, 60000)
-    source = app["sources"] or (
-        "127.0.0.0/8" if ":" not in app["listen"] else "::1/128"
-    )
     lines = [
         f"protocol {protocol}",
         f"cipher {cipher}",
-        f"service {endpoint(app['listen'], app['port'])} {endpoint(app['target'], app['destination'])}",
+        *service_rows.directives(services),
         f"probe-ms {probe}",
         f"idle-probe-ms {idle}",
-        *(f"rule {cidr} {policy} all" for cidr in source.split(",")),
     ]
-    paths = values.get("paths")
-    if not isinstance(paths, list) or not 1 <= len(paths) <= 32:
-        raise Problem("IP 池需要 1 到 32 条线路")
     pool, standby = [], []
-    taken = {int(app["port"]), int(app["destination"])}
+    taken = {int(s[k]) for s in services for k in ("port", "destination")}
+    taken.update(
+        int(address.rsplit(":", 1)[1])
+        for row in services
+        for address in service_rows.backups(row)
+    )
     for row in paths:
         if isinstance(row, dict):
             for field in ("port", "entry_port"):
@@ -283,7 +274,10 @@ def manifest(values, hardware, plaintext):
         if pin not in pool:
             raise Problem("只能固定到已启用的线路")
         lines.append("pin " + pin)
-    return "\n".join(lines) + "\n"
+    text = "\n".join(lines) + "\n"
+    # Neither generated endpoint may exceed the saved-config read limit.
+    service_rows.check_size(text.encode() + b"role entry\nkey-file tunnel.key\n")
+    return text
 
 
 def private(item, *, directory=False):
@@ -297,7 +291,7 @@ def private(item, *, directory=False):
             and (
                 not stat.S_ISREG(info.st_mode)
                 or info.st_nlink != 1
-                or info.st_size > 65536
+                or info.st_size > service_rows.MAX_CONFIG
             )
         )
     ):
@@ -322,32 +316,12 @@ def read_endpoint(root, side):
     if (
         parsed.get("role") != [[side]]
         or parsed.get("key-file") != [["tunnel.key"]]
-        or len(parsed.get("service", [])) != 1
-        or len(parsed["service"][0]) != 1
+        or not parsed.get("service")
         or not parsed.get("ip-pool")
         or not parsed.get("path")
     ):
         raise Problem("隧道配置有误，请检查端点和配对密钥")
     return config, parsed
-
-
-def local_mapping(entry, exit):
-    def split(value):
-        ip, port = value.rsplit(":", 1)
-        return ip.strip("[]"), port
-
-    listen, port = split(entry["service"][0][0])
-    target, destination = split(exit["service"][0][0])
-    return mapping(
-        {
-            "listen": listen,
-            "port": port,
-            "target": target,
-            "destination": destination,
-            "protocol": entry["protocol"][0][0],
-            "sources": ",".join(parts[0] for parts in entry.get("rule", [])),
-        }
-    )
 
 
 class Tunnels:
@@ -441,13 +415,20 @@ class Tunnels:
                 or cfg["protocol"][0][0] != protocol
             ):
                 raise Problem("两端的加密方式和应用协议必须一致")
+        services = service_rows.read(configs)
         policies = {args[-2] for args in data.get("rule", [])}
-        return {
-            "name": name,
-            "directory": str(root.absolute()),
-            "sides": roles,
-            "cipher": cipher,
-            "protocol": protocol,
-            "policy": policies.pop() if len(policies) == 1 else None,
-            "paths": len(data["path"]),
-        }, configs
+        return (
+            {
+                "name": name,
+                "directory": str(root.absolute()),
+                "sides": roles,
+                "cipher": cipher,
+                "protocol": protocol,
+                "policy": policies.pop() if len(policies) == 1 else None,
+                "paths": len(data["path"]),
+                "service_count": len(services),
+                "numbered": services[0]["id"] != 0,
+            },
+            configs,
+            services,
+        )

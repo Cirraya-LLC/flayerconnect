@@ -97,7 +97,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.headers.get("Transfer-Encoding")
                 or len(lengths) != 1
                 or not re.fullmatch("[0-9]{1,5}", lengths[0])
-                or int(lengths[0]) > 16384
+                or int(lengths[0]) > 65536
             ):
                 return self.reject(413, "请求过大")
             if self.headers.get_content_type() != "application/json":

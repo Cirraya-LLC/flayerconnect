@@ -72,21 +72,20 @@ def mapping(values, *, tunnel=False):
             result[key] = unicast(result[key])
     except ValueError as exc:
         raise Problem("请填写具体的 IPv4 或 IPv6 单播地址") from exc
-    if tunnel:
-        # Tunnel services are single endpoints and may live on different hosts.
-        for key in ("port", "destination"):
-            result[key] = str(number(result[key], 1, 65535))
-    else:
-        listen = port_range(result["port"])
-        target = port_range(result["destination"], count=len(listen))
-        if result["listen"] == result["target"] and (
-            listen[0] in target or target[0] in listen
-        ):
-            if len(listen) == 1:
-                raise Problem("转发目标不能指向当前监听端口")
-            raise Problem("同一地址的本地和目标端口范围不能重叠")
-        result["port"] = port_text(listen)
-        result["destination"] = port_text(target)
+    listen = port_range(result["port"])
+    target = port_range(result["destination"], count=len(listen))
+    # A tunnel can have matching loopback endpoints on two different machines.
+    # Check those for loops only when both ends will run on the same host.
+    if (
+        not tunnel
+        and result["listen"] == result["target"]
+        and (listen[0] in target or target[0] in listen)
+    ):
+        if len(listen) == 1:
+            raise Problem("转发目标不能指向当前监听端口")
+        raise Problem("同一地址的本地和目标端口范围不能重叠")
+    result["port"] = port_text(listen)
+    result["destination"] = port_text(target)
     local = ipaddress.ip_address(result["listen"])
     if not result["sources"] and not local.is_loopback:
         raise Problem("监听非回环地址时必须明确指定允许的来源网段")
@@ -228,6 +227,11 @@ class Sessions:
             draft.write("role forward\n")
             for item in [*self.running.values(), *additional]:
                 draft.write(command(item) + "\n")
+                # Every fallback is another edge in the local forwarding graph.
+                for backup in item.get("backups", ()):
+                    draft.write(
+                        f"backend {endpoint(item['listen'], item['port'])} {backup}\n"
+                    )
             draft.flush()
             check = subprocess.run(
                 [self.binary, "check", draft.name],

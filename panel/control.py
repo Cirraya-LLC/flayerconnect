@@ -13,9 +13,10 @@ import threading
 from pathlib import Path
 
 import budget
+import service_rows
 from demo import Demo
 from experiment import Experiment
-from monitor import NAME, Node, Problem
+from monitor import NAME, Node, Problem, atomic_write, number
 from network import Network
 from sessions import Sessions
 from tunnels import (
@@ -23,7 +24,6 @@ from tunnels import (
     Tunnels,
     expand_paths,
     interfaces,
-    local_mapping,
     replacement_pair,
 )
 
@@ -109,6 +109,13 @@ class Console:
             detail = current.describe(True, tr) if current else None
             if current and (other := self.partner(current)):
                 detail["partner"] = {"name": other.name, "revision": other.revision}
+            if (
+                current
+                and self.tunnels
+                and current.meta.get("ip_pool")
+                and not current.meta.get("subscribed")
+            ):
+                detail["tunnel"] = current.path.parent.parent.name
             result = {
                 "nodes": [node.describe() for node in self.nodes.values()],
                 "current": detail,
@@ -170,10 +177,13 @@ class Console:
                     ),
                 )
             )
+        self.commit_changes(changes, int(settings["id"]))
+
+    @staticmethod
+    def commit_changes(changes, path=None):
         # Validate both revisions before writing. If a later change fails,
         # restore earlier files and reload those processes with the old data.
         committed = []
-        path = int(settings["id"])
         try:
             for current, previous, updated in changes:
                 current.commit_change(previous, updated, path)
@@ -186,8 +196,16 @@ class Console:
                     raise Problem("本机两端部分更新，请检查两个配置文件并重载") from exc
             raise
 
+    def local_maps(self, exclude=None):
+        return [
+            row
+            for name, mappings in self.tunnel_maps.items()
+            if name != exclude
+            for row in mappings
+        ]
+
     def open_tunnel(self, body):
-        info, configs = self.tunnels.inspect(body.get("name"))
+        info, configs, services = self.tunnels.inspect(body.get("name"))
         name = info["name"]
         if info["cipher"] == "none" and body.get("plaintext") is not True:
             raise Problem("该隧道未加密，确认后才能打开")
@@ -209,8 +227,12 @@ class Console:
         if both:
             if len(configs) != 2:
                 raise Problem("本机缺少隧道配置")
-            local = local_mapping(configs["entry"][1], configs["exit"][1])
-            self.sessions.check_maps([*self.tunnel_maps.values(), local])
+            for role in SIDES:
+                if role not in roles:
+                    active = self.nodes[name + "·" + SIDES[role]]
+                    active.editable_config(active.revision)
+            local = service_rows.local_maps(services, info["protocol"], configs)
+            self.sessions.check_maps([*self.local_maps(), *local])
         try:
             for node in reversed(list(chosen.values())):
                 node.start()
@@ -223,6 +245,82 @@ class Console:
             self.tunnel_maps[name] = local
         self.nodes.update(chosen)
         return {"name": next(iter(chosen))}
+
+    def tunnel_services(self, body):
+        info, configs, services = self.tunnels.inspect(body.get("name"))
+        name = info["name"]
+        paths = {int(row[0]) for row in next(iter(configs.values()))[1]["path"]}
+        nodes = {
+            side: self.nodes.get(name + "·" + label) for side, label in SIDES.items()
+        }
+        # An unscoped rule in a manually edited file could grant access to a
+        # newly appended ID. Such files can be inspected but never edited here.
+        editable = (
+            info["numbered"]
+            and len(configs) == 2
+            and name in self.tunnel_maps
+            and all(
+                node and node.edit and node.status == "running"
+                for node in nodes.values()
+            )
+            and all(len(rule) == 4 for rule in configs["entry"][1]["rule"])
+            and all(
+                {int(r[0]) for r in data["path"]} == paths
+                for _, data in configs.values()
+            )
+        )
+        if body["action"] == "tunnel-services":
+            if editable:
+                for node in nodes.values():
+                    node.editable_config(node.revision)
+            return {
+                "name": name,
+                "protocol": info["protocol"],
+                "cipher": info["cipher"],
+                "numbered": info["numbered"],
+                "services": services,
+                "paths": sorted(paths),
+                "revisions": {role: node.revision for role, node in nodes.items()}
+                if editable
+                else None,
+            }
+        if not editable:
+            raise Problem(
+                "请在同一控制台打开编号隧道的两端，且每条来源规则都须指定服务编号"
+            )
+        fields = {
+            "tunnel-add": {"service"},
+            "tunnel-edit": {"id", "service", "confirm"},
+            "tunnel-remove": {"id", "confirm"},
+        }[body["action"]]
+        if body.keys() - {"action", "node", "name", "revisions"} != fields:
+            raise Problem("无效操作")
+        revisions = body.get("revisions")
+        if not isinstance(revisions, dict) or revisions.keys() != SIDES.keys():
+            raise Problem("节点或配置已更新，请刷新后再试")
+        previous = {
+            side: node.editable_config(revisions[side]) for side, node in nodes.items()
+        }
+        highest = max(node.highest_service for node in nodes.values())
+        services, drafts = service_rows.plan(
+            body, services, info["protocol"], paths, highest, previous
+        )
+        local = service_rows.local_maps(services, info["protocol"], configs)
+        self.sessions.check_maps([*self.local_maps(name), *local])
+        changes = []
+        staged = previous.copy()
+        for side, updated in drafts:
+            node = nodes[side]
+            # Every preflight checks the unmodified on-disk original. During
+            # commit a second reload of the entry must match its staged bytes.
+            atomic_write(
+                node.path, previous[side], updated, self.binary, check_only=True
+            )
+            changes.append((node, staged[side], updated))
+            staged[side] = updated
+        self.commit_changes(changes)
+        self.tunnel_maps[name] = local
+        return {"service_count": len(services)}
 
     def subscriptions(self):
         if not self.sessions:
@@ -317,7 +415,7 @@ class Console:
     def open_session(self, body):
         if len(self.nodes) >= 66:
             raise Problem("已达到同时打开的会话上限")
-        with self.sessions.prepare(body, self.tunnel_maps.values()) as (name, path):
+        with self.sessions.prepare(body, self.local_maps()) as (name, path):
             node = Node(self.binary, name, path)
             try:
                 node.start()
@@ -361,6 +459,21 @@ class Console:
                     return self.tunnels.inspect(body.get("name"))[0]
                 if action == "tunnel-open":
                     return self.open_tunnel(body)
+                if action in (
+                    "tunnel-services",
+                    "tunnel-add",
+                    "tunnel-edit",
+                    "tunnel-remove",
+                ):
+                    return self.tunnel_services(body)
+                if action == "tunnel-check-row":
+                    count = number(str(body.get("paths")), 1, 32)
+                    rows = service_rows.expand(
+                        [body.get("service")],
+                        body.get("protocol"),
+                        set(range(1, count + 1)),
+                    )
+                    return {"service_count": len(rows)}
                 if action == "refresh":
                     self.sessions.refresh()
                     if not body.get("node"):

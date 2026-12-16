@@ -35,6 +35,7 @@ NAME = re.compile(r"[a-zA-Z0-9_-]{1,40}")
 PATH_HINTS = {"capacity": (1, 1_000_000_000), "cost": (0, 1_000_000)}
 TEXT_FIELDS = {
     "mode",
+    "state",
     "class",
     "class_reason",
     "reason",
@@ -62,6 +63,9 @@ MULTIPLE = {
     "session",
     "map",
     "service",
+    "backend",
+    "udp-backend",
+    "rate",
     "transit",
     "segment",
     "kernel-meter",
@@ -180,7 +184,9 @@ def describe(text):
         elif key == "service" and args:
             service = int(args[0]) if len(args) == 2 else 0
             meta["ports"][service] = int(args[-1].rsplit(":", 1)[-1])
-        elif key == "path" and len(args) >= 4:
+        elif key in {"path", "reverse-path"} and len(args) >= 4:
+            if key == "reverse-path":
+                meta["reverse_path"] = True
             path = meta["paths"].setdefault(int(args[0]), {})
             path["domain"] = args[1][:64]
             if len(args) == 6:
@@ -328,7 +334,7 @@ def digest(content):
     return hashlib.sha256(content).digest()
 
 
-def atomic_write(path, old, updated, binary=None):
+def atomic_write(path, old, updated, binary=None, *, check_only=False):
     # Only rewrite an explicitly supplied, private, regular file belonging
     # to the operator. Preserve comments on other paths, never follow a link.
     info = path.lstat()
@@ -365,7 +371,8 @@ def atomic_write(path, old, updated, binary=None):
                 info.st_mtime_ns,
             ) or path.read_bytes() != old:
                 raise Problem("配置已在外部变更，请先重载")
-            os.replace(draft, path)
+            if not check_only:
+                os.replace(draft, path)
         finally:
             draft.unlink(missing_ok=True)
 
@@ -400,6 +407,7 @@ class Node:
         self.meta = describe("")
         self.content_hash = None
         self.revision = ""
+        self.highest_service = 0
         self.ack = None
         self.clear()
 
@@ -428,6 +436,10 @@ class Node:
     def accept_config(self, content):
         self.trends = Trends()
         self.meta = describe(content.decode("utf-8", errors="replace"))
+        # Retired IDs can still occur in delayed frames from this pairing.
+        self.highest_service = max(
+            self.highest_service, max(self.meta["ports"], default=0)
+        )
         self.content_hash = digest(content)
         self.revision = secrets.token_hex(8)
 
@@ -629,7 +641,7 @@ class Node:
         return {
             str(int(v[0])): {"local": v[2], "peer": v[3]}
             for k, v in rows(data.decode("utf-8"))
-            if k == "path"
+            if k in {"path", "reverse-path"}
         }
 
     def editable_config(self, revision):
@@ -643,6 +655,8 @@ class Node:
         return previous
 
     def prepare_change(self, revision, settings, pair=None):
+        if self.meta.get("reverse_path"):
+            raise Problem("包含反向线路的节点请用原生配置修改线路")
         if self.meta["role"] not in {"entry", "exit"} or self.meta["mesh"]:
             raise Problem("未开启手工线路编辑")
         previous = self.editable_config(revision)
@@ -668,7 +682,7 @@ class Node:
                 self.reload(previous)
             raise
         with self.cv:
-            self.event("settings", path)
+            self.event("services-changed" if path is None else "settings", path or 0)
 
     def describe(self, detail=False, tr=str):
         with self.cv:
@@ -700,6 +714,7 @@ class Node:
                 "active": len(self.snapshot.get("session", [])) if up else 0,
             }
             if detail:
+                edit_paths = self.edit and not self.meta.get("reverse_path")
                 # A single path may be serving multiple demand classes at once.
                 selected = {}
                 for session in self.snapshot.get("session", []):
@@ -746,11 +761,11 @@ class Node:
                         "history": list(self.history),
                         "tx": tx,
                         "rx": rx,
-                        "edit": self.edit and not self.meta["mesh"],
+                        "edit": edit_paths and not self.meta["mesh"],
                         "quota_edit": self.edit
                         and self.meta["role"]
                         in {"entry", "exit", "relay", "transit", "rendezvous"},
-                        "replace_ip": self.edit
+                        "replace_ip": edit_paths
                         and info["ip_pool"]
                         and not self.meta.get("permit"),
                         "revision": self.revision,

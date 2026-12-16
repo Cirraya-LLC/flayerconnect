@@ -901,7 +901,51 @@ body[aria-busy="true"] {
   min-width: 0;
 }
 .t-service {
-  grid-template-columns: minmax(0, 1fr) 100px 104px;
+  grid-template-columns: minmax(0, 1fr) 112px 104px;
+}
+.service-actions {
+  flex-wrap: wrap;
+}
+#service-options summary {
+  cursor: pointer;
+  color: #173a6c;
+}
+#service-options .params,
+#service-options .note {
+  margin: 6px 0;
+}
+#service-options .params {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 120px), 1fr));
+  align-items: end;
+}
+#t-extra,
+#service-form,
+#service-catalog .stack {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+#service-catalog,
+#service-editor {
+  width: min(540px, 96vw);
+  padding: 14px;
+}
+#service-error,
+#service-editor-error {
+  color: var(--bad);
+}
+#service-error:empty,
+#service-editor-error:empty {
+  display: none;
+}
+#service-detail,
+#reason,
+#t-first-detail,
+#t-service-detail {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
 }
 .split {
   grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
@@ -984,6 +1028,9 @@ body[aria-busy="true"] {
 #t-options-form .line {
   margin-top: 6px;
 }
+#stored-form .line {
+  flex-wrap: wrap;
+}
 #subscription-form label {
   display: grid;
   gap: 3px;
@@ -999,7 +1046,7 @@ body[aria-busy="true"] {
 }
 @media (max-width: 680px) {
   .t-service {
-    grid-template-columns: minmax(0, 1fr) 86px;
+    grid-template-columns: minmax(0, 1fr) 109px;
     gap: 6px 10px;
   }
   .t-service label:nth-child(3) {

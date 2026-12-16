@@ -54,9 +54,9 @@
                 <label
                   >本地端口<input
                     id="t-port"
-                    inputmode="numeric"
-                    maxlength="5"
-                    pattern="[0-9]{1,5}"
+                    aria-describedby="t-range-help"
+                    maxlength="11"
+                    pattern="[0-9]{1,5}(-[0-9]{1,5})?"
                     placeholder="18080"
                     required
                 /></label>
@@ -77,13 +77,30 @@
                 <label
                   >目标端口<input
                     id="t-destination"
-                    inputmode="numeric"
-                    maxlength="5"
-                    pattern="[0-9]{1,5}"
+                    aria-describedby="t-range-help"
+                    maxlength="11"
+                    pattern="[0-9]{1,5}(-[0-9]{1,5})?"
                     placeholder="8080"
                     required
                 /></label>
                 <button id="t-more" type="button">高级选项…</button>
+              </div>
+              <div class="line service-actions">
+                <button type="button" id="t-add-service">添加服务…</button>
+                <label><input type="checkbox" id="t-numbered" /> 编号服务，支持在线增删</label>
+              </div>
+              <p class="note" id="t-range-help">
+                可填等长端口范围。同一隧道共用协议和线路，最多 256 个服务端口。
+              </p>
+              <div id="t-first-detail" class="note" hidden></div>
+              <div id="t-extra" hidden>
+                <label for="t-service-list">其他服务（每行独立选路）</label>
+                <select id="t-service-list" size="3" aria-describedby="t-service-detail"></select>
+                <div class="line service-actions">
+                  <button type="button" id="t-edit-service">编辑服务…</button>
+                  <button type="button" id="t-remove-service">移除服务</button>
+                </div>
+                <div id="t-service-detail" class="note" aria-live="polite"></div>
               </div>
             </fieldset>
             <fieldset>
@@ -98,7 +115,8 @@
                   </select></label
                 >
                 <label
-                  >选路策略<select id="t-policy" aria-describedby="t-policy-note">
+                  ><span id="t-policy-label">选路策略</span
+                  ><select id="t-policy" aria-describedby="t-policy-note">
                     <option value="auto">自动智能</option>
                     <option value="game">游戏优先</option>
                     <option value="bandwidth">极速带宽</option>
@@ -542,6 +560,58 @@
             placeholder="回环可留空，多个网段用逗号分隔"
             spellcheck="false"
         /></label>
+        <label
+          >允许的线路编号<input
+            id="t-allowed"
+            maxlength="96"
+            placeholder="留空允许全部，例如 1,2"
+            spellcheck="false"
+        /></label>
+        <div class="note">来源和选路只适用于第一行，探测间隔由整条隧道共用。</div>
+        <div id="t-service-options">
+          <details id="service-options">
+            <summary id="service-options-name">限速与 TCP 备用目标</summary>
+            <div class="note">
+              每个端口分别限速，单位 KiB/s。留空或 0 表示不限。UDP 超限时丢包。
+            </div>
+            <div class="params">
+              <label
+                >上传<input
+                  id="service-upload"
+                  type="number"
+                  min="0"
+                  max="1000000000"
+                  placeholder="不限"
+              /></label>
+              <label
+                >下载<input
+                  id="service-download"
+                  type="number"
+                  min="0"
+                  max="1000000000"
+                  placeholder="不限"
+              /></label>
+              <label
+                >每个来源 IP 上传<input
+                  id="service-source_rate"
+                  type="number"
+                  min="0"
+                  max="1000000000"
+                  placeholder="不限"
+              /></label>
+            </div>
+            <label id="service-backup-label"
+              >TCP 备用目标<input
+                id="service-backups"
+                maxlength="512"
+                spellcheck="false"
+                placeholder="127.0.0.1:9000-9002, [::1]:9000-9002"
+            /></label>
+            <div id="service-backup-note" class="note">
+              最多 7 个，按顺序尝试。端口段与主目标等长，IPv6 地址加方括号。
+            </div>
+          </details>
+        </div>
         <div class="split">
           <label
             >探测间隔 (ms)<input
@@ -581,8 +651,91 @@
         </div>
         <label id="stored-role">在本机启动<select id="stored-side"></select></label>
         <div class="line">
+          <button type="button" id="stored-services">查看服务…</button>
           <button id="stored-start" type="submit" class="default">打开</button
           ><button type="button" data-dismiss>关闭</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="service-catalog" aria-labelledby="service-title">
+      <div class="stack">
+        <h2 id="service-title"></h2>
+        <input
+          id="service-filter"
+          type="search"
+          hidden
+          autocomplete="off"
+          spellcheck="false"
+          placeholder="按编号、端口或 IP 筛选"
+          aria-label="按编号、端口或 IP 筛选"
+        />
+        <label
+          >服务端口<select id="service-list" size="6" aria-describedby="service-detail"></select
+        ></label>
+        <div class="note" id="service-detail" aria-live="polite"></div>
+        <div class="note" id="service-note"></div>
+        <div id="service-error" role="alert"></div>
+        <div class="line service-actions">
+          <button type="button" id="service-edit">编辑服务…</button>
+          <button type="button" id="service-add">添加服务…</button>
+          <button type="button" id="service-remove">移除服务</button>
+          <button type="button" id="service-refresh">刷新</button>
+          <button type="button" data-dismiss>关闭</button>
+        </div>
+      </div>
+    </dialog>
+    <dialog id="service-editor" aria-labelledby="service-editor-title">
+      <form id="service-form" class="stack" autocomplete="off">
+        <h2 id="service-editor-title"></h2>
+        <div class="pair">
+          <label
+            >入口监听地址<input id="s-listen" maxlength="45" required spellcheck="false"
+          /></label>
+          <label
+            >本地端口<input id="s-port" maxlength="11" pattern="[0-9]{1,5}(-[0-9]{1,5})?" required
+          /></label>
+        </div>
+        <div class="pair">
+          <label
+            >出口目标地址<input id="s-target" maxlength="45" required spellcheck="false"
+          /></label>
+          <label
+            >目标端口<input
+              id="s-destination"
+              maxlength="11"
+              pattern="[0-9]{1,5}(-[0-9]{1,5})?"
+              required
+          /></label>
+        </div>
+        <div class="note" id="service-port-help">
+          可填单个端口或等长范围，例如 18080-18082 → 8080-8082，最多 256 个端口。
+        </div>
+        <label
+          >允许的来源网段<input
+            id="s-sources"
+            maxlength="1500"
+            placeholder="回环可留空，多个网段用逗号分隔"
+            spellcheck="false"
+        /></label>
+        <div class="split">
+          <label
+            >选路策略<select id="s-policy" aria-describedby="service-policy-note"></select
+          ></label>
+          <label
+            >允许的线路编号<input
+              id="s-allowed"
+              maxlength="96"
+              placeholder="留空允许全部，例如 1,2"
+              spellcheck="false"
+          /></label>
+        </div>
+        <div class="note" id="service-policy-note"></div>
+        <div class="note" id="service-paths"></div>
+        <div id="s-service-options"></div>
+        <div id="service-editor-error" role="alert"></div>
+        <div class="line service-actions">
+          <button type="submit" id="service-apply" class="default">确定</button>
+          <button type="button" data-dismiss>取消</button>
         </div>
       </form>
     </dialog>

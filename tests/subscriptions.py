@@ -213,6 +213,8 @@ def customer(root, source, app, service):
 group road
 service {LOCAL}:{app} {LOCAL}:{service}
 rule {LOCAL}/32 best all
+rate 384 512
+source-rate 192
 pool-source https://{LOCAL}:{source}/latest.pool
 pool-interval 300
 """)
@@ -228,7 +230,9 @@ pool-interval 300
         menu = Menu(stack, BINARY, "--sessions", saved)
         menu.send("p", 1, owner / "v1/entry", "lab", "y")
         menu.wait("订阅 road   版本 1")
-        menu.send("7", "y", 0)
+        menu.send("2", "7", "y", 0)
+        menu.wait("上传限速 384 KiB/s")
+        menu.wait("每个来源 IP 上传 192 KiB/s")
         menu.finish()
     installed = saved / "pools/lab"
     disguised = saved / "pools/link"
@@ -247,11 +251,35 @@ pool-interval 300
             and n["ports"]["0"] == app,
             "subscription not active",
         )
+        check(
+            not n["edit"]
+            and not n["quota_edit"]
+            and "tunnel" not in n
+            and len(n["rate"]) == 1
+            and n["rate"][0]["send_kib_s"] == 384
+            and n["rate"][0]["source_kib_s"] == 192,
+            "installed subscription lost rate metadata or became editable",
+        )
+        ui.command("tunnel-services", "", 409, name="lab")
+        ui.command(
+            "tunnel-edit",
+            "",
+            409,
+            name="lab",
+            id=1,
+            service={"upload": "10"},
+            confirm=True,
+            revisions={},
+        )
         ui.command("pool-refresh", name)
         ui.command("stop", name)
         check(not ui.request()["nodes"] and installed.is_dir(), "lost saved client")
         path = installed / "flayer.local.conf"
         original = path.read_text()
+        check(
+            "rate 384 512\n" in original and "source-rate 192\n" in original,
+            "subscription limits not preserved",
+        )
         path.write_text(original.replace("role entry", "role exit"))
         ui.command("subscription-open", "", 409, name="lab")
         path.write_text(original)

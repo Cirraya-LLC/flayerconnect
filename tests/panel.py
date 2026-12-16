@@ -14,6 +14,7 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from direct import free_ports
 from integration import LOCAL, check, ports
 
 PANEL = Path(__file__).resolve().parents[1] / "panel" / "run.py"
@@ -95,6 +96,7 @@ class Session:
                     "ips",
                     "ip-pairs",
                     "path-addresses",
+                    "tunnel-services",
                 ):
                     private += (LOCAL,)
                 check(
@@ -152,6 +154,29 @@ def demo(binary):
                 f'id="ip-{key}"' in shell and f'name="{key}"' in shell,
                 "path hint input missing",
             )
+        editor = ui.request("/tunnels.js")
+        for key in ("numbered", "add-service", "edit-service", "remove-service"):
+            check(f'id="t-{key}"' in shell, "missing numbered service control")
+        for key in ("upload", "download", "source_rate", "backups"):
+            check(
+                shell.count(f'id="service-{key}"') == 1 and f'"{key}"' in editor,
+                "service rate or backup field missing",
+            )
+        for action in (
+            "tunnel-add",
+            "tunnel-edit",
+            "tunnel-remove",
+            "tunnel-services",
+            "tunnel-check-row",
+        ):
+            check(f'"{action}"' in editor, "missing tunnel editor action")
+        for title in (
+            "添加服务…",
+            "限速与 TCP 备用目标",
+            "每个来源 IP 上传",
+            "查看服务…",
+        ):
+            check(title in shell and title in labels, "missing service translation")
         ui.request("/translations.py", 404)
         english = {"Accept-Language": "en-US,en;q=0.9"}
         error = ui.request(
@@ -336,9 +361,17 @@ def mapping(binary):
         tempfile.TemporaryDirectory(prefix="flayer-panel-port-") as root,
         contextlib.ExitStack() as stack,
     ):
-        port, target = ports(socket.SOCK_STREAM, 2)
+        port, target, backup = free_ports(3)
         path = Path(root) / "mapping.conf"
-        path.write_text(f"role forward\nmap tcp {LOCAL}:{port} {LOCAL}:{target}\n")
+        health = path.with_suffix(".status")
+        expires = int(time.time()) + 120
+        health.write_text(f"east down {expires}\nwest up {expires}\n")
+        health.chmod(0o600)
+        path.write_text(
+            f"role forward\nmap both {LOCAL}:{port} {LOCAL}:{target}\n"
+            f"backend {LOCAL}:{port} {LOCAL}:{backup}\n"
+            f"udp-pool {LOCAL}:{port} {health.name} east west={LOCAL}:{backup}\n"
+        )
         ui = Session(stack, binary, f"ports={path}")
         ui.command("refresh", "ports")
         current = ui.request()["current"]
@@ -347,6 +380,26 @@ def mapping(binary):
             f"missing port snapshot, status={current['status']} stamp={current['stamp']}",
         )
         check(current["map"][0]["target_port"] == target, "forward metadata")
+        check(
+            [(r["listen_port"], r["slot"], r["state"]) for r in current["backend"]]
+            == [(port, 1, "unknown"), (port, 2, "unknown")],
+            "direct TCP target metadata",
+        )
+        check(
+            [
+                (r["listen_port"], r["slot"], r["eligible"])
+                for r in current["udp-backend"]
+            ]
+            == [(port, 1, 0), (port, 2, 1)],
+            "direct UDP eligibility or slot order",
+        )
+        check(
+            all(
+                word not in json.dumps(current)
+                for word in (health.name, "east", "west")
+            ),
+            "private UDP target metadata",
+        )
         check(not current["edit"], "unexpected file editing permission")
         ui.command("path", "ports", 409, settings={}, revision=current["revision"])
 

@@ -94,6 +94,7 @@ const actions = localLabels({
   "ip-found": "本机 IP 恢复",
   "ip-missing": "本机 IP 已移除",
   settings: "线路设置已保存",
+  "services-changed": "服务端口已更新",
 });
 const statusText = localLabels({
   running: "运行中",
@@ -417,30 +418,92 @@ function processList() {
     ) + hint(tr("选中进程后可重载配置或停止。双击一行可查看相应的转发设置。"))
   );
 }
-function services(n) {
-  if (n.map)
-    return table(
-      `${tr("端口映射")} (${format(n.map.length)})`,
+function backendTable(n) {
+  const udp = n["udp-backend"];
+  if (!udp) return tcpBackendTable(n);
+  return (
+    tcpBackendTable(n) +
+    table(
+      tr("UDP 目标（1 为主目标）"),
       [
-        tr("本机端口"),
-        tr("协议"),
-        tr("目标端口"),
+        n.map ? tr("本机端口") : tr("服务"),
+        tr("目标序号"),
+        tr("状态"),
         tr("活跃"),
-        tr("累计"),
-        tr("上行"),
-        tr("下行"),
-        tr("错误"),
+        tr("累计建立"),
+        tr("已撤回映射"),
       ],
-      n.map.map((r) => [
-        r.listen_port,
-        esc(r.protocol.toUpperCase()),
-        r.target_port,
+      udp.map((r) => [
+        r.listen_port || r.service || tr("默认"),
+        r.slot,
+        r.eligible ? tr("可接收新映射") : tr("暂不可用"),
         format(r.active),
         format(r.opened),
-        bytes(r.up_bytes),
-        bytes(r.down_bytes),
-        format(r.errors),
+        format(r.withdrawn),
       ]),
+    )
+  );
+}
+function tcpBackendTable(n) {
+  if (!n.backend) return "";
+  const status = {
+    unknown: tr("尚未尝试"),
+    probing: tr("重试中"),
+    ready: tr("最近成功"),
+    retry: tr("可以重试"),
+  };
+  return table(
+    tr("TCP 目标（1 为主目标）"),
+    [
+      n.map ? tr("本机端口") : tr("服务"),
+      tr("目标序号"),
+      tr("状态"),
+      tr("连接中"),
+      tr("活跃"),
+      tr("累计建立"),
+      tr("连接失败"),
+      tr("超时"),
+      tr("跳过"),
+    ],
+    n.backend.map((r) => [
+      r.listen_port || r.service || tr("默认"),
+      r.slot,
+      r.cooldown_ms ? tr`暂避 ${r.cooldown_ms} ms` : status[r.state] || "—",
+      format(r.pending),
+      format(r.active),
+      format(r.connected),
+      format(r.failures),
+      format(r.timeouts),
+      format(r.skipped),
+    ]),
+  );
+}
+function services(n) {
+  if (n.map)
+    return (
+      table(
+        `${tr("端口映射")} (${format(n.map.length)})`,
+        [
+          tr("本机端口"),
+          tr("协议"),
+          tr("目标端口"),
+          tr("活跃"),
+          tr("累计"),
+          tr("上行"),
+          tr("下行"),
+          tr("错误"),
+        ],
+        n.map.map((r) => [
+          r.listen_port,
+          esc(r.protocol.toUpperCase()),
+          r.target_port,
+          format(r.active),
+          format(r.opened),
+          bytes(r.up_bytes),
+          bytes(r.down_bytes),
+          format(r.errors),
+        ]),
+      ) + backendTable(n)
     );
   if (n.transit || n.role === "transit")
     return table(
@@ -535,7 +598,33 @@ function services(n) {
     tr("没有活跃会话"),
     "medium",
   );
-  return a + b;
+  const manage = n.tunnel
+    ? `<div><button type="button" data-command="tunnel-services">${tr("管理服务端口…")}</button></div>`
+    : "";
+  const rates = n.rate
+    ? table(
+        tr("服务限速 (KiB/s)"),
+        [
+          tr("编号"),
+          n.role === "entry" ? tr("上传") : tr("下载"),
+          tr("每个来源 IP 上传"),
+          tr("TCP 等待次数"),
+          tr("UDP 丢弃包数"),
+          tr("丢弃流量"),
+          tr("来源表已满次数"),
+        ],
+        n.rate.map((r) => [
+          r.service || tr("默认"),
+          r.send_kib_s ? format(r.send_kib_s) : tr("不限"),
+          r.source_kib_s ? format(r.source_kib_s) : "—",
+          format(r.waits),
+          format(r.dropped),
+          bytes(r.dropped_bytes),
+          format(r.source_overflow),
+        ]),
+      )
+    : "";
+  return manage + a + rates + backendTable(n) + b;
 }
 
 function hops(n, p) {
@@ -1281,6 +1370,7 @@ async function perform(action, target = selected, argument = "") {
     return refreshView(model.current);
   }
   if (action === "subscription-add") return byId("subscription-dialog").showModal();
+  if (action === "tunnel-services") return tunnels.services(model.current.tunnel);
   const current = model.current;
   const params = { node: target, action };
   if (action === "subscription-open") params.name = argument;
