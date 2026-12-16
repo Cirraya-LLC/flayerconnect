@@ -1,0 +1,515 @@
+"""Exercise both user managers in a private HOME, with real loopback forwarding."""
+
+import json
+import os
+import plistlib
+import shlex
+import shutil
+import signal
+import socket
+import socketserver
+import subprocess
+import sys
+import tempfile
+import threading
+from pathlib import Path
+
+from integration import LOCAL, check, ports
+
+SCRIPT = Path(__file__).resolve().parents[1] / "tools/service.py"
+NAME = "test-1"
+# PATH contains only these two clients and python3. They ask the test process
+# to run a job so that all children are reaped even after a failed assertion.
+CLIENT = """#!/usr/bin/env python3
+import json, os, socket, sys
+os.chdir(os.environ["HOME"])
+with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+    sock.connect("manager")
+    sock.sendall(json.dumps(sys.argv[1:]).encode() + b"\\n")
+    code, out = json.loads(sock.makefile("rb").readline())
+    print(out)
+    if code == 113:
+        print("Could not find service", file=sys.stderr)
+    print("private-test", file=sys.stderr)
+    sys.exit(code)
+"""
+# Import before overriding sys.platform, only inside this fixture.
+SIMULATE = """import runpy, sys
+_, platform, script, *args = sys.argv
+main = runpy.run_path(script)['main']
+sys.argv = [script, *args]
+sys.platform = platform
+sys.exit(main())
+"""
+
+
+class Handler(socketserver.StreamRequestHandler):
+    def handle(self):
+        try:
+            result = self.server.fixture.command(json.loads(self.rfile.readline()))
+        except (AssertionError, OSError, KeyError, ValueError) as exc:
+            self.server.fixture.error = exc
+            result = (1, "")
+        self.wfile.write(json.dumps(result).encode() + b"\n")
+
+
+class Manager:
+    def __init__(self, home, platform, binary):
+        self.platform = platform
+        self.linux = platform == "linux"
+        self.home = home
+        self.path = home / "fake"
+        self.path.mkdir()
+        for manager in ("launchctl", "systemctl"):
+            client = self.path / manager
+            client.write_text(CLIENT)
+            client.chmod(0o700)
+        (self.path / "python3").symlink_to(sys.executable)
+        self.binary = home / ("bin $%n" if self.linux else 'bin $"%n') / "flayer"
+        self.binary.parent.mkdir()
+        shutil.copyfile(binary, self.binary)
+        self.binary.chmod(0o700)
+        resource = self.binary.parent / "share/flayer/tools/service.py"
+        resource.parent.mkdir(parents=True)
+        shutil.copyfile(SCRIPT, resource)
+        shutil.copyfile(
+            SCRIPT.with_name("metrics.py"), resource.with_name("metrics.py")
+        )
+        self.cfg = home / 'private-test "$USER" %n & \\ cfg/flayer.local.conf'
+        self.cfg.parent.mkdir()
+        self.xdg = home / ".config"
+        if self.linux:
+            self.label = f"flayer-{NAME}.service"
+            self.unit = self.xdg / "systemd/user" / self.label
+            self.root = self.xdg / "flayer/services"
+        else:
+            self.label = f"org.flayerconnect.{NAME}"
+            self.target = f"gui/{os.getuid()}/{self.label}"
+            self.root = home / "Library/Application Support/FlayerConnect/services"
+            self.unit = self.root / (self.label + ".plist")
+            self.login = home / "Library/LaunchAgents" / self.unit.name
+        self.log = self.root / (NAME + ".log")
+        self.foreign = self.enabled = self.loaded = False
+        self.child = self.error = self.fail = self.concurrent = None
+        self.signals = 0
+
+    def __enter__(self):
+        # A relative Unix socket name also works with very long macOS temp paths.
+        cwd = Path.cwd()
+        try:
+            os.chdir(self.home)
+            self.server = socketserver.UnixStreamServer("manager", Handler)
+        finally:
+            os.chdir(cwd)
+        self.server.fixture = self
+        self.thread = threading.Thread(target=self.server.serve_forever, args=(0.02,))
+        self.thread.start()
+        return self
+
+    def __exit__(self, *_):
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join()
+        self.stop()
+
+    def stop(self):
+        if self.child:
+            self.child.terminate()
+            try:
+                self.child.wait(timeout=3)
+            finally:
+                if self.child.poll() is None:
+                    self.child.kill()
+                    self.child.wait()
+            self.child = None
+
+    def start(self):
+        check(self.child is None, "duplicate start")
+        if self.linux:
+            fields = dict(
+                row.split("=", 1)
+                for row in self.unit.read_text().splitlines()
+                if "=" in row
+            )
+            cmd = fields["ExecStart"]
+            check(cmd.startswith(":"), "environment expansion")
+            argv = shlex.split(cmd[1:].replace("%%", "%"))
+            log = Path(
+                fields["StandardOutput"].removeprefix("append:").replace("%%", "%")
+            )
+            check(
+                fields["StandardError"] == "inherit" and fields["UMask"] == "0077",
+                "unsafe logging",
+            )
+        else:
+            plist = plistlib.loads(self.unit.read_bytes())
+            check(
+                plist["Label"] == self.label and plist["Umask"] == 0o077,
+                "incorrect job",
+            )
+            argv = plist["ProgramArguments"]
+            log = Path(plist["StandardOutPath"])
+            check(plist["StandardErrorPath"] == str(log), "missing error log")
+        check(
+            argv == [str(self.binary), "run", str(self.cfg)] and log == self.log,
+            "bad quoting",
+        )
+        with log.open("ab") as output:
+            self.child = subprocess.Popen(
+                argv, stdout=output, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL
+            )
+        self.loaded = True
+
+    def status(self):
+        if self.child and self.child.poll() is not None:
+            self.child = None
+        pid = self.child.pid if self.child else 0
+        unit = "private-test" if self.foreign else str(self.unit)
+        if self.linux:
+            if not self.unit.exists():
+                return 4, "LoadState=not-found\nActiveState=inactive\nMainPID=0"
+            return 0, (
+                f"LoadState=loaded\nFragmentPath={unit}\nDropInPaths=\nNeedDaemonReload=no\n"
+                f"ActiveState={'active' if pid else 'inactive'}\nMainPID={pid}\n"
+                f"UnitFileState={'enabled' if self.enabled else 'disabled'}"
+            )
+        if not self.loaded:
+            return 113, ""
+        info = f"\tpid = {pid}\n\tstate = running" if pid else "\tstate = not running"
+        return 0, f"{self.target} = {{\n\tpath = {unit}\n{info}\n}}"
+
+    def command(self, args):
+        if self.linux:
+            check(args[:2] == ["--user", "--no-pager"], "not user-scoped")
+            args = args[2:]
+            if args[0] != "daemon-reload":
+                check(args[-1] == self.label, "unexpected unit")
+        elif args[0] == "bootstrap":
+            check(args[1:] == [f"gui/{os.getuid()}", str(self.unit)], "bad bootstrap")
+        else:
+            check(args[-1] == self.target, "wrong login domain")
+        cmd = args[0]
+        if self.fail == cmd:
+            self.fail = None
+            if cmd == "enable":
+                self.enabled = True  # simulate a partial systemctl enable
+            return 1, "private-test"
+        if cmd in ("show", "print"):
+            return self.status()
+        if cmd in ("bootstrap", "kickstart", "start"):
+            self.start()
+        elif cmd in ("bootout", "stop"):
+            self.stop()
+            self.loaded = False
+        elif cmd in ("enable", "disable"):
+            self.enabled = cmd == "enable"
+        elif cmd == "kill":
+            name = args[-2].removeprefix("--signal=")
+            check(name in ("SIGUSR1", "SIGUSR2"), "unknown signal")
+            opts = ["--kill-whom=main", "--signal=" + name] if self.linux else [name]
+            check(args[1:-1] == opts, "signal target")
+            self.signals += int(name == "SIGUSR2")
+            if self.concurrent:
+                self.cfg.write_text(self.concurrent)
+                self.concurrent = None
+                return 1, "private-test"
+            self.child.send_signal(getattr(signal, name))
+        else:
+            check(cmd == "daemon-reload", "unexpected manager action")
+        return 0, ""
+
+    def cli(self, *args, code=0):
+        if self.platform == sys.platform:
+            command = [self.binary, "service"]
+        else:
+            command = [
+                sys.executable,
+                "-B",
+                "-c",
+                SIMULATE,
+                self.platform,
+                SCRIPT,
+                "--binary",
+                self.binary,
+            ]
+        result = subprocess.run(
+            [*command, *args],
+            cwd=self.home,
+            env=dict(
+                os.environ,
+                HOME=str(self.home),
+                PATH=str(self.path),
+                XDG_CONFIG_HOME=str(self.xdg),
+            ),
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=16,
+        )
+        if self.error:
+            raise self.error
+        for token in ("private-test", str(self.home), LOCAL, "$USER"):
+            check(token not in result.stdout + result.stderr, "private output")
+        check(
+            result.returncode == code,
+            f"{args[0]}: {result.returncode}, {result.stdout}, {result.stderr}",
+        )
+        return result.stdout
+
+    def inspect(self, state, auto=False, restart=True):
+        status = json.loads(self.cli("status", NAME, "--json"))
+        check(
+            status["schema_version"] == 1 and status["state"] == state, "wrong status"
+        )
+        check(status["installed"] == (state != "unregistered"), "registration")
+        check(
+            status["autostart"] == auto and status["restart_on_failure"] == restart,
+            "wrong policy",
+        )
+        check(status["pid"] == (self.child.pid if self.child else None), "wrong PID")
+
+
+def exchange(client, backend):
+    client.sendall(b"A")
+    check(backend.recv(1) == b"A", "forward failed")
+    backend.sendall(b"B")
+    check(client.recv(1) == b"B", "return failed")
+
+
+def check_logs(f):
+    f.cli("logs", NAME, "--lines", "0", code=2)
+    f.cli("logs", NAME, "--lines", "201", code=2)
+    f.cli("metrics", NAME, code=1)
+    f.cli("metrics", NAME, "--format", "private-test", code=2)
+    f.log.unlink()
+    f.log.symlink_to(f.cfg)
+    f.cli("logs", NAME, code=1)
+    f.log.unlink()
+    with f.log.open("wb") as output:
+        output.write(b"old private-test\n")
+        output.seek(32 * 1024 * 1024)
+        output.write(b"\nexcluded\n" + b"x" * 4096 + b"\n\x1b[31mred\x07\r\npartial")
+    f.log.chmod(0o644)
+    f.cli("logs", NAME, code=1)
+    f.log.chmod(0o600)
+    output = f.cli("logs", NAME, "--lines", "2")
+    check(
+        output.isascii() and not any(ord(c) < 32 and c != "\n" for c in output),
+        "unsafe terminal output",
+    )
+    check(
+        [json.loads(s) for s in output.splitlines()]
+        == ["x" * 1024 + "...", "\x1b[31mred\x07\r"],
+        "tail bounds",
+    )
+    with f.log.open("ab") as log:
+        log.write(b"\nsnapshot version=1 role=relay\nsummary bytes=1 active=0\n")
+
+
+def test(f):
+    with (
+        socket.create_server((LOCAL, 0)) as first,
+        socket.create_server((LOCAL, 0)) as second,
+    ):
+        first.settimeout(3)
+        second.settimeout(3)
+        (port,) = ports(socket.SOCK_STREAM, 1)
+
+        def mapping(target, listen=port):
+            return f"map tcp {LOCAL}:{listen} {LOCAL}:{target.getsockname()[1]}\n"
+
+        initial = "role forward\n" + mapping(first)
+        changed = "role forward\n" + mapping(second)
+        collision = changed + mapping(first, second.getsockname()[1])
+        f.cfg.write_text(initial)
+        f.cfg.chmod(0o644)
+        invoke = f.cli
+        invoke("check", f.cfg, code=1)
+        f.cfg.chmod(0o600)
+        invoke("check", f.cfg.parent)
+        invoke("check", f.cfg)
+        check(not f.root.exists(), "check wrote state")
+        if f.linux:
+            saved = f.binary
+            f.binary = saved.with_name("can't-exec")
+            shutil.copy2(saved, f.binary)
+            invoke("install", NAME, f.cfg, code=1)
+            check(not f.unit.exists(), "systemd-incompatible executable")
+            f.binary = saved
+        link = f.cfg.with_name("link")
+        link.symlink_to(f.cfg)
+        invoke("install", NAME, link, code=1)
+        pipe = f.cfg.with_name("pipe")
+        os.mkfifo(pipe, 0o600)
+        invoke("check", pipe, code=1)
+        invoke("check", "", code=2)
+        invoke("install", NAME, "", code=2)
+        invoke("reload", NAME, "--from", "", code=2)
+        invoke("install", "../private-test", f.cfg, code=2)
+        invoke("--binary", f.binary, "check", f.cfg, code=2)
+        invoke("status", "x\nprivate-test", code=2)
+        f.inspect("unregistered", restart=False)
+        f.unit.parent.mkdir(parents=True, exist_ok=True)
+        f.unit.symlink_to(f.cfg)
+        invoke("install", NAME, f.cfg, code=1)
+        invoke("uninstall", NAME, code=1)
+        check(f.unit.is_symlink() and f.cfg.read_text() == initial, "followed symlink")
+        f.unit.unlink()
+
+        f.fail = "enable" if f.linux else "print"
+        invoke("install", NAME, f.cfg, "--autostart", code=1)
+        check(
+            not f.unit.exists() and not f.enabled and not f.child,
+            "failed install survived",
+        )
+        invoke("install", NAME, f.cfg.parent, "--autostart")
+        f.inspect("stopped", auto=True)
+        check_logs(f)
+        for path in (f.log, f.unit, f.root, f.root / (NAME + ".accepted")):
+            check(not path.stat().st_mode & 0o077, "insecure file")
+        original = f.unit.read_bytes()
+        if f.linux:
+            for text in (b"Restart=on-failure", b"StartLimitBurst=4", b"RestartSec=15"):
+                check(text in original, "restart limits")
+        else:
+            plist = plistlib.loads(original)
+            check(
+                plist["KeepAlive"] == {"SuccessfulExit": False}
+                and plist["ThrottleInterval"] >= 10,
+                "restart throttle",
+            )
+            check(f.login.read_bytes() == original, "login item")
+        invoke("install", NAME, f.cfg, "--autostart")
+        invoke("install", NAME, f.cfg, "--no-restart", code=1)
+        invoke("reload", NAME, code=1)
+        f.fail = "start" if f.linux else "bootstrap"
+        invoke("start", NAME, code=1)
+        f.inspect("stopped", auto=True)
+        with socket.create_server((LOCAL, port)):
+            invoke("start", NAME, code=1)
+        f.inspect("stopped", auto=True)
+        invoke("start", NAME)
+        pid = f.child.pid
+        invoke("start", NAME)
+        f.inspect("running", auto=True)
+        invoke("disable", NAME)
+        invoke("disable", NAME)
+        f.inspect("running")
+        f.foreign = True
+        invoke("uninstall", NAME, code=1)
+        f.foreign = False
+        f.unit.write_bytes(original + b"\n")
+        invoke("stop", NAME, code=1)
+        f.unit.write_bytes(original)
+        check(f.child.pid == pid, "operation restarted active node")
+
+        candidate = f.cfg.with_name("next conf")
+        candidate.write_text(changed)
+        candidate.chmod(0o600)
+        with (
+            socket.create_connection((LOCAL, port), timeout=3) as client,
+            first.accept()[0] as backend,
+        ):
+            backend.settimeout(3)
+            exchange(client, backend)
+            sample = json.loads(invoke("metrics", NAME))
+            check(
+                sample["role"] == "forward" and sample["summary"]["opened"] == 1,
+                "stale metrics",
+            )
+            prom = invoke("metrics", NAME, "--format", "prometheus")
+            check(
+                'flayer_opened_total{role="forward"} 1' in prom.splitlines(),
+                "wrong Prometheus sample",
+            )
+            f.fail = "kill"
+            check(not invoke("metrics", NAME, code=1), "served stale metrics on denial")
+            f.cfg.write_text("role private-test\n")
+            invoke("reload", NAME, code=1)
+            check(f.cfg.read_text() == initial and f.signals == 0, "invalid reload")
+            rejected = list(f.root.glob(NAME + ".rejected-*"))
+            check(
+                len(rejected) == 1 and rejected[0].read_text() == "role private-test\n",
+                "lost edit",
+            )
+            f.fail = "kill"
+            invoke("reload", NAME, "--from", candidate, code=1)
+            check(f.cfg.read_text() == initial, "permission failure did not roll back")
+            invoke("reload", NAME, "--from", candidate)
+            check(
+                f.cfg.read_text() == changed and f.child.pid == pid, "reload restarted"
+            )
+            exchange(client, backend)
+            with (
+                socket.create_connection((LOCAL, port), timeout=3) as new_client,
+                second.accept()[0] as new_backend,
+            ):
+                new_backend.settimeout(3)
+                exchange(new_client, new_backend)
+                candidate.write_text(collision)
+                invoke("reload", NAME, "--from", candidate, code=1)
+                check(
+                    f.cfg.read_text() == changed and candidate.read_text() == collision,
+                    "rejection rollback",
+                )
+                exchange(new_client, new_backend)
+                exchange(client, backend)
+                f.concurrent = changed + "# concurrent edit\n"
+                invoke("reload", NAME, "--from", candidate, code=1)
+                check(
+                    f.cfg.read_text().endswith("# concurrent edit\n"),
+                    "concurrent edit lost",
+                )
+                f.cfg.write_text(initial)
+                invoke("reload", NAME)
+                check(f.child.pid == pid, "replaced process")
+        invoke("restart", NAME)
+        check(f.child.pid != pid, "restart did not replace process")
+        with (
+            socket.create_connection((LOCAL, port), timeout=3) as client,
+            first.accept()[0] as backend,
+        ):
+            exchange(client, backend)
+        invoke("enable", NAME)
+        invoke("stop", NAME)
+        invoke("stop", NAME)
+        f.inspect("stopped", auto=True)
+        f.log.unlink()
+        invoke("start", NAME)
+        f.cfg.unlink()
+        invoke("restart", NAME, code=1)
+        f.inspect("running", auto=True)
+        if f.linux:
+            f.fail = "daemon-reload"
+            invoke("uninstall", NAME, code=1)
+            f.inspect("stopped", auto=True)
+        else:
+            f.login.write_bytes(b"private-test")
+            invoke("uninstall", NAME, code=1)
+            check(f.child is not None and f.login.exists(), "removed wrong login item")
+            f.login.write_bytes(original)
+        invoke("uninstall", NAME)
+        check(not f.unit.exists() and not f.child and not f.enabled, "residual job")
+        check(f.linux or not f.login.exists(), "residual login setting")
+        invoke("uninstall", NAME)
+        f.inspect("unregistered", restart=False)
+        f.cfg.write_text(initial)
+        f.cfg.chmod(0o600)
+        invoke("install", NAME, f.cfg, "--no-restart")
+        f.inspect("stopped", restart=False)
+        invoke("uninstall", NAME)
+        check(f.cfg.read_text() == initial, "removed user input")
+
+
+def run(binary):
+    for platform in ("linux", "darwin"):
+        with (
+            tempfile.TemporaryDirectory(prefix="flayer $%n ") as tmp,
+            Manager(Path(tmp).resolve(), platform, binary) as fixture,
+        ):
+            test(fixture)
+        print(platform, "user manager fixture and loopback OK")
+
+
+if __name__ == "__main__":
+    run(Path(sys.argv[1]).resolve())

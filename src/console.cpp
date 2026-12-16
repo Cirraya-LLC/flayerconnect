@@ -16,6 +16,24 @@ namespace flayer {
 namespace {
 namespace fs = std::filesystem;
 
+const char* resource_name(Console mode) {
+    switch (mode) {
+    case Console::menu:
+        return "panel/terminal.py";
+    case Console::gui:
+        return "panel/run.py";
+    case Console::lab:
+        return "panel/experiment.py";
+    case Console::dns_health:
+        return "tools/edge_health.py";
+    case Console::metrics:
+        return "tools/metrics.py";
+    case Console::service:
+        return "tools/service.py";
+    }
+    throw std::logic_error("unknown console");
+}
+
 fs::path executable() {
 #if defined(__APPLE__)
     uint32_t size = 0;
@@ -35,12 +53,7 @@ fs::path executable() {
     // In particular, no script is loaded from the caller's working directory.
     const auto binary = executable();
     const auto bin = binary.parent_path();
-    const auto* name = mode == Console::gui          ? "panel/run.py"
-                       : mode == Console::lab        ? "panel/experiment.py"
-                       : mode == Console::dns_health ? "tools/edge_health.py"
-                       : mode == Console::metrics    ? "tools/metrics.py"
-                                                     : "panel/terminal.py";
-    const auto resource = fs::path("share/flayer") / name;
+    const auto resource = fs::path("share/flayer") / resource_name(mode);
     auto script = bin / resource;
     if (!fs::is_regular_file(script) && bin.filename() == "bin")
         script = bin.parent_path() / resource;

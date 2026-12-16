@@ -34,6 +34,7 @@ def smoke(prefix):
     resources = [
         ROOT / "tools/edge_health.py",
         ROOT / "tools/metrics.py",
+        ROOT / "tools/service.py",
         ROOT / "assets/icon.svg",
     ]
     resources.extend(
@@ -53,6 +54,7 @@ def smoke(prefix):
             "lab --help",
             "dns health --help",
             "metrics --help",
+            "service --help",
         ):
             text = subprocess.check_output(
                 [prefix / "bin/flayer", *command.split()],
