@@ -8,6 +8,7 @@ import tempfile
 from pathlib import Path
 
 from integration import LOCAL, Lab, check, stream
+from pool import scenario as exercise_pool
 from services import backend
 
 
@@ -36,9 +37,13 @@ def scenario(previous, candidate, protocol, previous_side):
                 transfer(b"before")
                 for endpoint in endpoints:
                     config = endpoint.path.read_text()
-                    endpoint.replace_config(config + "cipher none\n", "reload-rejected")
-                    transfer(b"unchanged")
-                    endpoint.replace_config(config)
+                    for changed in (
+                        config + "cipher none\n",
+                        config.replace("service ", "service 1 ", 1),
+                    ):
+                        endpoint.replace_config(changed, "reload-rejected")
+                        transfer(b"unchanged")
+                        endpoint.replace_config(config)
                 # The candidate replaces the first relay. Stop the other old
                 # relay and prove this same application session still works.
                 lab.replace_relay(0, lab.a, lab.extra[0])
@@ -66,10 +71,48 @@ def scenario(previous, candidate, protocol, previous_side):
         print(protocol, "baseline", previous_side, "passed")
 
 
+def signed_pool(previous, candidate, protocol, previous_side):
+    """Use the real signed publisher and read the stopped peer's cache both ways."""
+    with tempfile.TemporaryDirectory() as root, contextlib.ExitStack() as stack:
+        lab = Lab(root, protocol, candidate)
+        lab.programs = {previous_side: previous, "a": previous, "b": previous}
+        failed = True
+        try:
+            exercise_pool(lab, stack)
+            for node in (lab.entry, lab.exit):
+                cache = lab.root / f"{node.name}.pool.pool-state"
+                signed = cache.read_bytes()
+                check(
+                    signed == (lab.root / "source.pool").read_bytes(),
+                    "stale signed state",
+                )
+                for binary in (previous, candidate):
+                    command = [binary, "pool", "status", node.path]
+                    info = subprocess.check_output(command, text=True, timeout=5)
+                    check("revision=3 " in info, "lost accepted revision on rollback")
+                    cache.write_bytes(signed.replace(b"group-c", b"group-z"))
+                    bad = subprocess.run(
+                        command, capture_output=True, timeout=5, check=False
+                    )
+                    check(
+                        bad.returncode > 0, "tampered cache accepted or reader crashed"
+                    )
+                    cache.write_bytes(signed)
+            print(protocol, "signed pool baseline", previous_side, "passed")
+            failed = False
+        finally:
+            lab.cleanup(failed)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("baseline", type=Path)
     parser.add_argument("candidate", type=Path)
+    parser.add_argument(
+        "--signed-pool",
+        action="store_true",
+        help="also exercise signed subscriptions, mixed relays and stored state",
+    )
     args = parser.parse_args()
     previous = args.baseline.resolve(strict=True)
     candidate = args.candidate.resolve(strict=True)
@@ -83,6 +126,8 @@ def main():
     for protocol in ("tcp", "udp"):
         for side in ("entry", "exit"):
             scenario(previous, candidate, protocol, side)
+            if args.signed_pool:
+                signed_pool(previous, candidate, protocol, side)
 
 
 if __name__ == "__main__":

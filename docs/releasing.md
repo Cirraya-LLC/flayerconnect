@@ -68,21 +68,34 @@ executables built for the same host. Set `baseline` to the earlier executable.
 The test prints both SHA-256 digests and rejects identical binaries.
 
 ```sh
-python3 "$src/tests/upgrade.py" "$baseline" "$work/install/bin/flayer"
+python3 "$src/tests/upgrade.py" "$baseline" "$work/install/bin/flayer" --signed-pool
 ```
 
 The test runs on loopback with disposable keys and a temporary quota file.
 It pairs the earlier entry with the candidate exit, then swaps their roles,
-for both TCP and UDP. Each run checks that the endpoints reject an in-place
-change to plaintext, replaces one relay with the candidate and stops the
+for both TCP and UDP. Each run checks that the endpoints reject changing
+to plaintext or switching to numbered services in place. It replaces one
+relay with the candidate and stops the
 other relay. The same TCP connection or UDP mapping must keep working.
 Both builds must agree on the usage and read a limit updated by the candidate.
 
-Record the four results alongside the digests. Call out any unsupported
-features in the baseline. This check covers the default tunnel cipher and
-the tested quota format. It does not restart a live endpoint, migrate
-production state or establish compatibility with other releases.
-Remove the temporary directory after review.
+The `--signed-pool` option adds four mixed-version subscription runs.
+They exercise a rejected rollback, a tampered feed, a temporary outage,
+a retired relay and a replacement. After shutdown, each executable must
+read both endpoints' accepted revision and reject a tampered cache.
+Omit this option for a baseline without signed subscriptions and record
+the gap. The four basic runs still require quota and live reload support.
+
+Record the results alongside the digests. The tested formats and pair of
+builds define the compatibility claim. Before rolling back, stop the
+endpoint and restore a compatible configuration. Older binaries can reject
+new directives even when the wire format is unchanged. Preserve the current
+traffic totals and signed high-water records. A process restart ends live
+application connections.
+
+Run the [relay endurance check](soak.md) separately from tests that meter
+loopback traffic. Collect the per-protocol JSON, machine configuration and
+cycle count. Check failures before deleting the temporary build directory.
 
 ## CI and manual artifacts
 
