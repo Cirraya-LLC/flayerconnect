@@ -14,11 +14,30 @@ from reconfigure import exchange, pair
 from services import backend
 
 
+def relay_bases(count, slots):
+    # The bind checks finish before the topology starts. Outgoing connections
+    # must not take a port meant for a relay that joins later.
+    first, last = 32768, 65535
+    if sys.platform == "linux":
+        with (
+            contextlib.suppress(OSError, ValueError),
+            open("/proc/sys/net/ipv4/ip_local_port_range", encoding="ascii") as f,
+        ):
+            first, last = map(int, f.read().split())
+    for low, high in ((18000, first - 1), (last + 1, 65535), (1024, first - 1)):
+        if high - low + 1 >= count * (slots + 1):
+            return low, high - slots
+    # An unusually wide ephemeral range can cover all unprivileged ports.
+    # In that case retain the ordinary per-port bind checks.
+    return 18000, 32767 - slots
+
+
 def reserve(count, slots, excluded):
+    low, high = relay_bases(count, slots)
     with contextlib.ExitStack() as stack:
         result = []
         for _ in range(400):
-            base = random.randint(18000, 46000)
+            base = random.randint(low, high)
             if any(base <= port <= base + slots for port in excluded):
                 continue
             with contextlib.ExitStack() as current:
