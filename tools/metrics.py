@@ -1,6 +1,8 @@
 """Export the last complete FlayerConnect status report from a file or stdin."""
 
 import argparse
+import io
+import ipaddress
 import json
 import math
 import os
@@ -11,6 +13,8 @@ import sys
 WINDOW = 16 * 1024 * 1024
 LINE = 16 * 1024
 MAX_PATHS = 32
+MAX_SERVICE = 65535
+MAX_BACKENDS = 8
 ENDPOINT = (
     "opened delivered duplicates packets duplicated retries unsent early_switches "
     "peer_handoffs cache_evictions idle_probe idle_ticks probe_ms rejected invalid"
@@ -29,6 +33,10 @@ TRAFFIC = (
     "tx_flow_bytes tx_punch_bytes rx_punch_bytes tx_payload_bytes feedback_bytes "
     "piggybacks repair_bytes repairs probes_saved"
 )
+RATE = "service send_kib_s source_kib_s waits dropped dropped_bytes source_overflow"
+BACKEND = "slot state cooldown_ms pending active connected failures timeouts skipped"
+UDP_BACKEND = "slot eligible active opened withdrawn"
+STATES = {"unknown": 0, "ready": 1, "cooldown": 2, "retry": 3, "probing": 4}
 FLAGS = {
     "idle_probe",
     "relay_exhausted",
@@ -40,6 +48,7 @@ FLAGS = {
     "quota_blocked",
     "peer_blocked",
     "usable",
+    "eligible",
 }
 DECIMALS = {"rtt_ms", "jitter_ms", "loss"}
 GAUGES = (
@@ -54,6 +63,11 @@ GAUGES = (
         "batch_peak",
         "probe_ms",
         "queue_bytes",
+        "pending",
+        "state",
+        "cooldown_ms",
+        "send_kib_s",
+        "source_kib_s",
     }
 )
 
@@ -63,6 +77,10 @@ class Invalid(Exception):
 
 
 def number(key, text):
+    if key == "state":
+        if text not in STATES:
+            raise Invalid
+        return STATES[text]
     if key in DECIMALS:
         if len(text) > 32 or not re.fullmatch(
             r"[0-9]+(?:\.[0-9]+)?(?:e[+-]?[0-9]+)?", text
@@ -80,22 +98,134 @@ def number(key, text):
     return value
 
 
-def fields(row, schema):
+def listener_index(text, listeners):
+    # Native forward maps have no service ID. Assign a local ordinal in
+    # snapshot order, keeping both the address and port out of the result.
+    if text not in listeners:
+        host, _, port = text.rpartition(":")
+        brackets = host.startswith("[") and host.endswith("]")
+        if len(host) > 128 or not 1 <= number("port", port) <= 65535:
+            raise Invalid
+        try:
+            address = ipaddress.ip_address(host[1:-1] if brackets else host)
+        except ValueError:
+            raise Invalid from None
+        if (
+            (address.version == 6) != brackets
+            or address.is_unspecified
+            or address.is_multicast
+        ):
+            raise Invalid
+        listeners[text] = len(listeners) + 1
+    return listeners[text]
+
+
+def fields(row, schema, listeners=None):
     # Only known numeric fields can leave this process. Never echo a bad row.
     names = schema.split()
     values = {}
     for token in row.split()[1:]:
         key, _, text = token.partition("=")
+        if listeners is not None and key in ("listen", "service") and key not in names:
+            raise Invalid
         if key in names:
             if key in values:
                 raise Invalid
-            values[key] = number(key, text)
+            values[key] = (
+                listener_index(text, listeners)
+                if key == "listen"
+                else number(key, text)
+            )
     if len(values) != len(names):
         raise Invalid
     return values
 
 
-def decode(header, rows, summary):
+def service_metrics(report, details):
+    role = report["role"]
+    direct = role == "forward"
+    selector = "listen" if direct else "service"
+    pools, udp_pools, listeners, rates = {}, {}, {}, {}
+    udp_active = 0
+    details.seek(0)
+    for raw in details:
+        line = raw.decode("ascii", errors="replace")
+        if line.startswith("rate "):
+            rate = fields(line, RATE)
+            service = rate["service"]
+            speed = max(rate["send_kib_s"], rate["source_kib_s"])
+            if (
+                role not in ("entry", "exit")
+                or service > MAX_SERVICE
+                or service in rates
+                or not 1 <= speed <= 1_000_000_000
+                or (role == "exit" and rate["source_kib_s"])
+            ):
+                raise Invalid
+            rates[service] = rate
+            continue
+
+        if role not in ("forward", "exit"):
+            raise Invalid
+        datagram = line.startswith("udp-backend ")
+        schema = UDP_BACKEND if datagram else BACKEND
+        backend = fields(line, f"{selector} {schema}", listeners)
+        group = backend[selector]
+        if direct:
+            backend["listener_index"] = backend.pop("listen")
+            if group > report["summary"]["maps"]:
+                raise Invalid
+        elif group > MAX_SERVICE:
+            raise Invalid
+        targets = (udp_pools if datagram else pools).setdefault(group, {})
+        slot = backend["slot"]
+        if not 1 <= slot <= MAX_BACKENDS or slot in targets:
+            raise Invalid
+        if datagram:
+            udp_active += backend["active"]
+            if (
+                len(udp_pools) > 256
+                or udp_active > (65535 if direct else 512)
+                or backend["withdrawn"] + backend["active"] > backend["opened"]
+            ):
+                raise Invalid
+        elif (
+            backend["cooldown_ms"] > 600000
+            or bool(backend["cooldown_ms"]) != (backend["state"] == STATES["cooldown"])
+            or backend["timeouts"] > backend["failures"]
+            or backend["active"] > backend["connected"]
+            or backend["pending"] + backend["active"] > (65535 if direct else 128)
+        ):
+            raise Invalid
+        targets[slot] = backend
+    if direct:
+        if (
+            len(pools) + len(udp_pools) > report["summary"]["maps"]
+            or udp_active > report["summary"]["udp"]
+        ):
+            raise Invalid
+    else:
+        services = pools.keys() | udp_pools.keys() | rates.keys()
+        if (pools and udp_pools) or (0 in services and len(services) > 1):
+            raise Invalid
+    for key, groups, minimum in (
+        ("backends", pools, 2),
+        ("udp_backends", udp_pools, 1),
+    ):
+        if not groups:
+            continue
+        report[key] = []
+        for group in sorted(groups):
+            slots = groups[group]
+            # A UDP status file may gate the primary alone.
+            if len(slots) < minimum or max(slots) != len(slots):
+                raise Invalid
+            report[key].extend(slots[i] for i in sorted(slots))
+    if rates:
+        report["rates"] = [rates[i] for i in sorted(rates)]
+
+
+def decode(header, rows, summary, details):
     match = re.fullmatch(r"snapshot version=1 role=([a-z]+)", header)
     if not match or match[1] not in SUMMARY:
         raise Invalid
@@ -127,12 +257,14 @@ def decode(header, rows, summary):
             and not (path["exhausted"] or path["quota_blocked"] or path["peer_blocked"])
         )
         paths[slot] = path
-    return {
+    report = {
         "schema_version": 1,
         "role": role,
         "summary": stats,
         "paths": [paths[i] for i in sorted(paths)],
     }
+    service_metrics(report, details)
+    return report
 
 
 def read_report(stream, size=None):
@@ -150,7 +282,17 @@ def read_report(stream, size=None):
             latest = header = None
             continue
         if not raw.startswith(
-            (b"ready", b"cipher=", b"snapshot", b"health", b"traffic", b"summary")
+            (
+                b"ready",
+                b"cipher=",
+                b"snapshot",
+                b"health",
+                b"traffic",
+                b"summary",
+                b"backend",
+                b"udp-backend",
+                b"rate",
+            )
         ):
             continue
         line = raw.rstrip(b"\r\n").decode("ascii", errors="replace")
@@ -158,14 +300,18 @@ def read_report(stream, size=None):
         if line == "ready" or line.startswith("cipher="):
             latest = header = None
         elif tag == "snapshot":
-            header, rows = line, []
+            header, rows, details = line, [], io.BytesIO()
         elif header is not None:
             if tag in ("health", "traffic"):
                 if len(rows) >= 2 * MAX_PATHS:
                     raise Invalid
                 rows.append(line)
+            elif tag in ("rate", "backend", "udp-backend"):
+                # Retain at most the input window as bytes. Parse service rows
+                # only for the final committed report, never for a torn tail.
+                details.write(raw)
             elif tag == "summary":
-                latest = header, rows, line
+                latest = header, rows, line, details
                 header = None
     if size is None and not left and stream.read(1):
         raise Invalid("input exceeds size limit")
@@ -190,11 +336,32 @@ def load(path):
 
 
 def prometheus(report):
-    for prefix, rows in (("", [report["summary"]]), ("path_", report["paths"])):
+    label_names = {
+        "id": "path_id",
+        "service": "service_id",
+        "listener_index": "listener_index",
+        "slot": "slot",
+    }
+    for prefix, rows in (
+        ("", [report["summary"]]),
+        ("path_", report["paths"]),
+        ("backend_", report.get("backends")),
+        ("udp_backend_", report.get("udp_backends")),
+        ("rate_", report.get("rates")),
+    ):
         if not rows:
             continue
+        labels = [
+            f'role="{report["role"]}"'
+            + "".join(
+                f',{label}="{row[key]}"'
+                for key, label in label_names.items()
+                if key in row
+            )
+            for row in rows
+        ]
         for key in rows[0]:
-            if key == "id":
+            if key in label_names:
                 continue
             kind = "gauge" if key in GAUGES else "counter"
             name = {"loss": "loss_ratio", "relay_limit": "relay_limit_bytes"}.get(
@@ -202,16 +369,19 @@ def prometheus(report):
             )
             if key.endswith("_ms"):
                 name = key[:-3] + "_seconds"
+            elif key.endswith("_kib_s"):
+                name = key.removesuffix("_kib_s") + "_bytes_per_second"
             if kind == "counter":
                 name += "_total"
             name = f"flayer_{prefix}{name}"
             print(f"# TYPE {name} {kind}")
-            for row in rows:
-                labels = f'role="{report["role"]}"'
-                if "id" in row:
-                    labels += f',path_id="{row["id"]}"'
-                value = row[key] / 1000 if key.endswith("_ms") else row[key]
-                print(f"{name}{{{labels}}} {value}")
+            for row, label in zip(rows, labels):
+                value = row[key]
+                if key.endswith("_ms"):
+                    value /= 1000
+                elif key.endswith("_kib_s"):
+                    value *= 1024
+                print(f"{name}{{{label}}} {value}")
 
 
 class Parser(argparse.ArgumentParser):

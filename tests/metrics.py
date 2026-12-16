@@ -1,13 +1,18 @@
 """Exercise the installed command, synthetic frames and loopback process logs."""
 
+import contextlib
 import json
 import re
+import socket
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
-from integration import Lab, check
+from integration import LOCAL, Lab, check, udp_roundtrip
+from reconfigure import exchange, pair
+from services import backend
 
 HEADER = b"snapshot version=1 role=entry\n"
 HEALTH = (
@@ -27,13 +32,34 @@ SUMMARY = (
 )
 PAIR = HEALTH + TRAFFIC
 FRAME = HEADER + b"session flow=89123456 carrier=private-test\n" + PAIR + SUMMARY
+EXIT = HEADER.replace(b"entry", b"exit")
+RATE = (
+    b"rate service=7 send_kib_s=96 source_kib_s=0 waits=14 dropped=0 "
+    b"dropped_bytes=0 source_overflow=0 client=private-test\n"
+)
+BACKENDS = (
+    b"backend service=7 slot=1 state=cooldown cooldown_ms=750 pending=0 active=0 "
+    b"connected=0 failures=1 timeouts=1 skipped=3 address=private-test\n"
+    b"backend service=7 slot=2 state=ready cooldown_ms=0 pending=0 active=1 "
+    b"connected=3 failures=0 timeouts=0 skipped=0\n"
+)
+UDP_BACKENDS = (
+    b"udp-backend service=7 slot=1 eligible=0 active=0 opened=4 withdrawn=2 file=private-test\n"
+    b"udp-backend service=7 slot=2 eligible=1 active=1 opened=3 withdrawn=0\n"
+)
 
 
 def run(command, *args, data=b"", code=0):
     result = subprocess.run(
         [*command, *args], input=data, capture_output=True, timeout=8, check=False
     )
-    for secret in (b"private-test", b"89123456", b"127.0.0.1", b"test.key"):
+    for secret in (
+        b"private-test",
+        b"89123456",
+        b"127.0.0.1",
+        b"::1",
+        b"test.key",
+    ):
         check(secret not in result.stdout + result.stderr, "sensitive value exported")
     check(result.returncode == code, f"unexpected exit {result.returncode}")
     if code:
@@ -47,6 +73,10 @@ def run(command, *args, data=b"", code=0):
 
 def examples(command, root):
     report = json.loads(run(command, data=FRAME))
+    check(
+        set(report) == {"schema_version", "role", "summary", "paths"},
+        "old schema changed",
+    )
     check(report["schema_version"] == 1 and report["role"] == "entry", "wrong schema")
     (path,) = report["paths"]
     check(path["tx_bytes"] == 2**64 - 1 and path["usable"] == 1, "lost precision")
@@ -137,10 +167,220 @@ def examples(command, root):
     run(command, "--format", "private-test", code=2)
 
 
+def service_examples(command):
+    frame = EXIT + BACKENDS + RATE + PAIR + SUMMARY
+    report = json.loads(run(command, data=frame))
+    first, second = report["backends"]
+    check((first["service"], first["state"], second["active"]) == (7, 2, 1), "bad pool")
+    check(report["rates"][0]["waits"] == 14, "missing TCP waits")
+    text = run(command, "--format", "prometheus", data=frame)
+    for expected in (
+        "# TYPE flayer_backend_state gauge",
+        "# TYPE flayer_backend_active gauge",
+        "# TYPE flayer_backend_pending gauge",
+        "# TYPE flayer_backend_failures_total counter",
+        'flayer_backend_cooldown_seconds{role="exit",service_id="7",slot="1"} 0.75',
+        'flayer_backend_connected_total{role="exit",service_id="7",slot="2"} 3',
+        'flayer_rate_send_bytes_per_second{role="exit",service_id="7"} 98304',
+        'flayer_rate_waits_total{role="exit",service_id="7"} 14',
+    ):
+        check(expected in text.splitlines(), "bad service metric")
+    source = (
+        b"rate service=0 send_kib_s=0 source_kib_s=1000000000 waits=0 dropped=2 "
+        b"dropped_bytes=18446744073709551615 source_overflow=1\n"
+    )
+    entry = HEADER + source + SUMMARY
+    row = json.loads(run(command, data=entry))["rates"][0]
+    check(row["dropped_bytes"] == 2**64 - 1 and row["service"] == 0, "lost UDP drops")
+    text = run(command, "--format", "prometheus", data=entry)
+    check(
+        'flayer_rate_source_bytes_per_second{role="entry",service_id="0"} 1024000000000'
+        in text.splitlines(),
+        "source limit not converted",
+    )
+    forward = b"snapshot version=1 role=forward\n"
+    summary = b"summary maps=2 tcp=2 udp=0 opened=6 rejected=0 errors=0\n"
+    v4 = BACKENDS.replace(b"service=7", b"listen=127.0.0.1:49307")
+    v6 = BACKENDS.replace(b"service=7", b"listen=[::1]:49307")
+    direct = forward + v4 + v6 + summary
+    public = run(command, data=direct)
+    check(
+        "49307" not in public and "listen=" not in public, "private listener exported"
+    )
+    rows = json.loads(public)["backends"]
+    check(
+        [(r["listener_index"], r["slot"]) for r in rows]
+        == [(1, 1), (1, 2), (2, 1), (2, 2)],
+        "forward maps merged",
+    )
+    text = run(command, "--format", "prometheus", data=direct)
+    check("49307" not in text, "private port exported")
+    check(
+        'flayer_backend_active{role="forward",listener_index="2",slot="2"} 1'
+        in text.splitlines(),
+        "wrong listener index",
+    )
+    torn = EXIT + BACKENDS + b"rate private-test\n"
+    check(json.loads(run(command, data=frame + torn)) == report, "published torn pool")
+    check("backends" not in json.loads(run(command, data=frame + FRAME)), "stale pool")
+    # Exercise a full pool, all five state codes and out-of-order input.
+    full = bytearray(EXIT)
+    for slot in range(8, 0, -1):
+        code = (slot - 1) % 5
+        state = ("unknown", "ready", "cooldown", "retry", "probing")[code]
+        full.extend(
+            f"backend service=65535 slot={slot} state={state} "
+            f"cooldown_ms={600000 if code == 2 else 0} pending={int(code == 4)} "
+            f"active=0 connected={int(code == 1)} failures={int(code > 1)} "
+            "timeouts=0 skipped=0\n".encode()
+        )
+    result = json.loads(run(command, data=bytes(full) + SUMMARY))
+    check(
+        [r["state"] for r in result["backends"]] == [0, 1, 2, 3, 4, 0, 1, 2],
+        "state order or identities changed",
+    )
+    for bad in (
+        HEADER + BACKENDS + SUMMARY,
+        EXIT + source + SUMMARY,
+        EXIT + RATE * 2 + SUMMARY,
+        EXIT + BACKENDS * 2 + SUMMARY,
+        EXIT + BACKENDS.splitlines(True)[0] + SUMMARY,
+        frame.replace(b"slot=2", b"slot=3"),
+        frame.replace(b"slot=2", b"slot=9"),
+        frame.replace(b"service=7", b"service=65536"),
+        frame.replace(b"service=7", b"service=0", 2),
+        frame.replace(b"state=ready", b"state=private-test"),
+        frame.replace(b"cooldown_ms=750", b"cooldown_ms=600001"),
+        frame.replace(b"timeouts=1", b"timeouts=2"),
+        frame.replace(b"active=1", b"active=4"),
+        frame.replace(b"pending=0", b"pending=129"),
+        frame.replace(b"send_kib_s=96", b"send_kib_s=0"),
+        frame.replace(b"send_kib_s=96", b"send_kib_s=1000000001"),
+        frame.replace(b"waits=14", b"waits=14 waits=0"),
+        frame.replace(b"waits=14", b"waits=18446744073709551616"),
+        direct.replace(b"127.0.0.1", b"private-test"),
+        direct.replace(b"49307", b"65536"),
+        direct.replace(b"maps=2", b"maps=1"),
+        direct.replace(b"listen=", b"service=7 listen="),
+        EXIT + b"backend\n" + SUMMARY,
+        EXIT + b"rate\n" + SUMMARY,
+        forward + RATE + summary,
+        forward + v4 + v4 + summary,
+    ):
+        run(command, data=bad, code=1)
+
+
+def udp_examples(command):
+    frame = EXIT + UDP_BACKENDS + RATE + SUMMARY
+    first, second = json.loads(run(command, data=frame))["udp_backends"]
+    check((first["withdrawn"], second["eligible"]) == (2, 1), "wrong UDP metrics")
+    text = run(command, "--format", "prometheus", data=frame)
+    for expected in (
+        "# TYPE flayer_udp_backend_eligible gauge",
+        "# TYPE flayer_udp_backend_active gauge",
+        "# TYPE flayer_udp_backend_opened_total counter",
+        'flayer_udp_backend_withdrawn_total{role="exit",service_id="7",slot="1"} 2',
+    ):
+        check(expected in text.splitlines(), "bad UDP metric")
+    gate = UDP_BACKENDS.splitlines(True)[0].replace(b"service=7", b"service=0")
+    check(
+        len(json.loads(run(command, data=EXIT + gate + SUMMARY))["udp_backends"]) == 1,
+        "primary-only gate",
+    )
+    forward = b"snapshot version=1 role=forward\n"
+    summary = b"summary maps=2 tcp=1 udp=1 opened=8 rejected=0 errors=0\n"
+    direct = (
+        forward
+        + (BACKENDS + UDP_BACKENDS).replace(b"service=7", b"listen=[::1]:49307")
+        + summary
+    )
+    public = run(command, data=direct)
+    report = json.loads(public)
+    check(
+        "49307" not in public
+        and all(
+            r["listener_index"] == 1
+            for r in report["backends"] + report["udp_backends"]
+        ),
+        "mixed listener exposure",
+    )
+    text = run(command, "--format", "prometheus", data=direct)
+    check(
+        "49307" not in text
+        and 'flayer_udp_backend_active{role="forward",listener_index="1",slot="2"} 1'
+        in text.splitlines(),
+        "wrong UDP listener label",
+    )
+    for bad in (
+        HEADER + UDP_BACKENDS + SUMMARY,
+        EXIT + BACKENDS + UDP_BACKENDS + SUMMARY,
+        EXIT + gate + RATE + SUMMARY,
+        EXIT + UDP_BACKENDS * 2 + SUMMARY,
+        EXIT + b"udp-backend\n" + SUMMARY,
+        frame.replace(b"eligible=1", b"eligible=2"),
+        frame.replace(b"eligible=1", b"eligible=private-test"),
+        frame.replace(b"slot=2", b"slot=3"),
+        frame.replace(b"withdrawn=2", b"withdrawn=5"),
+        frame.replace(b"active=1 opened=3", b"active=513 opened=513"),
+        direct.replace(b"maps=2", b"maps=1"),
+        direct.replace(b"udp=1", b"udp=0"),
+        direct.replace(b"udp-backend listen=", b"udp-backend service="),
+    ):
+        run(command, data=bad, code=1)
+
+
+def native_services(binary, command):
+    with tempfile.TemporaryDirectory() as root, contextlib.ExitStack() as stack:
+        lab = Lab(root, "tcp", binary, extra=1)
+        stack.callback(lab.cleanup, False)
+        primary = stack.enter_context(socket.socket())
+        primary.bind((LOCAL, lab.origin))
+        backup = backend(stack, lab, lab.extra[0])
+        lab.start(
+            f"rule 7 {LOCAL}/32 best 1,2",
+            entry_services=f"service 7 {LOCAL}:{lab.app}\nrate 7 96 64\nsource-rate 7 48",
+            exit_services=f"service 7 {LOCAL}:{lab.origin}\nrate 7 96 64\n"
+            f"backend 7 {LOCAL}:{lab.extra[0]}\nconnect-ms 600",
+        )
+        exchange(pair(stack, backup, lab.app), b"service metrics")
+        for child, speed, source in ((lab.entry, 96, 48), (lab.exit, 64, 0)):
+            child.traffic(1)
+            report = json.loads(run(command, child.log))
+            (rate,) = report["rates"]
+            check(
+                (rate["send_kib_s"], rate["source_kib_s"]) == (speed, source),
+                "bad rates",
+            )
+            if child is lab.exit:
+                first, second = report["backends"]
+                check(first["failures"] == 1 and second["active"] == 1, "bad failover")
+            else:
+                check("backends" not in report, "entry owns no backends")
+        lab.finish()
+
+
 def native(binary, command, root):
     lab = Lab(root, "udp", binary)
     try:
-        lab.start("rule 127.0.0.1/32 best 1,2")
+        status = root / "private-test"
+        status.write_text(f"primary up {int(time.time()) + 60}\n")
+        status.chmod(0o600)
+        lab.start(
+            "rule 127.0.0.1/32 best 1,2",
+            exit_services=f"service {LOCAL}:{lab.origin}\nudp-pool private-test primary",
+        )
+        with contextlib.ExitStack() as stack:
+            target = backend(stack, lab, lab.origin)
+            client = stack.enter_context(socket.socket(socket.AF_INET, lab.kind))
+            client.settimeout(3)
+            client.connect((LOCAL, lab.app))
+            udp_roundtrip(client, target, b"UDP backend sample")
+            lab.exit.traffic(1)
+            (row,) = json.loads(run(command, lab.exit.log))["udp_backends"]
+            check(
+                (row["service"], row["eligible"], row["active"]) == (0, 1, 1),
+                "wrong UDP gate",
+            )
         sample = lab.entry.traffic(1)
         periodic = json.loads(run(command, lab.entry.log))
         check(
@@ -169,4 +409,7 @@ if __name__ == "__main__":
     cli = [executable, "metrics"]
     with tempfile.TemporaryDirectory() as directory:
         examples(cli, Path(directory))
+        service_examples(cli)
+        udp_examples(cli)
         native(executable, cli, Path(directory))
+        native_services(executable, cli)

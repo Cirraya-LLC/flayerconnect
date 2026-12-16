@@ -53,25 +53,67 @@ confirm that the process is still running.
 | `summary` | Numeric process totals and gauges from the native summary. Fields depend on the role and relay transport. |
 | `paths` | Entry and exit health and traffic samples ordered by numeric slot `id` (1–32). Empty for roles without endpoint paths. |
 | `paths[].usable` | 1 when enabled, available and live with no exhausted limit, local quota pause or peer pause. A standby can be usable even if a particular service never selects it. |
+| `backends` | Optional [TCP target samples](backend.md). Each row uses a numeric `service` on an exit or a local `listener_index` on a forwarder, plus `slot` (1–8). |
+| `udp_backends` | Optional [UDP target samples](udp-backend.md), with the same numeric labels as TCP. Includes pools with only one health-checked target. |
+| `rates` | Optional payload limits and admission counts by numeric `service` at the sending endpoint. |
 
 JSON retains millisecond units, 0/1 flags and integer counters up to
 `2^64 - 1`. Use an integer-aware JSON reader for exact byte counts. The
 probe loss estimate is a ratio between 0 and 1. Counters can reset on
 restart. A path ID identifies a slot whose peer can change on reload.
 
+Optional arrays appear only when the process reports those rows.
+Service 0 denotes an unnumbered service. All Prometheus samples carry the
+`role` label. Keep processes of the same role on separate scrape targets to
+avoid duplicate series.
+
 Prometheus names start with `flayer_` for summaries or `flayer_path_` for
-paths. Counters end in `_total`. State flags, current connection counts,
+paths, with a `path_id` label on paths. Counters end in `_total`.
+State flags, current connection counts,
 map counts, queue size, batch peak, relay limit and timing samples are
 gauges. Milliseconds become seconds (`rtt_ms` → `rtt_seconds`, for example).
 `loss` becomes `loss_ratio` and `relay_limit` becomes `relay_limit_bytes`.
-The only labels are `role` and, for paths, `path_id`. Keep processes of
-the same role on separate scrape targets to avoid duplicate series.
 
 ```text
 # TYPE flayer_path_rtt_seconds gauge
 flayer_path_rtt_seconds{role="entry",path_id="1"} 0.0075
 # TYPE flayer_path_tx_bytes_total counter
 flayer_path_tx_bytes_total{role="entry",path_id="1"} 1024
+```
+
+### TCP and UDP targets and payload limits
+
+- `flayer_backend_` and `flayer_udp_backend_` samples use `service_id` or
+  `listener_index`, plus `slot`. Slot 1 is the primary. The listener index
+  starts at 1 and counts distinct listening addresses and ports in backend
+  report order. The two protocols of a shared listener use the same index.
+  Both positions describe the **current snapshot**. A reload can move a target
+  to another slot or change a listener's index. The exporter omits addresses,
+  port numbers, health filenames and target names.
+- TCP `state` codes are 0 unknown, 1 last handshake successful,
+  2 cooling down, 3 eligible to retry and 4 testing recovery. The other
+  gauges are `cooldown_ms`, `pending` and `active`. Counts include `connected`,
+  `failures`, `timeouts` (a subset of failures) and `skipped`. A successful
+  TCP handshake gives no assurance about the application response.
+- UDP `eligible` is 1 while local health allows new mappings to this target.
+  `active` counts current mappings. `opened` counts mappings created and
+  `withdrawn` counts mappings closed when eligibility was lost. Measure
+  actual application deliveries separately.
+- `flayer_rate_` samples use `service_id`. JSON `send_kib_s` is the configured
+  service limit for uploads on entry and downloads on exit. `source_kib_s`
+  is the entry's per-source limit. Zero means that limit is disabled.
+  Prometheus converts these gauges to `send_bytes_per_second` and
+  `source_bytes_per_second` by multiplying by 1024. Measure actual throughput
+  separately.
+- `waits` counts TCP waits, `dropped` and `dropped_bytes` count UDP admission
+  drops, and `source_overflow` counts exhausted source-bucket capacity. No
+  per-client labels are emitted.
+
+```text
+# TYPE flayer_backend_active gauge
+flayer_backend_active{role="exit",service_id="7",slot="2"} 1
+# TYPE flayer_rate_send_bytes_per_second gauge
+flayer_rate_send_bytes_per_second{role="exit",service_id="7"} 65536
 ```
 
 ## Input and failure handling
@@ -81,8 +123,9 @@ flayer_path_tx_bytes_total{role="entry",path_id="1"} 1024
   from a compatible binary. Never interleave processes in the same input.
 - An unfinished report leaves the preceding complete one available.
   A new `ready` or `cipher=` startup line clears earlier reports. A malformed
-  completed report fails validation, including duplicate path IDs or
-  mismatched health and traffic rows.
+  completed report fails validation. Examples include duplicate path or
+  rate IDs, mismatched health and traffic rows, missing backend slots
+  and out-of-range values.
 - The reader scans up to the last 16 MiB of a regular file. Stdin is
   limited to 16 MiB. Each line can occupy up to 16 KiB including its newline.
 - Exit status 0 indicates success, 1 an input or I/O error and 2 invalid

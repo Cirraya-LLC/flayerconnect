@@ -50,17 +50,22 @@ flayer metrics --format prometheus entry.log >"$tmp" && mv "$tmp" entry.prom || 
 | `summary` | 原生进程报告中的累计值和当前状态。字段取决于角色及中继传输协议。 |
 | `paths` | 入口或出口的线路健康度和流量，按数字槽位 `id`（1–32）排序。没有端点线路时为空数组。 |
 | `paths[].usable` | 线路已启用、本地可用、探测在线，且未触及发送上限、本地或对端额度未暂停时为 1。即使具体服务没有选中某条备用线路，它也可能处于可用状态。 |
+| `backends` | 可选的 [TCP 后端样本](backend.zh-CN.md)。出口用数字服务号 `service`，单机转发用本地序号 `listener_index`。两者都带目标位置 `slot`（1–8）。 |
+| `udp_backends` | 可选的 [UDP 后端样本](udp-backend.zh-CN.md)。数字标签和 TCP 相同。即使只对主目标检查健康状态，也会有一行。 |
+| `rates` | 可选的业务限速和准入计数，按发送端的数字服务号 `service` 区分。 |
 
 JSON 保留毫秒单位、0/1 状态值和最大为 `2^64 - 1` 的整数计数。精确统计字节时，
 请使用能保留大整数的 JSON 读取器。探测丢包率取值为 0 到 1。进程重启可能使
 计数归零。线路编号代表槽位，重载配置后同一个槽位可以指向不同的对端。
 
-Prometheus 进程指标以 `flayer_` 开头，线路指标以 `flayer_path_` 开头。
+可选数组只在进程报告相关行时出现。未编号的服务记作 0。所有 Prometheus
+样本都带 `role` 标签。同一角色的多个进程请使用独立采集目标，避免重复时间序列。
+
+Prometheus 进程指标以 `flayer_` 开头，线路指标以 `flayer_path_` 开头并带 `path_id` 标签。
 累计计数以 `_total` 结尾。开关状态、当前连接数、映射数、队列大小、
 批处理峰值、中继额度上限和时间测量值均为 gauge。毫秒会换算成秒，例如
 `rtt_ms` 对应 `rtt_seconds`。`loss` 对应 `loss_ratio`，`relay_limit` 对应
-`relay_limit_bytes`。标签仅有 `role` 和线路的 `path_id`。同一角色的多个
-进程请使用独立的采集目标，以免生成重复的时间序列。
+`relay_limit_bytes`。
 
 ```text
 # TYPE flayer_path_rtt_seconds gauge
@@ -69,13 +74,41 @@ flayer_path_rtt_seconds{role="entry",path_id="1"} 0.0075
 flayer_path_tx_bytes_total{role="entry",path_id="1"} 1024
 ```
 
+### TCP、UDP 后端与业务限速
+
+- `flayer_backend_` 和 `flayer_udp_backend_` 指标带 `service_id` 或 `listener_index`，以及 `slot`。
+  主目标的 `slot` 为 1。按后端报告中监听地址和端口首次出现的顺序从 1 编号。
+  同一地址和端口的两个协议共用序号。两个位置都只代表**当前快照**，重载后可能对应
+  其他后端或其他监听。导出时省略 IP、端口、健康文件名和目标名称。
+- TCP 的 `state` 用 0 表示尚无握手结果，1 表示上次握手成功，2 表示冷却中，
+  3 表示可重试，4 表示正在验证恢复。其他 gauge 包括剩余冷却时间 `cooldown_ms`、
+  拨号中数量 `pending` 和活动连接数 `active`。累计计数包括成功 `connected`、
+  失败 `failures`、超时 `timeouts` 和跳过 `skipped`。超时已计入失败。
+  TCP 握手成功不能证明业务请求成功。
+- UDP 的 `eligible` 为 1 表示本地健康状态允许新映射使用该目标。`active` 为当前映射数。
+  `opened` 累计建立的映射数，`withdrawn` 累计目标失去资格后关闭的映射数。
+  应用实际收到的数据报数量需要单独统计。
+- `flayer_rate_` 指标带 `service_id`。JSON 的 `send_kib_s` 在入口表示服务上传限额，
+  在出口表示服务下载限额。`source_kib_s` 为入口每个来源 IP 的限额。0 表示该项无限制。
+  Prometheus 将这两个设置值乘以 1024，分别输出 `send_bytes_per_second`
+  和 `source_bytes_per_second`。实际吞吐量需要单独测量。
+- `waits` 为 TCP 等待次数，`dropped` 和 `dropped_bytes` 为 UDP 限速丢弃的包数与字节数，
+  `source_overflow` 为来源计量表容量不足的次数。两种输出都不附加客户标识。
+
+```text
+# TYPE flayer_backend_active gauge
+flayer_backend_active{role="exit",service_id="7",slot="2"} 1
+# TYPE flayer_rate_send_bytes_per_second gauge
+flayer_rate_send_bytes_per_second{role="exit",service_id="7"} 65536
+```
+
 ## 输入和错误处理
 
 - 每份报告以 `snapshot version=1 role=…` 开始，以带换行符的 `summary` 行结束。
   旧日志缺少起始标记，需要用支持此格式的程序重新采集。请勿混用多个进程的日志。
 - 遇到未写完的报告，仍可读取前一份完整报告。新的 `ready` 或 `cipher=` 启动行
-  会清除之前的结果。最新一份写完的报告若有重复的线路编号、健康度与流量行不匹配
-  等格式错误，导出会失败。
+  会清除之前的结果。最新一份写完的报告若有重复的线路或限速编号、健康度与流量行不匹配、
+  后端槽位缺失、数值越界等格式错误，导出会失败。
 - 普通文件最多扫描末尾 16 MiB。标准输入上限为 16 MiB。单行含换行符最多 16 KiB。
 - 退出码 0 表示成功，1 表示输入或读写错误，2 表示参数错误。错误提示省略输入
   原文和文件名。仅导出已知的数值字段，两种格式都不包含会话编号、地址、凭据、
