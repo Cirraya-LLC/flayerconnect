@@ -33,7 +33,7 @@ constexpr auto usage =
     "       flayer doctor [--json] [CONFIG]\n"
     "       flayer metrics [--format json|prometheus] [LOG|-]\n"
     "       flayer service check CONFIG | install NAME CONFIG [--autostart] [--no-restart]\n"
-    "       flayer service start|stop|restart|reload|status|enable|disable|uninstall NAME\n"
+    "       flayer service start|stop|restart|reload|restore|status|enable|disable|uninstall NAME\n"
     "       flayer service logs NAME [--lines N] | metrics NAME [--format json|prometheus]\n"
     "       flayer forward tcp|udp|both LISTEN TARGET [SOURCE_CIDRS]\n"
     "              IP:PORT or IP:FIRST-LAST, brackets around IPv6 addresses\n"

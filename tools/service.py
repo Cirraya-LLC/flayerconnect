@@ -579,6 +579,49 @@ def export_metrics(binary, snapshot, fmt):
     sys.stdout.buffer.write(result.stdout)
 
 
+def save_rejected(accepted, data):
+    with tempfile.NamedTemporaryFile(
+        dir=accepted.parent, prefix=accepted.stem + ".rejected-", delete=False
+    ) as copy:
+        copy.write(data)
+        copy.flush()
+        os.fsync(copy.fileno())
+
+
+def restore_job(manager, job, status, accepted):
+    """Restore the last accepted file without starting the registered job."""
+    if status.pid or status.state not in ("stopped", "failed"):
+        raise Problem("stop the service before restoring its configuration")
+    if config_path(job.config) != job.config:
+        raise Problem("configuration path changed")
+    data = read_private(accepted)
+    original = read_private(job.config) if exists(job.config) else None
+    if data == original:
+        validate(job.binary, job.config)
+        return
+    # Check beside the real file so relative references resolve as usual.
+    with tempfile.NamedTemporaryFile(dir=job.config.parent, suffix=".conf") as draft:
+        draft.write(data)
+        draft.flush()
+        if validate(job.binary, Path(draft.name)) != data:
+            raise Problem("restore candidate changed during validation")
+    if manager.status() != status or read_private(accepted) != data:
+        raise Problem("service or accepted configuration changed during restore")
+    if original is not None:
+        save_rejected(accepted, original)
+    publish(job.config, data, replacing=original)
+    try:
+        if validate(job.binary, job.config) != data:
+            raise Problem("configuration changed during restore")
+    except (OSError, Problem):
+        # Path-specific permit and pool state can still reject the live file.
+        if original is not None:
+            publish(job.config, original, replacing=data)
+        elif read_private(job.config) == data:
+            job.config.unlink()
+        raise
+
+
 def reload_job(manager, job, status, accepted, source):
     if status.state != "running" or not status.pid:
         raise Problem("start the service before reloading it")
@@ -606,10 +649,7 @@ def reload_job(manager, job, status, accepted, source):
     except (Problem, OSError) as exc:
         if data != previous:
             if not source:
-                with tempfile.NamedTemporaryFile(
-                    dir=manager.root, prefix=accepted.stem + ".rejected-", delete=False
-                ) as copy:
-                    copy.write(data)
+                save_rejected(accepted, data)
             publish(job.config, previous, replacing=data)
             reason = str(exc) if isinstance(exc, Problem) else "reload I/O failure"
             raise Problem(
@@ -678,6 +718,8 @@ def operate(manager, args):
         validate(job.binary, job.config)
     elif cmd == "reload":
         reload_job(manager, job, status, accepted, args.source)
+    elif cmd == "restore":
+        restore_job(manager, job, status, accepted)
     elif cmd == "metrics":
         export_metrics(args.binary, request(manager, status, "metrics"), args.format)
     elif cmd == "enable":
@@ -727,6 +769,7 @@ def arguments():
         "stop": "stop now and retain the login setting",
         "restart": "validate then stop and start, closing current connections",
         "reload": "validate and apply supported changes to the running node",
+        "restore": "recover a stopped node's last accepted configuration",
         "enable": "request startup at user login",
         "disable": "remove login startup without stopping the node",
         "uninstall": "stop and unregister, preserving the source configuration",

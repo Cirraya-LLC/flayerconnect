@@ -76,9 +76,28 @@ own lifetimes.
 The acknowledgement window is five seconds and at most 1 MiB of new log
 data. A missing response leaves runtime state uncertain even if the file
 was restored. Inspect status and the private log, check the live file and
-test a request. To recover a damaged configuration, disable login startup,
-stop the node, compare against `office.accepted`, restore the intended file,
-check, start and re-enable as needed. A restart closes existing connections.
+test a request. A restart closes existing connections.
+
+## Restore a stopped node
+
+When the live file was deleted or damaged, stop the job and restore the
+last configuration accepted through this command. Inspect the result before
+starting again.
+
+```sh
+flayer service stop office
+flayer service restore office
+flayer service check "$node"
+flayer service start office
+```
+
+`restore` checks the saved file beside the node, keeps a displaced private
+file as `office.rejected-*` and checks the final path again. It refuses a
+running or transitioning service, links and files that fail the usual
+ownership, size and permission checks. The restored file is private.
+Restoration leaves login policy unchanged and starts no process.
+An accepted configuration may depend on a key, permit or quota file that
+has since changed. Review those resources separately.
 
 ## Stop or remove
 

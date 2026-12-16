@@ -269,6 +269,37 @@ class Manager:
         check(status["pid"] == (self.child.pid if self.child else None), "wrong PID")
 
 
+def restore(f, initial):
+    accepted = f.root / (NAME + ".accepted")
+    check(accepted.read_text() == initial, "wrong last accepted settings")
+    damaged = "role private-test\n"
+    f.cfg.write_text(damaged)
+    accepted.write_text("invalid\n")
+    f.cli("restore", NAME, code=1)
+    check(f.cfg.read_text() == damaged, "overwrote config with broken backup")
+    accepted.write_text(initial)
+    before = set(f.root.glob(NAME + ".rejected-*"))
+    f.cli("restore", NAME)
+    f.cli("restore", NAME)
+    (saved,) = set(f.root.glob(NAME + ".rejected-*")) - before
+    check(
+        saved.read_text() == damaged and not saved.stat().st_mode & 0o077,
+        "lost broken file",
+    )
+    check(f.cfg.read_text() == initial, "failed to restore last accepted settings")
+    f.cfg.unlink()
+    f.cfg.symlink_to(accepted)
+    f.cli("restore", NAME, code=1)
+    check(f.cfg.is_symlink(), "followed a symlink while recovering")
+    f.cfg.unlink()
+    f.cli("restore", NAME)
+    check(
+        f.cfg.read_text() == initial and not f.cfg.stat().st_mode & 0o077,
+        "missing config recovery",
+    )
+    f.inspect("stopped", auto=True)
+
+
 def exchange(client, backend):
     client.sendall(b"A")
     check(backend.recv(1) == b"A", "forward failed")
@@ -474,9 +505,12 @@ def test(f):
         invoke("stop", NAME)
         invoke("stop", NAME)
         f.inspect("stopped", auto=True)
+        restore(f, initial)
         f.log.unlink()
         invoke("start", NAME)
         f.cfg.unlink()
+        invoke("restore", NAME, code=1)
+        check(not f.cfg.exists(), "restored a file while running")
         invoke("restart", NAME, code=1)
         f.inspect("running", auto=True)
         if f.linux:
