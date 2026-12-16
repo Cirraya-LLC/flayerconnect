@@ -155,12 +155,17 @@ rule 8 {LOCAL}/32 best all"""
                 pump(lambda: captured >= 64)
             check("path-up" not in lab.exit.log.read_text(), "exit was paired too soon")
             quiet(True)
+            prior_rejections = 0
             if restart:
                 # Both processes send serial 1 before the exit can confirm
                 # a return path. Only the second process completes pairing.
                 lab.entry.stop()
                 lab.entry = lab.child("second-entry", entry_config)
                 pump(lambda: "path-up id=1 " in lab.entry.log.read_text())
+                # The reused socket can receive a late probe reply addressed
+                # to the first process. Account for it before sending data.
+                lab.entry.traffic(1)
+                prior_rejections = lab.entry.stats()["rejected"]
                 s.send(b"new")
                 pump(lambda: captured >= 2)
                 quiet(True)
@@ -217,9 +222,17 @@ rule 8 {LOCAL}/32 best all"""
                 "the test relay interrupted the healthy direction",
             )
             a, b = lab.finish()
+            entry_drops = max(0, burst - 64) if initial else 0
+            if scenario == "revoked":
+                entry_drops = burst
             check(
-                a["rejected"] + b["rejected"] == burst + int(restart) - len(expected),
-                "unexpected queue accounting",
+                a["rejected"] == prior_rejections + entry_drops and a["delivered"] == 1,
+                "unexpected entry accounting",
+            )
+            check(
+                b["rejected"] == burst + int(restart) - entry_drops - len(expected)
+                and b["delivered"] == len(expected) + 1,
+                "unexpected exit accounting",
             )
             if retry:
                 check(b["duplicates"] == 1, "a delayed repair escaped deduplication")
