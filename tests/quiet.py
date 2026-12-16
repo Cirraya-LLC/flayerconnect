@@ -50,14 +50,18 @@ def quiet(protocol):
             time.sleep(1.15)
             after = len(fast.events), len(slow.events)
             check(before == after, "a quiet open session kept sending")
+            # Traffic counters span the process lifetime. A delayed receipt
+            # during warmup can already have caused a repair on the slow path.
+            outbound, returning = [node.traffic(2) for node in nodes]
             for node in nodes:
-                node.traffic(1)
                 s = node.stats()
                 check(s["idle_probe"] == 1 and s["idle_ticks"] > 5, "not sleeping")
+            handoffs = lab.exit.stats()["peer_handoffs"]
             wakes = [node.log.read_text().count("probe-mode active") for node in nodes]
+            payload = b"first after idle"
             fast.dark = True
             t = time.monotonic()
-            send(b"first after idle")
+            send(payload)
             dt = time.monotonic() - t
             check(dt < 1.6, "waiting for the next idle probe")
             for node, previous in zip(nodes, wakes):
@@ -65,11 +69,22 @@ def quiet(protocol):
             expect_quiet(origin)
             expect_quiet(client)
             lab.exit.wait("reason=peer-feedback")
+            wake = lab.entry.traffic(2)
+            reply = lab.exit.traffic(2)
             check(
-                not lab.exit.traffic(2)["repairs"],
+                wake["repairs"] == outbound["repairs"] + 1,
+                "first record was not repaired once on the slow path",
+            )
+            check(
+                reply["repairs"] == returning["repairs"],
                 "return path waited for a second timeout",
             )
-            check(lab.exit.stats()["peer_handoffs"] == 1, "missing return leg handoff")
+            returned = reply["tx_payload_bytes"] - returning["tx_payload_bytes"]
+            check(returned == len(payload), "unexpected return bytes on the slow path")
+            check(
+                lab.exit.stats()["peer_handoffs"] == handoffs + 1,
+                "missing return leg handoff",
+            )
             for node in nodes:
                 node.wait("path-down id=1")
             fast.dark = False

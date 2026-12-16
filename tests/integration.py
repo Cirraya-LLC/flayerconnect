@@ -81,7 +81,12 @@ class Child:
         )
 
     def stats(self):
-        line = self.log.read_text().splitlines()[-1]
+        # Live events can follow a completed SIGUSR1 snapshot between the
+        # traffic() and stats() calls. Still require a final summary on exit.
+        rows = self.log.read_text().rpartition("\n")[0].splitlines()
+        if self.process.poll() is not None:
+            rows = rows[-1:]
+        line = next((s for s in reversed(rows) if s.startswith("summary ")), "")
         check(line.startswith("summary "), f"{self.name}: missing metrics")
         return {k: int(v) for k, v in (part.split("=") for part in line.split()[1:])}
 
