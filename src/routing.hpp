@@ -129,6 +129,7 @@ private:
         Time sent{};
         std::uint64_t tick = 0;
         unsigned horizon = 0;
+        bool measure_loss = false;
     };
     unsigned rounds(const Path& path) const;
     // At 50 ms this also covers a one-second discovery window.

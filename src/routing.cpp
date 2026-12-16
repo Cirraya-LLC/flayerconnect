@@ -25,7 +25,8 @@ void Health::probe(Path& path, Time now, std::uint64_t serial, bool sent) {
     ++tick_;
     for (auto& s : pending_) {
         if (s.serial && (tick_ - s.tick >= s.horizon || now - s.sent >= interval_ * s.horizon)) {
-            path.loss += (1.0 - path.loss) * 0.2;
+            if (s.measure_loss)
+                path.loss += (1.0 - path.loss) * 0.2;
             s.serial = 0;
         }
     }
@@ -34,8 +35,10 @@ void Health::probe(Path& path, Time now, std::uint64_t serial, bool sent) {
     // reserve can intentionally skip many heartbeat cycles.
     if (path.live && tick_ - last_reply_ > horizon)
         path.live = false;
+    // Discovery can start before the peer has bound its UDP socket. Decide
+    // at send time so a late timeout cannot penalize a newly paired path.
     if (sent)
-        pending_[tick_ % pending_.size()] = {serial, now, tick_, horizon};
+        pending_[tick_ % pending_.size()] = {serial, now, tick_, horizon, latest_ != 0};
 }
 
 bool Health::reply(Path& path, Time now, std::uint64_t serial) {

@@ -241,6 +241,28 @@ void health() {
         opening.probe(connecting, t + Millis{100 * i}, i, false);
     CHECK(!connecting.live && connecting.loss == 0);
 
+    // A UDP sender can start before the remote socket exists. Some discovery
+    // probes time out before pairing, others well after the first valid reply.
+    Health startup(Millis{100});
+    Path early{3, "early", 0};
+    for (unsigned i = 1; i <= 12; ++i)
+        startup.probe(early, t + Millis{100 * i}, i);
+    CHECK(!early.live && early.loss == 0);
+    for (unsigned i = 13; i <= 23; ++i) {
+        const auto sent = t + Millis{100 * i};
+        startup.probe(early, sent, i);
+        CHECK(startup.reply(early, sent + Millis{3}, i));
+        CHECK(early.live && early.loss == 0);
+    }
+    // One missed probe after pairing still triggers loss protection.
+    for (unsigned i = 24; i <= 28; ++i) {
+        const auto sent = t + Millis{100 * i};
+        startup.probe(early, sent, i);
+        if (i != 24)
+            CHECK(startup.reply(early, sent + Millis{3}, i));
+    }
+    CHECK(early.live && early.loss >= 0.05);
+
     // The cheap line must still be discoverable at 300 ms RTT with a
     // 60 ms heartbeat. Skipped reserve probes are not lost probes.
     Health slow(Millis{60});
