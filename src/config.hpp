@@ -77,8 +77,15 @@ struct Mapping {
     std::vector<Endpoint> backups{};
     bool allows(const Address& address) const;
 };
+using UdpPoolKey = std::variant<ServiceId, Endpoint>;
+struct UdpPool {
+    std::filesystem::path file;
+    std::vector<std::pair<std::string, Endpoint>> targets;
+};
+using UdpPools = std::map<UdpPoolKey, UdpPool>;
 struct DirectConfig {
     std::map<PortKey, Mapping> mappings;
+    UdpPools udp_pools;
     Millis connect_timeout{10000};
     Millis backend_cooldown{5000};
     Millis udp_idle{60000};
@@ -141,6 +148,7 @@ struct Config {
     std::map<ServiceId, Endpoint> services;
     std::map<ServiceId, ServiceRate> rates;
     std::map<ServiceId, std::vector<Endpoint>> backups;
+    UdpPools udp_pools;
     Millis connect_timeout{30000};
     Millis backend_cooldown{5000};
     std::span<const Endpoint> backups_for(ServiceId id) const {

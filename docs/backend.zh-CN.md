@@ -23,7 +23,7 @@ backend-cooldown-ms 5000
 ./build/flayer run ports.local.conf
 ```
 
-先检查来源和全进程并发上限，再尝试连接后端。`map both` 只有 TCP 会切换后端，UDP 始终发往原主目标。只有 UDP 的映射会拒绝 `backend`。单机转发不附加加密。
+先检查来源和全进程并发上限，再尝试连接后端。`map both` 中的 `backend` 只作用于 TCP。UDP 默认发往主目标，可单独设置 [`udp-pool`](udp-backend.zh-CN.md)。只有 UDP 的映射会拒绝 `backend`。单机转发不附加加密。
 
 ## 使用加密隧道
 

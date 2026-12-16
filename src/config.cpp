@@ -1,5 +1,6 @@
 #include "config.hpp"
 #include "addresses.hpp"
+#include "health_snapshot.hpp"
 #include "keys.hpp"
 #include "mesh.hpp"
 
@@ -175,10 +176,79 @@ void add_backup(std::vector<Endpoint>& backups, const Endpoint& target) {
     if (!target.port || target.address.is_unspecified())
         throw Error("backend requires a specific target address and port");
     if (backups.size() >= 7)
-        throw Error("at most eight TCP targets including the primary");
+        throw Error("at most eight targets including the primary");
     if (std::ranges::find(backups, target) != backups.end())
         throw Error("duplicate backend target");
     backups.push_back(target);
+}
+
+void parse_udp_pool(UdpPools& pools, const std::filesystem::path& root,
+                    std::span<const std::string> args) {
+    UdpPoolKey key = ServiceId{};
+    if (!args.empty() && args[0].contains(':')) {
+        key = parse_endpoint(args[0]);
+        args = args.subspan(1);
+    } else if (!args.empty() && args[0].find_first_not_of("0123456789") == std::string::npos) {
+        key = number<ServiceId>(args[0], 1, 65535);
+        args = args.subspan(1);
+    }
+    if (args.size() < 2 || args.size() > 9 || !valid_health_id(args[1]))
+        throw Error(
+            "expected udp-pool [ID|LISTEN] FILE PRIMARY [NAME=TARGET ...], up to eight targets");
+    const std::filesystem::path file = args[0];
+    if (!file.has_filename() || file.filename() == "." || file.filename() == ".." ||
+        args[0].size() > 2048 || args[0].contains(':') ||
+        std::ranges::any_of(args[0], [](unsigned char c) { return c < 32 || c == 127; }))
+        throw Error("udp-pool requires a local health file");
+    // Resolve the primary from map/service once all directives are known.
+    UdpPool pool{(root / file).lexically_normal(), {{args[1], {}}}};
+    std::set<std::string> names{args[1]};
+    for (const auto& field : args.subspan(2)) {
+        const auto sep = field.find('=');
+        const auto name = field.substr(0, sep);
+        if (sep == std::string::npos || !valid_health_id(name) || !names.insert(name).second)
+            throw Error("invalid or duplicate udp-pool target name");
+        pool.targets.emplace_back(name, parse_endpoint(std::string_view(field).substr(sep + 1)));
+    }
+    if (pools.size() >= 256 || !pools.emplace(key, std::move(pool)).second)
+        throw Error("duplicate udp-pool or more than 256 pools");
+}
+
+void check_udp_pools(Config& c, UdpPools pools) {
+    std::map<std::filesystem::path, std::map<std::string, Endpoint>> files;
+    for (auto& [key, pool] : pools) {
+        auto& primary = pool.targets.front().second;
+        // Populate the same alternatives as TCP so every target participates in
+        // map cycles, mesh overlap, target-source and bundle validation.
+        auto& backups = [&]() -> std::vector<Endpoint>& {
+            if (const auto* listener = std::get_if<Endpoint>(&key)) {
+                const auto map = c.direct.mappings.find({Protocol::udp, *listener});
+                if (c.role != Role::forward || map == c.direct.mappings.end())
+                    throw Error("udp-pool LISTEN requires an existing UDP map");
+                primary = map->second.target;
+                return map->second.backups;
+            }
+            const auto id = std::get<ServiceId>(key);
+            if (c.role != Role::exit || c.protocol != Protocol::udp || !c.services.contains(id))
+                throw Error("udp-pool [ID] requires an existing UDP exit service");
+            primary = c.services.at(id);
+            return c.backups[id];
+        }();
+        auto& names = files[pool.file];
+        if (files.size() > 16)
+            throw Error("at most sixteen udp-pool health files");
+        for (const auto& [name, target] : pool.targets) {
+            const auto [it, inserted] = names.emplace(name, target);
+            if (!inserted && it->second != target)
+                throw Error("a udp-pool health name cannot represent different targets");
+            if (name != pool.targets.front().first) {
+                if (target == primary)
+                    throw Error("udp-pool duplicates the primary target");
+                add_backup(backups, target);
+            }
+        }
+    }
+    (c.role == Role::forward ? c.direct.udp_pools : c.udp_pools) = std::move(pools);
 }
 
 void check_maps(const DirectConfig& c) {
@@ -304,6 +374,7 @@ Mask Config::mask() const {
 Config read_config(std::istream& input, const std::filesystem::path& root) {
     Config c;
     std::map<Endpoint, std::vector<Endpoint>> map_backups;
+    UdpPools udp_pools;
     Mask standby = 0;
     std::map<PathId, unsigned> weights, capacities, costs;
     std::map<PathId, std::uint64_t> limits;
@@ -326,7 +397,7 @@ Config read_config(std::istream& input, const std::filesystem::path& root) {
                 key != "carrier" && key != "capacity" && key != "cost" && key != "carrier-file" &&
                 key != "rule" && key != "service" && key != "map" && key != "backend" &&
                 key != "rate" && key != "source-rate" && key != "pool-source" &&
-                !fields.insert(key).second)
+                key != "udp-pool" && !fields.insert(key).second)
                 throw Error("repeated option");
             if (key == "kernel" && count == 1) {
                 if (args[0] == "auto")
@@ -380,6 +451,8 @@ Config read_config(std::istream& input, const std::filesystem::path& root) {
                 pool.ca = (root / args[0]).lexically_normal();
             } else if (key == "map" && (count == 3 || count == 4)) {
                 add_map(c.direct, args[0], args[1], args[2], count == 4 ? args[3] : "");
+            } else if (key == "udp-pool") {
+                parse_udp_pool(udp_pools, root, args);
             } else if (key == "backend" && (count == 1 || count == 2)) {
                 const auto target = parse_endpoint(args.back());
                 if (count == 2 && args[0].contains(':'))
@@ -574,6 +647,7 @@ Config read_config(std::istream& input, const std::filesystem::path& root) {
         if (!fields.erase("connect-ms") && !c.backups.empty())
             c.connect_timeout = Millis{10000};
     }
+    check_udp_pools(c, std::move(udp_pools));
     c.standby_mask = standby;
     if (c.pinned_ip && !c.ip_pool)
         throw Error("pin requires an ip-pool");
@@ -736,8 +810,9 @@ Config read_config(std::istream& input, const std::filesystem::path& root) {
     if (c.role == Role::forward) {
         if (fields.size() != direct_fields + fields.count("backend-cooldown-ms") + 1 ||
             !c.services.empty() || !c.links.empty() || !c.rules.empty())
-            throw Error("forward accepts only map, backend, backend-cooldown-ms, connect-ms, "
-                        "udp-idle-ms and max-flows");
+            throw Error(
+                "forward accepts only map, backend, udp-pool, backend-cooldown-ms, connect-ms, "
+                "udp-idle-ms and max-flows");
         if (fields.contains("connect-ms"))
             c.direct.connect_timeout = c.connect_timeout;
         c.direct.backend_cooldown = c.backend_cooldown;

@@ -32,9 +32,9 @@ backend-cooldown-ms 5000
 ```
 
 The listener still checks the client's source and the process flow limit
-before contacting any target. A `map both` line applies the backups only to
-its TCP side. UDP always uses the primary address. A UDP-only map rejects
-`backend`. Single-host forwarding adds no encryption.
+before contacting any target. With `map both`, `backend` applies only to TCP.
+UDP uses the primary by default and can have its own [`udp-pool`](udp-backend.md).
+A UDP-only map rejects `backend`. Single-host forwarding adds no encryption.
 
 ## Use an encrypted tunnel
 

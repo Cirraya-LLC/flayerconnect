@@ -1,5 +1,6 @@
 #include "backend.hpp"
 #include "listeners.hpp"
+#include "udp_backend.hpp"
 
 #include <asio/write.hpp>
 
@@ -52,6 +53,7 @@ struct Association {
     Binding port;
     Udp::endpoint client;
     Endpoint target;
+    UdpBinding backend;
     Udp::socket socket;
     Time last = Clock::now();
     alignas(64) std::array<Byte, max_datagram + 1> reply;
@@ -63,7 +65,8 @@ using ClientKey = std::pair<PortKey, Udp::endpoint>;
 // outstanding write in each direction. UDP state is scoped to a listener.
 class Direct final : public Service {
 public:
-    Direct(Loop& io, DirectConfig config) : io_(io), timer_(io) {
+    Direct(Loop& io, DirectConfig config)
+        : io_(io), timer_(io), udp_backends_(io, [this] { expire_datagrams(); }) {
         install(std::move(config));
         expire();
     }
@@ -86,6 +89,7 @@ public:
             if (port->tcp)
                 backends_.at(key.second).report(key.second);
         }
+        udp_backends_.report();
         std::cout << "summary maps=" << ports_.size() << " tcp=" << streams_.size()
                   << " udp=" << datagrams_.size() << " opened=" << opened_
                   << " rejected=" << rejected_ << " errors=" << errors_ << '\n';
@@ -115,6 +119,7 @@ private:
                                          ": " + e.what());
             }
         }
+        udp_backends_.configure(next.udp_pools);
         for (auto& [key, port] : ports_)
             if (!staged.contains(key))
                 port->stop();
@@ -135,7 +140,9 @@ private:
             auto f = (it++)->second;
             const auto rule = config_.mappings.find(f->port->key);
             if (rule == config_.mappings.end() || !rule->second.allows(f->client.address()) ||
-                f->target != rule->second.target || stale(f, Clock::now()))
+                !udp_backends_.keep(f->port->key.second, f->backend,
+                                    f->target == rule->second.target) ||
+                stale(f, Clock::now()))
                 close(f);
         }
         for (const auto& [key, port] : ports_) {
@@ -246,8 +253,13 @@ private:
         if (!f) {
             if (full())
                 return reject(port);
-            f = std::make_shared<Association>(io_, port, client, rule.target);
-            const auto dest = udp_endpoint(rule.target);
+            auto target = rule.target;
+            UdpBinding binding;
+            if (!udp_backends_.select(port->key.second, binding, target))
+                return reject(port);
+            f = std::make_shared<Association>(io_, port, client, target);
+            f->backend = std::move(binding);
+            const auto dest = udp_endpoint(target);
             f->socket.open(dest.protocol(), ec);
             if (!ec)
                 f->socket.connect(dest, ec);
@@ -257,6 +269,7 @@ private:
                 return error(port);
             datagrams_.emplace(key, f);
             opened(port);
+            f->backend.opened();
             reply(f);
         }
         const auto n = f->socket.send(asio::buffer(data.data(), data.size()), 0, ec);
@@ -289,23 +302,30 @@ private:
     void close(const Datagram& f) {
         Error ignored;
         f->socket.close(ignored);
+        f->backend.closed();
         --f->port->active;
         datagrams_.erase({f->port->key, f->client});
     }
 
-    bool stale(const Datagram& f, Time now) const { return now - f->last >= config_.udp_idle; }
+    bool stale(const Datagram& f, Time now) const {
+        return now - f->last >= config_.udp_idle || f->backend.expired();
+    }
+
+    void expire_datagrams() {
+        const auto now = Clock::now();
+        for (auto it = datagrams_.begin(); it != datagrams_.end();) {
+            auto f = (it++)->second;
+            if (stale(f, now))
+                close(f);
+        }
+    }
 
     void expire() {
         timer_.expires_after(std::min(config_.udp_idle, Millis{1000}));
         timer_.async_wait([this](Error ec) {
             if (ec)
                 return;
-            const auto now = Clock::now();
-            for (auto it = datagrams_.begin(); it != datagrams_.end();) {
-                auto f = (it++)->second;
-                if (stale(f, now))
-                    close(f);
-            }
+            expire_datagrams();
             expire();
         });
     }
@@ -315,6 +335,7 @@ private:
     DirectConfig config_;
     std::map<PortKey, Binding> ports_;
     std::map<Endpoint, BackendPool> backends_;
+    UdpBackends udp_backends_;
     std::set<Stream> streams_;
     std::map<ClientKey, Datagram> datagrams_;
     std::uint64_t opened_ = 0, rejected_ = 0, errors_ = 0;

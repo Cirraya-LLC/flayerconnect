@@ -1,5 +1,6 @@
 #include "forward.hpp"
 #include "listeners.hpp"
+#include "udp_backend.hpp"
 
 #include <algorithm>
 #include <deque>
@@ -42,6 +43,7 @@ struct DatagramFlow {
     Time last = Clock::now();
     Udp::endpoint client;
     Udp::socket upstream;
+    UdpBinding backend;
     std::unique_ptr<Recovery> recovery;
 };
 
@@ -56,13 +58,25 @@ class UdpForwarder final : public Forwarder {
     using Ptr = std::shared_ptr<DatagramFlow>;
 
 public:
-    UdpForwarder(Loop& io, const Config& c) : Forwarder(io, c) { remap(c); }
+    UdpForwarder(Loop& io, const Config& c)
+        : Forwarder(io, c), backends_(io, [this] { withdraw(); }) {
+        remap(c);
+    }
 
 private:
     void report_flows() const override {
+        backends_.report();
         for (const auto& [id, f] : flows_) {
             report_route(f->route, f->client.address());
             std::cout << '\n';
+        }
+    }
+
+    void withdraw() {
+        for (auto it = flows_.begin(); it != flows_.end();) {
+            auto f = (it++)->second;
+            if (f->backend.expired())
+                close(*f);
         }
     }
     void forget_peer() override {
@@ -86,13 +100,17 @@ private:
                         read_client(id, client, bytes);
                     };
                 });
+        else
+            backends_.configure(next.udp_pools);
         rejected_ += waiting_.size();
         waiting_.clear();
         for (auto it = flows_.begin(); it != flows_.end();) {
             auto f = (it++)->second;
             const auto& policy = f->route.policy;
             if (!next.services.contains(policy.service) ||
-                next.services.at(policy.service) != cfg_.services.at(policy.service) ||
+                !backends_.keep(policy.service, f->backend,
+                                next.services.at(policy.service) ==
+                                    cfg_.services.at(policy.service)) ||
                 (entry() && next.policy_for(f->client.address(), policy.service) != policy))
                 close(*f);
         }
@@ -179,6 +197,8 @@ private:
         f->upstream.async_receive(asio::buffer(f->input), [this, f](Error ec, std::size_t n) {
             if (!f->upstream.is_open())
                 return;
+            if (f->backend.expired())
+                return close(*f);
             if (!ec && n <= udp_payload) {
                 const auto now = Clock::now();
                 if (rates_.empty() ||
@@ -195,9 +215,14 @@ private:
         const auto dest = cfg_.services.find(message.policy.service);
         if (dest == cfg_.services.end() || flows_.size() >= capacity)
             return {};
+        auto target = dest->second;
+        UdpBinding binding;
+        if (!backends_.select(message.policy.service, binding, target))
+            return {};
         auto f = std::make_shared<TargetFlow>(io_);
         f->route = {message.flow, message.policy};
-        auto address = udp_endpoint(dest->second);
+        f->backend = std::move(binding);
+        const auto address = udp_endpoint(target);
         Error ec;
         f->upstream.open(address.protocol(), ec);
         if (!ec && cfg_.target_source)
@@ -210,6 +235,7 @@ private:
             return {};
         opened(message.policy.service);
         flows_.emplace(message.flow, f);
+        f->backend.opened();
         read_target(f);
         return f;
     }
@@ -320,6 +346,8 @@ private:
     }
 
     void expire(DatagramFlow& f, Time now) {
+        if (f.backend.expired())
+            return close(f);
         auto& h = *f.recovery;
         h.armed = {};
         if (!allowed(f.route.policy) || !has_budget(f.route.policy)) {
@@ -396,7 +424,7 @@ private:
                  PathId path) {
         auto it = flows_.find(message.flow);
         if (it == flows_.end() || it->second->route.policy != message.policy ||
-            !it->second->recovery)
+            !it->second->recovery || it->second->backend.expired())
             return;
         auto& f = *it->second;
         auto& h = *f.recovery;
@@ -452,8 +480,20 @@ private:
             return;
         }
         auto it = flows_.find(message.flow);
-        Ptr f = it != flows_.end() ? it->second : (entry() ? nullptr : target(message));
-        if (!f || f->route.policy != message.policy) {
+        Ptr f = it != flows_.end() ? it->second : nullptr;
+        if (f && f->route.policy != message.policy) {
+            ++rejected_;
+            return;
+        }
+        // The replay window above survives withdrawal. A later copy or a
+        // repair can never reissue an admitted datagram to a different target.
+        if (f && f->backend.expired()) {
+            close(*f);
+            f.reset();
+        }
+        if (!f && !entry())
+            f = target(message);
+        if (!f) {
             ++rejected_;
             return;
         }
@@ -488,6 +528,7 @@ private:
             f.recovery.reset();
         }
         closed(f.route.policy.service);
+        f.backend.closed();
         if (f.upstream.is_open()) {
             Error ec;
             f.upstream.close(ec);
@@ -501,7 +542,7 @@ private:
             drain_waiting(now);
         for (auto it = flows_.begin(); it != flows_.end();) {
             auto f = (it++)->second;
-            if (allowed(f->route.policy) && now - f->last < 60s)
+            if (!f->backend.expired() && allowed(f->route.policy) && now - f->last < 60s)
                 select(f->route, now);
             else
                 close(*f);
@@ -520,6 +561,7 @@ private:
     std::map<std::uint64_t, Ptr> flows_;
     std::map<std::pair<ServiceId, Udp::endpoint>, Ptr> clients_;
     std::map<ServiceId, std::shared_ptr<UdpListener>> listeners_;
+    UdpBackends backends_;
 };
 } // namespace
 

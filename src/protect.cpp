@@ -131,7 +131,7 @@ void parse_line(Plan& p, const std::string& line, Deployment layout) {
         add_ports(p.services, v, false);
     else if (key == "backend" && (v.size() == 1 || v.size() == 2))
         add_ports(p.services, v, true);
-    else if (key == "connect-ms" || key == "backend-cooldown-ms")
+    else if (key == "connect-ms" || key == "backend-cooldown-ms" || key == "udp-pool")
         p.services.second += line + "\n";
     else if (key == "probe-ms" || key == "idle-probe-ms")
         p.probes += line + "\n";
