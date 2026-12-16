@@ -8,6 +8,8 @@ targets. The encrypted portion runs between entry and exit. Losing either endpoi
 the target application or all paths can still interrupt service. If one endpoint
 restarts with the original configuration, the pair recovers automatically for
 new connections. Applications must reconnect interrupted TCP streams.
+During initial pairing, an idle TCP transport retries with increasing delays
+when the listener starts late. The configured idle interval caps the delay.
 
 Some detailed configuration guides are available in Simplified Chinese.
 

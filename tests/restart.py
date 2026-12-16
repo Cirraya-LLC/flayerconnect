@@ -26,6 +26,38 @@ def restart(lab, name):
     lab.wait_paths()
 
 
+def late_listener(binary, reverse):
+    # Even with no application traffic, startup must not wait the full idle
+    # interval when the listening process starts after the initial probes.
+    with tempfile.TemporaryDirectory() as root:
+        lab = Lab(root, "tcp", binary)
+        listen = f"{LOCAL}:{lab.links[0]}"
+        bind = f"{LOCAL}:0"
+        path = "reverse-path" if reverse else "path"
+        sides = [
+            ("entry", f"service {LOCAL}:{lab.app}\nrule {LOCAL}/32 best 1"),
+            ("exit", f"service {LOCAL}:{lab.origin}"),
+        ]
+        if reverse:
+            sides.reverse()
+        try:
+            for i, (role, services) in enumerate(sides):
+                local, peer = (listen, bind) if i else (bind, listen)
+                node = lab.child(
+                    role,
+                    f"role {role}\nkey-file test.key\nprobe-ms 75\nidle-probe-ms 60000\n"
+                    f"{services}\n{path} 1 local {local} {peer}\n",
+                )
+                if not i:
+                    node.wait("probe-mode idle")
+            for child in lab.children:
+                child.wait("path-up id=1 ", timeout=4)
+            for child in lab.children:
+                child.stop()
+        finally:
+            lab.cleanup(sys.exc_info()[0] is not None)
+
+
 def test_tcp(stack, lab, server):
     # One direct path and one relay. Neither needs a manual restart.
     lab.start(f"rule {LOCAL}/32 duplicate 1,2", direct_a=True, idle=10000)
@@ -170,4 +202,7 @@ def main(binary, protocol):
 
 
 if __name__ == "__main__":
+    if sys.argv[2] == "tcp":
+        late_listener(sys.argv[1], False)
+        late_listener(sys.argv[1], True)
     main(sys.argv[1], sys.argv[2])

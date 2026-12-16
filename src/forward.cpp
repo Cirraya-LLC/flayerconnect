@@ -563,13 +563,20 @@ void Forwarder::heartbeat() {
     if (idle_ != idle) {
         idle_ = idle;
         std::cout << "probe-mode " << (idle ? "idle" : "active")
-                  << " interval_ms=" << (idle ? cfg_.idle_interval : cfg_.interval).count() << '\n';
+                  << " interval_ms=" << (idle ? idle_delay_ : cfg_.interval).count() << '\n';
     }
     if (!idle || now >= next_probe_) {
         probe(now);
         if (warmup_probes_)
             --warmup_probes_;
-        next_probe_ = now + cfg_.idle_interval;
+        // A TCP dialer may finish warmup before the listener starts. Retry
+        // the initial pairing with backoff, then use the normal idle period.
+        if (!remote_ && cfg_.outer() == Protocol::tcp) {
+            const auto retry = idle ? idle_delay_ * 2 : std::max(cfg_.interval, Millis{250});
+            idle_delay_ = std::min(retry, cfg_.idle_interval);
+        } else
+            idle_delay_ = cfg_.idle_interval;
+        next_probe_ = now + idle_delay_;
     } else {
         ++idle_ticks_;
         confirmed_ = 0;
@@ -1116,7 +1123,7 @@ void Forwarder::report() const {
               << " early_switches=" << early_switches_ << " peer_handoffs=" << peer_handoffs_
               << " cache_evictions=" << cache_evictions_ << " idle_probe=" << idle_
               << " idle_ticks=" << idle_ticks_
-              << " probe_ms=" << (idle_ ? cfg_.idle_interval : cfg_.interval).count()
+              << " probe_ms=" << (idle_ ? idle_delay_ : cfg_.interval).count()
               << " rejected=" << rejected_ << " invalid=" << invalid_ << '\n';
 }
 

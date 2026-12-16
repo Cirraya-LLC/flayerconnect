@@ -175,6 +175,7 @@ private:
     asio::steady_timer timer_;
     unsigned warmup_probes_ = 4;
     Time next_probe_{};
+    Millis idle_delay_{};
     bool idle_ = false;
     bool active_since_tick_ = false;
     Time quiet_after_{};
