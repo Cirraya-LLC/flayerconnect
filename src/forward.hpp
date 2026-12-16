@@ -3,6 +3,7 @@
 #include "delivery.hpp"
 #include "demand.hpp"
 #include "permit.hpp"
+#include "rate.hpp"
 #include "transport.hpp"
 
 #include <asio/steady_timer.hpp>
@@ -91,6 +92,7 @@ protected:
 
     Loop& io_;
     Config cfg_;
+    PayloadRates rates_;
     std::uint64_t duplicates_ = 0, rejected_ = 0, retries_ = 0;
     std::uint64_t cache_evictions_ = 0, early_switches_ = 0, peer_handoffs_ = 0;
 

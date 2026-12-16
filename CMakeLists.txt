@@ -82,6 +82,7 @@ add_library(flayer_core STATIC
     src/pool_install.cpp
     src/protect.cpp
     src/quota.cpp
+    src/rate.cpp
     src/wire.cpp
 )
 target_include_directories(flayer_core PUBLIC src)
@@ -173,7 +174,7 @@ if(BUILD_TESTING)
             direct via panel menu relay ip_quality udp_startup tunnels quotas kernel xdp publisher
             subscriptions recovery path_cost drill quiet local_net loopback_lab auto_capacity dns
             edge_health metrics doctor quickstart service_ranges backend_pool
-            reverse_path)
+            reverse_path service_rates)
         add_test(NAME ${scenario}
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/${scenario}.py"
                     "$<TARGET_FILE:flayer>")

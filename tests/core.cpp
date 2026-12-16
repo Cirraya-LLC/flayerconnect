@@ -1,6 +1,7 @@
 #include "config.hpp"
 #include "drill.hpp"
 #include "mesh.hpp"
+#include "rate.hpp"
 #include "routing.hpp"
 #include "wire.hpp"
 
@@ -34,6 +35,62 @@ template <class F> void rejects(F test) {
         return;
     }
     throw std::runtime_error("invalid input was accepted");
+}
+
+void payload_rates() {
+    Config entry;
+    entry.role = Role::entry;
+    entry.protocol = Protocol::udp;
+    entry.rates[7] = {1, 0};
+    entry.rates[8] = {64, 0, 1};
+    const auto a = parse_ip("127.0.0.1");
+    const auto b = parse_ip("::1");
+    const Time t{};
+    PayloadRates rates;
+    rates.configure(entry, t);
+    CHECK(rates.admit(7, a, udp_payload, t).ready == t);
+    CHECK(rates.admit(7, b, 512, t).ready == t + Millis{500});
+    CHECK(rates.admit(7, a, 0, t).ready == t);
+    CHECK(rates.admit(8, a, udp_payload, t).ready == t);
+    // A denied upload must leave the service's remaining credit for others.
+    CHECK(rates.admit(8, a, udp_payload, t).ready > t);
+    CHECK(rates.admit(8, b, udp_payload, t).ready == t);
+    rates.configure(entry, t + Millis{250});
+    CHECK(rates.admit(7, a, 512, t + Millis{250}).ready == t + Millis{500});
+    CHECK(rates.admit(7, a, 512, t + Millis{500}).ready == t + Millis{500});
+    CHECK(rates.admit(8, a, udp_payload, t + Millis{500}).ready > t + Millis{500});
+    entry.rates.clear();
+    rates.configure(entry, t + Millis{500});
+    CHECK(rates.empty());
+
+    // Fill the source table at a fixed time. Exhaustion may not create a
+    // fresh burst, and idle entries should eventually be reusable.
+    entry.rates[9] = {0, 0, 1};
+    rates.configure(entry, t);
+    for (unsigned i = 1; i <= 4096; ++i)
+        CHECK(rates.admit(9, asio::ip::address_v4(i), 1, t).ready == t);
+    CHECK(rates.admit(9, a, 1, t).ready == Time::max());
+    CHECK(rates.admit(9, a, 1, t + Millis{1001}).ready == t + Millis{1001});
+    std::ostringstream report;
+    rates.report(report);
+    CHECK(report.str().contains("source_overflow=1"));
+    CHECK(!report.str().contains("127.0.0.1"));
+
+    // The previous rate can leave one large in-flight TCP read. It must
+    // receive delayed credit even if the new burst is much smaller.
+    Config slow;
+    slow.role = Role::entry;
+    slow.protocol = Protocol::tcp;
+    slow.rates[4] = {1, 0};
+    PayloadRates changed;
+    changed.configure(slow, t);
+    CHECK(changed.chunk(4, tcp_chunk) == 51);
+    const auto due = changed.admit(4, a, tcp_chunk, t).ready;
+    CHECK(due >= t + Millis{15949} && due <= t + Millis{15951});
+    CHECK(changed.admit(4, a, tcp_chunk, t + Millis{1000}).ready == due);
+    changed.configure(slow, t + Millis{2000});
+    CHECK(changed.admit(4, a, tcp_chunk, due + Millis{1}).ready == due + Millis{1});
+    CHECK(changed.admit(4, a, 51, due + Millis{1}).ready > due + Millis{1});
 }
 
 void replay() {
@@ -756,6 +813,7 @@ int main() {
         return 1;
     try {
         quota_checks(dir);
+        payload_rates();
         replay();
         routing();
         health();

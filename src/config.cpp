@@ -325,7 +325,8 @@ Config read_config(std::istream& input, const std::filesystem::path& root) {
                 key != "limit" && key != "uplink" && key != "quota" && key != "weight" &&
                 key != "carrier" && key != "capacity" && key != "cost" && key != "carrier-file" &&
                 key != "rule" && key != "service" && key != "map" && key != "backend" &&
-                key != "pool-source" && !fields.insert(key).second)
+                key != "rate" && key != "source-rate" && key != "pool-source" &&
+                !fields.insert(key).second)
                 throw Error("repeated option");
             if (key == "kernel" && count == 1) {
                 if (args[0] == "auto")
@@ -442,6 +443,21 @@ Config read_config(std::istream& input, const std::filesystem::path& root) {
                     throw Error("expected a specific service address and port");
                 if (!c.services.emplace(id, address).second)
                     throw Error("repeated service id");
+            } else if (key == "rate" && (count == 2 || count == 3)) {
+                const ServiceId id = count == 2 ? 0 : number<ServiceId>(args[0], 1, 65535);
+                auto& rate = c.rates[id];
+                if (rate.upload || rate.download)
+                    throw Error("duplicate rate for service");
+                rate.upload = number(args[count - 2], 0, 1000000000);
+                rate.download = number(args.back(), 0, 1000000000);
+                if (!rate.upload && !rate.download)
+                    throw Error("rate needs a nonzero upload or download limit in KiB/s");
+            } else if (key == "source-rate" && (count == 1 || count == 2)) {
+                const ServiceId id = count == 1 ? 0 : number<ServiceId>(args[0], 1, 65535);
+                auto& rate = c.rates[id];
+                if (rate.per_source)
+                    throw Error("duplicate source-rate for service");
+                rate.per_source = number(args.back(), 1, 1000000000);
             } else if (key == "rule" && (count == 3 || count == 4)) {
                 const auto start = count - 3;
                 Rule rule{parse_source(args[start]),
@@ -525,6 +541,12 @@ Config read_config(std::istream& input, const std::filesystem::path& root) {
     }
     if (input.bad())
         throw Error("reading config failed");
+    for (const auto& [id, rate] : c.rates) {
+        if ((c.role != Role::entry && c.role != Role::exit) || !c.services.contains(id))
+            throw Error("rate requires an existing endpoint service");
+        if (rate.per_source && c.role != Role::entry)
+            throw Error("source-rate requires an entry");
+    }
     if (fields.contains("backend-cooldown-ms") && c.backups.empty() && map_backups.empty())
         throw Error("backend-cooldown-ms requires a backend");
     if (!map_backups.empty() && c.role != Role::forward)

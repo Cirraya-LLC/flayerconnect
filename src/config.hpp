@@ -106,6 +106,9 @@ struct PunchConfig {
     bool relayed() const { return scope.empty(); }
     bool operator==(const PunchConfig&) const = default;
 };
+struct ServiceRate {
+    unsigned upload{}, download{}, per_source{};
+};
 struct Config {
     Role role{};
     KernelMode kernel = KernelMode::off;
@@ -136,6 +139,7 @@ struct Config {
     DirectConfig direct;
     // Service 0 is reserved for the original, unnumbered single-port format.
     std::map<ServiceId, Endpoint> services;
+    std::map<ServiceId, ServiceRate> rates;
     std::map<ServiceId, std::vector<Endpoint>> backups;
     Millis connect_timeout{30000};
     Millis backend_cooldown{5000};

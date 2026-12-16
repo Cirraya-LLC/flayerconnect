@@ -67,20 +67,23 @@ void add_ports(Lines& services, const std::vector<std::string>& args, bool backu
     }
 }
 
-void add_rule(std::string& policy, const std::vector<std::string>& args, const std::string& line) {
-    if (args.size() != 4 || !args[0].contains('-')) {
-        policy += line + "\n";
-        return;
-    }
+std::string expand_ids(const std::string& key, const std::vector<std::string>& args,
+                       const std::string& line) {
+    const auto count = key == "rule" ? 4u : key == "rate" ? 3u : 2u;
+    if (args.size() != count || !args[0].contains('-'))
+        return line + "\n";
     const std::string_view ids = args.front();
     const auto dash = ids.find('-');
     const auto first = integer(ids.substr(0, dash), 65535);
     const auto last = integer(ids.substr(dash + 1), 65535);
     if (last < first || last - first >= 256)
-        throw Error("rule range must be ascending and cover at most 256 services");
-    const auto suffix = " " + args[1] + " " + args[2] + " " + args[3] + "\n";
+        throw Error("ID range must be ascending and cover at most 256 services");
+    std::string suffix, result;
+    for (std::size_t i = 1; i < args.size(); ++i)
+        suffix += " " + args[i];
     for (auto id = first; id <= last; ++id)
-        policy += "rule " + std::to_string(id) + suffix;
+        result += key + " " + std::to_string(id) + suffix + "\n";
+    return result;
 }
 
 // A reverse path still has an entry and an exit. Only the outer TCP
@@ -132,9 +135,13 @@ void parse_line(Plan& p, const std::string& line, Deployment layout) {
         p.services.second += line + "\n";
     else if (key == "probe-ms" || key == "idle-probe-ms")
         p.probes += line + "\n";
-    else if (key == "rule")
-        add_rule(p.policy, v, line);
-    else if (key == "client-rtt-ms")
+    else if (key == "rule" || key == "source-rate")
+        p.policy += expand_ids(key, v, line);
+    else if (key == "rate") {
+        const auto limits = expand_ids(key, v, line);
+        p.services.first += limits;
+        p.services.second += limits;
+    } else if (key == "client-rtt-ms")
         p.policy += line + "\n";
     else if (key == "standby" || key == "weight" || key == "limit" || key == "capacity" ||
              key == "cost")

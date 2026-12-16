@@ -153,6 +153,9 @@ private:
                              next.policy_for(f->source, policy.service) != policy)))
                 abort(f);
         }
+        // Re-evaluate queued data immediately after a rate change.
+        if (!paced_.empty())
+            pace_due_ = {};
     }
 
     bool has_flows() const override { return !flows_.empty(); }
@@ -209,23 +212,84 @@ private:
         if (f->closed || !f->connected || f->sent_fin || f->reading || f->pending.size() >= window)
             return;
         f->reading = true;
-        const auto chunk = cfg_.outer() == Protocol::udp ? udp_payload : tcp_chunk;
-        f->socket.async_read_some(
-            asio::buffer(f->input, chunk), [this, f](Error ec, std::size_t n) {
-                f->reading = false;
-                if (f->closed)
-                    return;
-                if (ec == asio::error::eof) {
-                    f->sent_fin = true;
-                    enqueue(f, Kind::fin, {});
-                    return;
-                }
-                if (ec)
-                    return abort(f);
-                sent(f->route.policy.service, n);
-                enqueue(f, Kind::data, Bytes(f->input.data(), f->input.data() + n));
-                read(f);
-            });
+        auto chunk = cfg_.outer() == Protocol::udp ? udp_payload : tcp_chunk;
+        if (!rates_.empty())
+            chunk = rates_.chunk(f->route.policy.service, chunk);
+        f->socket.async_read_some(asio::buffer(f->input, chunk),
+                                  [this, f](Error ec, std::size_t n) {
+                                      if (f->closed)
+                                          return;
+                                      if (ec == asio::error::eof) {
+                                          f->reading = false;
+                                          f->sent_fin = true;
+                                          enqueue(f, Kind::fin, {});
+                                          return;
+                                      }
+                                      if (ec)
+                                          return abort(f);
+                                      if (!rates_.active(f->route.policy.service))
+                                          return send_input(f, n);
+                                      paced_.push_back({f, n});
+                                      release_inputs();
+                                  });
+    }
+
+    void send_input(const Ptr& f, std::size_t bytes) {
+        f->reading = false;
+        sent(f->route.policy.service, bytes);
+        enqueue(f, Kind::data, Bytes(f->input.data(), f->input.data() + bytes));
+        read(f);
+    }
+
+    // Reuse the current read buffer and stop reading while the service is
+    // throttled. One timer covers all streams. Older reads get first claim on
+    // the shared rate, but a slow source cannot block a different client.
+    void release_inputs() {
+        const auto now = Clock::now();
+        auto due = Time::max();
+        struct Blocked {
+            ServiceId service;
+            std::optional<Address> source;
+        };
+        std::vector<Blocked> blocked;
+        std::erase_if(paced_, [&](const auto& pending) {
+            auto f = pending.stream.lock();
+            if (!f || f->closed)
+                return true;
+            const auto service = f->route.policy.service;
+            if (std::ranges::any_of(blocked, [&](const auto& wait) {
+                    return wait.service == service && (!wait.source || wait.source == f->source);
+                }))
+                return false;
+            const auto limit = rates_.admit(service, f->source, pending.bytes, now);
+            if (limit.ready == Time::max()) {
+                ++rejected_;
+                abort(f);
+                return true;
+            }
+            if (limit.ready <= now) {
+                send_input(f, pending.bytes);
+                return true;
+            }
+            blocked.push_back(
+                {service, limit.service_wait ? std::nullopt : std::optional{f->source}});
+            due = std::min(due, limit.ready);
+            return false;
+        });
+        if (pace_due_ == due)
+            return;
+        pace_due_ = due;
+        if (paced_.empty()) {
+            pace_timer_.cancel();
+            return;
+        }
+        pace_timer_.expires_at(due);
+        pace_timer_.async_wait([this, due](Error ec) {
+            if (ec || pace_due_ != due)
+                return;
+            pace_due_ = Time::max();
+            release_inputs();
+        });
     }
     void enqueue(const Ptr& f, Kind kind, Bytes bytes) {
         const auto now = Clock::now();
@@ -559,8 +623,17 @@ private:
             f->retry = now + f->backoff;
             f->backoff = std::min(f->backoff * 2, Millis{4000});
         }
+        if (!paced_.empty() && (now >= pace_due_ || rates_.empty()))
+            release_inputs();
     }
 
+    struct PendingRead {
+        std::weak_ptr<Stream> stream;
+        std::size_t bytes;
+    };
+    std::deque<PendingRead> paced_;
+    asio::steady_timer pace_timer_{io_};
+    Time pace_due_ = Time::max();
     std::map<ServiceId, std::shared_ptr<TcpListener>> listeners_;
     std::map<ServiceId, BackendPool> backends_;
     ReplayWindow opened_ids_;

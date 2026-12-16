@@ -114,21 +114,27 @@ private:
             return;
         }
         const auto key = std::make_pair(id, client);
-        if (auto it = clients_.find(key); it != clients_.end()) {
-            forward(*it->second, bytes);
-        } else if (flows_.size() < capacity) {
+        auto it = clients_.find(key);
+        if (it == clients_.end() && flows_.size() >= capacity) {
+            ++rejected_;
+            return;
+        }
+        // A rejected first datagram must not occupy a shared mapping slot.
+        const auto now = Clock::now();
+        if (!rates_.empty() && rates_.admit(id, client.address(), bytes.size(), now).ready > now)
+            return;
+        if (it == clients_.end()) {
             auto f = std::make_shared<DatagramFlow>(io_);
             f->client = client;
             f->route = {opened(id), *policy};
-            clients_.emplace(key, f);
+            it = clients_.emplace(key, f).first;
             flows_.emplace(f->route.id, f);
-            forward(*f, bytes);
-        } else
-            ++rejected_;
+        }
+        forward(*it->second, bytes, now);
     }
 
-    void forward(DatagramFlow& f, std::span<const Byte> bytes) {
-        f.last = Clock::now();
+    void forward(DatagramFlow& f, std::span<const Byte> bytes, Time now) {
+        f.last = now;
         f.route.observe(bytes.size(), f.last);
         select(f.route, f.last);
         sent(f.route.policy.service, bytes.size());
@@ -173,9 +179,12 @@ private:
         f->upstream.async_receive(asio::buffer(f->input), [this, f](Error ec, std::size_t n) {
             if (!f->upstream.is_open())
                 return;
-            if (!ec && n <= udp_payload)
-                forward(*f, std::span(f->input).first(n));
-            else
+            if (!ec && n <= udp_payload) {
+                const auto now = Clock::now();
+                if (rates_.empty() ||
+                    rates_.admit(f->route.policy.service, {}, n, now).ready <= now)
+                    forward(*f, std::span(f->input).first(n), now);
+            } else
                 ++rejected_;
             if (ec != asio::error::operation_aborted)
                 read_target(f);

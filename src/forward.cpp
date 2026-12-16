@@ -12,6 +12,7 @@ Forwarder::Forwarder(Loop& io, const Config& cfg)
     : io_(io), cfg_(cfg), quotas_(cfg.quotas),
       codec_(cfg.key, cfg.protocol, cfg.role, cfg.numbered(), cfg.cipher), timer_(io) {
     enabled_ = cfg_.eligible();
+    rates_.configure(cfg_, Clock::now());
     const auto assigned = cfg_.ip_pool ? assigned_paths(cfg_.links) : cfg_.mask();
     for (auto& l : cfg_.links) {
         if (cfg_.ip_pool)
@@ -258,6 +259,7 @@ void Forwarder::reconfigure(Config&& next) {
     domains_ = shared_domains(paths_);
     rank_dirty_ = true;
     cfg_ = std::move(next);
+    rates_.configure(cfg_, Clock::now());
     refresh_quotas();
     if (cfg_.ip_pool) {
         const auto grant =
@@ -1040,6 +1042,7 @@ void Forwarder::report_route(const Route& r, const Address& client) const {
 
 void Forwarder::report() const {
     report_flows();
+    rates_.report(std::cout);
     for (const auto mask : domains_)
         std::cout << "risk paths=" << mask << '\n';
     quotas_.report(std::cout);
