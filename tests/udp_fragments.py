@@ -7,6 +7,7 @@ import socket
 import sys
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 from integration import LOCAL, Lab, check, expect_quiet, ports, udp_roundtrip
 from path_cost import Delay
@@ -102,6 +103,7 @@ class Relay:
         self.index = {}
         self.paths = []
         self.pending = []
+        self.entry_pongs = 0
         for i in range(lab.path_count):
             left, middle, right = lab.links[3 * i : 3 * i + 3]
             proxy = backend(stack, lab, middle)
@@ -128,6 +130,8 @@ class Relay:
                     check(source == (LOCAL, right), "unknown relay peer")
                     if block and packet[24] == 1:
                         continue
+                    if packet[24] == 2:
+                        self.entry_pongs += 1
                     dest = left
                 proxy.sendto(packet, (LOCAL, dest))
 
@@ -251,11 +255,27 @@ def interrupted(binary):
         inject(suspended[:1])
         marker(target)
         up = lab.exit.log.read_text().count("path-up id=1 ")
-        quota("update", meter, "--used", "1MB")
-        pump(lambda: "quota-paused id=1" in lab.exit.log.read_text())
-        quota("update", meter, "--used", "0")
+        # Starting the quota CLI must not suspend the relay's probe handling.
+        with ThreadPoolExecutor(max_workers=1) as commands:
+            for used in ("1MB", "0"):
+                update = commands.submit(quota, "update", meter, "--used", used)
+                pump(update.done)
+                update.result()
+                if used == "1MB":
+                    pump(lambda: "quota-paused id=1" in lab.exit.log.read_text())
         pump(lambda: lab.exit.log.read_text().count("path-up id=1 ") > up)
         inject(suspended)
+        # Replay the old pieces immediately. Only the new marker needs the
+        # entry's independent return probe to have succeeded as well.
+        before = relay.entry_pongs
+
+        def entry_ready():
+            if relay.entry_pongs == before:
+                return False
+            events = lab.entry.log.read_text()
+            return events.rfind("path-up id=1 ") > events.rfind("path-down id=1")
+
+        pump(entry_ready)
         marker(target)
 
         # Exhaust the reassembly table without blocking unrelated small traffic.
