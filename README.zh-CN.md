@@ -12,6 +12,8 @@ FlayerConnect 是支持 Linux 和 macOS 的自托管 TCP、UDP 转发工具。�
 - **多端口共用隧道**。为每个端口分别设置允许来源、线路、限速和备用目标。
 - **在线更新节点池**。发布带签名的入口、中转和出口池变更，客户端继续使用原来的端口。
 
+**0.2.0 新增** · [TCP 自适应窗口与 UDP 分片](docs/transport.zh-CN.md)。两端升级后可转发最长 1500 字节的 UDP 载荷，支持 QUIC 应用。可在本机[复跑吞吐对照](docs/transport-bench.zh-CN.md)。
+
 ## 编译
 
 需要 CMake 3.22+、Ninja、支持 C11 和 C++23 的编译器、独立版 Asio、pkg-config 和 libsodium 1.0.18+。控制台、辅助命令和测试还需要 Python 3.10+。

@@ -1122,10 +1122,14 @@ def boundaries(binary, root):
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="flayer-service-ui-") as temp:
         binary = Path(sys.argv[1]).resolve()
-        for protocol in ("tcp", "udp"):
-            verify(binary, Path(temp), protocol)
-            edits(binary, Path(temp), protocol)
-        shared(binary, Path(temp) / "shared")
-        rollback(binary, Path(temp) / "rollback")
-        terminal_udp(binary, Path(temp) / "udp")
-        boundaries(binary, Path(temp) / "bounds")
+        for scenario in sys.argv[2:] or ("tcp", "udp", "shared"):
+            if scenario in ("tcp", "udp"):
+                verify(binary, Path(temp), scenario)
+                edits(binary, Path(temp), scenario)
+            elif scenario == "shared":
+                shared(binary, Path(temp) / "shared")
+                rollback(binary, Path(temp) / "rollback")
+                terminal_udp(binary, Path(temp) / "udp")
+                boundaries(binary, Path(temp) / "bounds")
+            else:
+                raise ValueError("unknown tunnel fixture")

@@ -4,12 +4,11 @@ import contextlib
 import socket
 import sys
 import tempfile
-import time
 from concurrent.futures import ThreadPoolExecutor
 
 from auto_routing import Snapshot, delta, prefer_first
 from capacity import copy
-from integration import LOCAL, Lab, check, expect_quiet, read_exact
+from integration import LOCAL, Lab, check, expect_quiet, paced_wait, read_exact
 from reconfigure import exchange, pair
 from services import backend
 
@@ -26,7 +25,7 @@ def relay(listener, port, rate):
         reverse = pool.submit(copy, left, right, False)
         try:
             while data := right.recv(16384):
-                time.sleep(len(data) / rate)
+                paced_wait(len(data) / rate)
                 left.sendall(data)
         except (BrokenPipeError, ConnectionResetError):
             pass

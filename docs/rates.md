@@ -44,7 +44,7 @@ queued traffic. A peer or path outage can still end the connection.
 
 UDP drops whole over-limit datagrams immediately. A dropped first packet
 does not allocate a mapping. Both protocols start with 50 ms of credit.
-UDP can always accumulate at least one maximum-size datagram, 1100 bytes.
+UDP can accumulate at least 1500 bytes, enough for one maximum-size datagram. A [fragmented datagram](transport.md) consumes payload credit once. Path budgets also cover headers, copies and repairs.
 A process retains at most 4096 service and source IP combinations. When
 full, it reuses replenished buckets and refuses new sources if none are
 available. A restart resets all rate credit. This is local pacing and

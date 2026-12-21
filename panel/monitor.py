@@ -497,6 +497,10 @@ class Node:
                 if not words:
                     continue
                 kind = words[0]
+                if kind == "transport":
+                    # "transport" already names the TCP or UDP carrier in status.
+                    sample["transport_limits"] = fields(words[1:])
+                    continue
                 if kind in MULTIPLE:
                     sample.setdefault(kind, []).append(fields(words[1:]))
                     continue

@@ -115,8 +115,9 @@ Profile parse_profile(const std::string& raw) {
             p.common += "pool-ca pool-ca.pem\n";
         } else if (k == "protocol" || k == "pool-interval" || k == "measure-ms")
             p.common += line + "\n";
-        else if (k == "cipher" || k == "probe-ms" || k == "idle-probe-ms" || k == "standby" ||
-                 k == "limit" || k == "weight" || k == "capacity" || k == "cost")
+        else if (k == "cipher" || k == "probe-ms" || k == "idle-probe-ms" || k == "tcp-window" ||
+                 k == "path-mtu" || k == "standby" || k == "limit" || k == "weight" ||
+                 k == "capacity" || k == "cost")
             p.endpoints += line + "\n";
         else if (k == "access-bind" || k == "uplink")
             p.services.entry += line + "\n";

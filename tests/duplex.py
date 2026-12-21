@@ -10,7 +10,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from integration import LOCAL, Lab, check, expect_quiet
+from integration import LOCAL, Lab, check, expect_quiet, paced_wait
 
 BLOCK = 8192
 BLOCKS = 4096
@@ -28,7 +28,7 @@ def send(sock, tag, phase):
         data = (i.to_bytes(4, "big") + tag) * (BLOCK // 8)
         sock.sendall(data)
         digest.update(data)
-        time.sleep(0.00075)
+        paced_wait(0.00075)
     sock.shutdown(socket.SHUT_WR)
     return digest.digest()
 

@@ -2,6 +2,7 @@
 #include "forward.hpp"
 #include "kernel.hpp"
 #include "listeners.hpp"
+#include "tcp_window.hpp"
 
 #include <asio/post.hpp>
 #include <asio/write.hpp>
@@ -12,22 +13,28 @@
 #include <iostream>
 #include <map>
 #include <netinet/tcp.h>
+#include <utility>
 
 namespace flayer {
 namespace {
 using namespace std::chrono_literals;
-constexpr std::size_t window = 16;
 constexpr std::size_t capacity = 128;
 constexpr auto stall_limit = 30s;
 
+enum class Replay : std::uint8_t { original, retry, gap, handoff };
+
 struct Segment {
-    Kind kind;
+    Segment(Kind type, std::uint64_t sequence, Bytes body)
+        : serial(sequence), data(std::move(body)), kind(type) {}
+
     std::uint64_t serial;
     Bytes data;
-    Time deadline{};
+    Time deadline{}, sent_at{};
+    Kind kind;
     PathId path{};
     bool requested{};
-    Time sent_at{};
+    bool measure{};
+    std::optional<Replay> resend{};
 };
 
 struct Stream {
@@ -37,18 +44,21 @@ struct Stream {
     Address source;
     Route route;
     bool connected = false, closed = false, reading = false, writing = false;
-    bool sent_fin = false, received_fin = false;
+    bool sent_fin = false, received_fin = false, ack_pending = false;
     alignas(64) std::array<Byte, tcp_chunk> input;
     std::span<const Byte> held; // Remaining bytes of the last socket read.
     std::uint64_t tx = 0, rx = 0;
     std::deque<Segment> pending;
     std::map<std::uint64_t, Segment> waiting;
+    TcpWindow window;
+    std::size_t pending_bytes{}, waiting_bytes{};
     Time progress = Clock::now(), last_path = progress, retry{};
     Millis backoff{500};
-    std::unique_ptr<asio::steady_timer> recovery, reorder;
-    Time armed{};
+    Millis queue_wait{1};
+    std::unique_ptr<asio::steady_timer> recovery, reorder, replay;
+    Time armed{}, gap_until{};
     PathId reply_on{};
-    std::uint64_t requested{};
+    std::uint64_t requested{}, resend_from{};
     Time sample_at{};
     std::optional<double> client_rtt;
     std::uint64_t retransmissions = 0;
@@ -104,11 +114,54 @@ public:
     TcpForwarder(Loop& io, const Config& c) : Forwarder(io, c) { remap(c); }
 
 private:
+    std::size_t ceiling() const { return peer_v2() ? cfg_.tcp_window : TcpWindow::initial; }
+
+    // Bound both memory and metadata even for a large number of tiny reads.
+    // A full pool still admits the next in-order record on each stream, so a
+    // slow application cannot monopolize all forward progress.
+    std::size_t pool_slots() const {
+        return cfg_.outer() == Protocol::udp ? 32768u : TcpWindow::maximum;
+    }
+    bool have_room(const Stream& f) const {
+        return f.pending.empty() || (!f.resend_from && pending_slots_ < pool_slots() &&
+                                     f.pending.size() < std::min(f.window.size(), ceiling()));
+    }
+    bool backed_up(const Route& route, bool repair = false) const {
+        if (cfg_.outer() != Protocol::tcp)
+            return false;
+        // Leave copy selection and stripe credits to try_send(). A stalled
+        // secondary must not prevent a healthy primary from making progress.
+        // Interactive output can still use the writer's reserved capacity.
+        const auto limit = smart(route.policy.mode) && route.demand == Demand::interactive
+                               ? OutputQueue::capacity
+                           : repair ? OutputQueue::capacity - OutputQueue::reserve
+                                    : OutputQueue::capacity / 2;
+        auto mask = route.choice.mask();
+        if (!mask)
+            return false;
+        for (; mask; mask &= mask - 1) {
+            const auto id = static_cast<PathId>(std::countr_zero(mask) + 1);
+            if (queued_bytes(id) < limit)
+                return false;
+        }
+        return true;
+    }
+    static Millis queue_delay(Stream& f) {
+        const auto wait = f.queue_wait;
+        f.queue_wait = std::min(wait * 2, 64ms);
+        return wait;
+    }
+
     void report_flows() const override {
         for (const auto& [service, pool] : backends_)
             pool.report(service);
         for (const auto& [id, f] : flows_) {
             report_route(f->route, f->source);
+            std::cout << " tcp_window=" << std::min(f->window.size(), ceiling())
+                      << " tcp_inflight=" << f->pending.size()
+                      << " tcp_inflight_bytes=" << f->pending_bytes
+                      << " tcp_reorder_bytes=" << f->waiting_bytes
+                      << " tcp_window_cuts=" << f->window.cuts();
             if (entry() && f->client_rtt)
                 std::cout << " client_rtt_ms=" << f->client_rtt.value()
                           << " client_retransmits=" << f->retransmissions;
@@ -124,6 +177,12 @@ private:
         }
         closed_.clear();
         opened_ids_ = {};
+    }
+
+    void path_ready(const Epoch&) override {
+        for (const auto& [id, f] : flows_)
+            if (f->ack_pending)
+                acknowledge(f);
     }
 
     void remap(const Config& next) override {
@@ -165,7 +224,7 @@ private:
         return std::ranges::all_of(flows_, [](const auto& item) {
             const auto& f = *item.second;
             return uses_feedback(f.route.policy.mode) && f.route.choice.primary && f.connected &&
-                   f.pending.empty() && !f.writing && f.waiting.empty();
+                   f.pending.empty() && !f.writing && !f.ack_pending && f.waiting.empty();
         });
     }
 
@@ -211,31 +270,35 @@ private:
     }
 
     void read(const Ptr& f) {
-        if (f->closed || !f->connected || f->sent_fin || f->reading || f->pending.size() >= window)
+        if (f->closed || !f->connected || f->sent_fin || f->reading || !have_room(*f))
             return;
         f->reading = true;
         if (!f->held.empty())
             return pace(f);
-        auto chunk = cfg_.outer() == Protocol::udp ? udp_payload : tcp_chunk;
+        auto chunk = record_payload();
         if (!rates_.empty())
             chunk = rates_.chunk(f->route.policy.service, chunk);
-        f->socket.async_read_some(asio::buffer(f->input, chunk),
-                                  [this, f](Error ec, std::size_t n) {
-                                      if (f->closed)
-                                          return;
-                                      if (ec == asio::error::eof) {
-                                          f->reading = false;
-                                          f->sent_fin = true;
-                                          enqueue(f, Kind::fin, {});
-                                          return;
-                                      }
-                                      if (ec)
-                                          return abort(f);
-                                      f->held = std::span(f->input).first(n);
-                                      if (!rates_.active(f->route.policy.service))
-                                          return send_input(f, n);
-                                      pace(f);
-                                  });
+        f->socket.async_read_some(
+            asio::buffer(f->input, chunk), [this, f](Error ec, std::size_t n) {
+                if (f->closed)
+                    return;
+                if (ec == asio::error::eof) {
+                    f->reading = false;
+                    f->sent_fin = true;
+                    enqueue(f, Kind::fin, {});
+                    return;
+                }
+                if (ec)
+                    return abort(f);
+                f->held = std::span(f->input).first(n);
+                const auto now = Clock::now();
+                if (f->pending.empty() && now - f->progress > 2s)
+                    f->window.restart();
+                if (!rates_.active(f->route.policy.service) && have_room(*f) &&
+                    f->window.ready() <= now && !backed_up(f->route))
+                    return send_input(f, n);
+                pace(f);
+            });
     }
 
     void pace(const Ptr& f) {
@@ -251,7 +314,7 @@ private:
         enqueue(f, Kind::data, Bytes(part.begin(), part.end()));
         if (f->held.empty())
             read(f);
-        else if (f->pending.size() < window)
+        else if (have_room(*f))
             // A reload shrank the burst during a read. Rejoin the back of
             // the queue after this pass. A full window resumes on its ACK.
             asio::post(io_, [this, f] { read(f); });
@@ -272,6 +335,20 @@ private:
             auto f = pending.lock();
             if (!f || f->closed)
                 return true;
+            if (!have_room(*f)) {
+                // The window shrank while the read was outstanding. Retain
+                // the bytes until confirm() resumes this stream.
+                f->reading = false;
+                return true;
+            }
+            if (f->window.ready() > now) {
+                due = std::min(due, f->window.ready());
+                return false;
+            }
+            if (backed_up(f->route)) {
+                due = std::min(due, now + queue_delay(*f));
+                return false;
+            }
             const auto service = f->route.policy.service;
             if (std::ranges::any_of(blocked, [&](const auto& wait) {
                     return wait.service == service && (!wait.source || wait.source == f->source);
@@ -315,25 +392,47 @@ private:
             f->backoff = Millis{500};
             f->retry = now + f->backoff;
         }
+        ++pending_slots_;
+        f->pending_bytes += bytes.size();
         auto& segment = f->pending.emplace_back(kind, ++f->tx, std::move(bytes));
         if (kind == Kind::data)
             f->route.observe(segment.data.size(), now);
         select(f->route, now);
-        const auto leg = send(f->route, segment.kind, segment.serial, segment.data);
-        segment.path = leg ? leg : f->route.choice.primary;
-        if (leg && kind == Kind::data && f->route.measure(now))
+        if (!original(f, segment, now)) {
+            requeue(*f, segment, Replay::original);
+            defer(f, queue_delay(*f));
+        }
+    }
+
+    bool original(const Ptr& f, Segment& segment, Time now) {
+        const auto result = try_send(f->route, segment.kind, segment.serial, segment.data);
+        if (!result.sent)
+            return false;
+        f->queue_wait = 1ms;
+        segment.path = result.unique ? result.unique : f->route.choice.primary;
+        if (segment.kind == Kind::data) {
+            f->window.sent(now);
             segment.sent_at = now;
-        if (uses_feedback(f->route.policy.mode) && f->route.choice.primary) {
-            if (f->route.choice.reserve ||
-                (cfg_.outer() == Protocol::udp && f->route.policy.allowed == bit(segment.path))) {
-                const auto wait = recovery_wait(f->route, segment.path);
+            segment.measure = result.unique && f->route.measure(now);
+        }
+        const bool feedback = uses_feedback(f->route.policy.mode);
+        if ((feedback || peer_v2()) && f->route.choice.primary) {
+            if ((feedback && f->route.choice.reserve) ||
+                (cfg_.outer() == Protocol::udp &&
+                 (peer_v2() || f->route.policy.allowed == bit(segment.path)))) {
+                auto wait = recovery_wait(f->route, segment.path);
+                // Cumulative ACKs can arrive on the slower half of a stripe.
+                for (auto mask = f->route.choice.pool; mask; mask &= mask - 1)
+                    wait = std::max(wait, recovery_wait(f->route, static_cast<PathId>(
+                                                                      std::countr_zero(mask) + 1)));
                 segment.deadline = now + wait;
-                if (f->pending.size() > 1) {
+                if (segment.serial > f->pending.front().serial) {
                     // The next segment can reveal a hole. Give its gap
                     // request one RTT to arrive before bypassing a healthy
                     // fast path. A successor extends its predecessor once,
                     // never the whole queue or a lone tail.
-                    auto& prior = f->pending[f->pending.size() - 2];
+                    auto& prior = f->pending[static_cast<std::size_t>(
+                        segment.serial - f->pending.front().serial - 1)];
                     if (prior.path == segment.path && prior.deadline > now && !prior.requested) {
                         const auto grace = std::min(50ms, wait / 2);
                         prior.deadline =
@@ -343,6 +442,98 @@ private:
                 arm(f);
             }
         }
+        return true;
+    }
+
+    // Keep the pending deque as the sole owner of unacknowledged bytes.
+    // A successful cumulative ACK cancels queued repairs by retiring them.
+    static void requeue(Stream& f, Segment& item, Replay reason = Replay::retry) {
+        if (item.resend)
+            return;
+        if (!f.resend_from || item.serial < f.resend_from)
+            f.resend_from = item.serial;
+        item.resend = reason;
+        if (reason != Replay::gap)
+            item.deadline = {};
+        item.sent_at = {};
+    }
+
+    void defer(const Ptr& f, Millis delay) {
+        // With no eligible route the normal probe tick will restart replay.
+        if (f->replay || !f->route.choice.primary)
+            return;
+        f->replay = std::make_unique<asio::steady_timer>(io_);
+        f->replay->expires_after(delay);
+        f->replay->async_wait([this, weak = std::weak_ptr<Stream>(f)](Error ec) {
+            auto stream = weak.lock();
+            if (ec || !stream || stream->closed)
+                return;
+            stream->replay.reset();
+            replay(stream);
+        });
+    }
+
+    bool retry(const Ptr& f, Segment& item) {
+        if (item.resend == Replay::original)
+            return original(f, item, Clock::now());
+        const auto kind =
+            item.resend == Replay::handoff && item.kind == Kind::data ? Kind::handoff : item.kind;
+        if (!repair(f->route, kind, item.serial, item.data))
+            return false;
+        item.path = f->route.choice.primary;
+        if (item.resend == Replay::gap) {
+            // Cumulative ACKs cannot pass the gap. Start the grace period
+            // only after at least one writer has accepted this response.
+            item.requested = true;
+            f->gap_until =
+                std::max(f->gap_until, Clock::now() + recovery_wait(f->route, item.path));
+        }
+        return true;
+    }
+
+    // Losing one leg of a large flight can leave megabytes outstanding.
+    // Feed the replacement in small trains, sharing its writer with control
+    // traffic. Route eligibility and quotas are checked again on each send.
+    void replay(const Ptr& f) {
+        if (!f->resend_from || f->replay || f->closed)
+            return;
+        if (f->pending.empty()) {
+            f->resend_from = 0;
+            return;
+        }
+        const auto first = f->pending.front().serial;
+        f->resend_from = std::max(f->resend_from, first);
+        select(f->route, Clock::now());
+        if (!f->route.choice.primary)
+            return;
+        std::size_t sent = 0;
+        for (; f->resend_from <= f->tx; ++f->resend_from) {
+            auto& item = f->pending[static_cast<std::size_t>(f->resend_from - first)];
+            if (!item.resend)
+                continue;
+            if (sent == TcpWindow::initial)
+                return defer(f, 1ms);
+            if (backed_up(f->route, item.resend != Replay::original) || !retry(f, item))
+                return defer(f, queue_delay(*f));
+            f->queue_wait = 1ms;
+            if (item.serial == first)
+                f->retry = std::max(f->retry, Clock::now() + f->backoff);
+            item.resend.reset();
+            ++sent;
+        }
+        f->resend_from = 0;
+        arm(f);
+        read(f);
+    }
+
+    // A full flight can spend longer in the receiver's application queue
+    // than a probe. Requiring a short gap in ACK progress prevents each old
+    // deadline from causing another repair as the queue drains normally.
+    static Time repair_due(const Stream& f) {
+        if (f.pending.front().resend)
+            return {};
+        const auto due = f.pending.front().deadline;
+        return due == Time{} ? Time{} : std::max({due, f.progress + 12ms, f.gap_until});
     }
 
     // One timer per busy stream, never one per segment. A cumulative ACK
@@ -350,7 +541,7 @@ private:
     void arm(const Ptr& f) {
         if (f->closed || f->pending.empty())
             return;
-        auto due = f->pending.front().deadline;
+        const auto due = repair_due(*f);
         if (due == Time{} || (f->armed != Time{} && f->armed <= due))
             return;
         if (!f->recovery)
@@ -366,35 +557,59 @@ private:
                 return;
             auto& head = stream->pending.front();
             const auto now = Clock::now();
-            if (head.deadline == Time{} || head.deadline > now)
+            const auto current = repair_due(*stream);
+            if (current == Time{} || current > now)
                 return arm(stream);
             const auto old = head.path;
             head.deadline = {};
-            if (!recover(stream->route, old, now)) {
-                // A single authorized UDP path can still lose its last
-                // packet. Retry just the unconfirmed head once, then
-                // leave further attempts to the normal backoff.
-                if (cfg_.outer() == Protocol::udp && stream->route.choice.primary == old &&
-                    stream->route.policy.allowed == bit(old) && !head.requested) {
-                    head.requested = true;
-                    repair(stream->route, head.kind, head.serial, head.data);
+            stream->window.loss(head.serial, stream->tx);
+            if (!uses_feedback(stream->route.policy.mode) || !recover(stream->route, old, now)) {
+                // A lost tail has no successor to expose a hole. If the
+                // entire flight expired, also re-send its last record so
+                // the receiver can request any missing prefix in groups.
+                if (cfg_.outer() == Protocol::udp && !head.requested &&
+                    (peer_v2() || (stream->route.choice.primary == old &&
+                                   stream->route.policy.allowed == bit(old)))) {
+                    requeue(*stream, head, Replay::gap);
+                    auto& tail = stream->pending.back();
+                    if (peer_v2() && stream->pending.size() > 2 && tail.deadline != Time{} &&
+                        tail.deadline <= now)
+                        requeue(*stream, tail);
+                    replay(stream);
                     stream->retry = now + stream->backoff;
                 }
                 return;
             }
-            for (auto& item : stream->pending) {
-                if (item.path != old)
-                    continue;
-                const auto kind = item.kind == Kind::data ? Kind::handoff : item.kind;
-                repair(stream->route, kind, item.serial, item.data);
-                item.deadline = {};
-                item.sent_at = {};
-                item.path = stream->route.choice.primary;
-            }
+            for (auto& item : stream->pending)
+                if (item.path == old)
+                    requeue(*stream, item, Replay::handoff);
+            replay(stream);
             stream->retry =
                 now + std::max(stream->backoff,
                                recovery_wait(stream->route, stream->route.choice.primary));
         });
+    }
+
+    std::pair<double, double> path_delays(Mask mask) const {
+        double low = 0, high = 0;
+        for (; mask; mask &= mask - 1) {
+            const auto rtt = path_rtt_ms(static_cast<PathId>(std::countr_zero(mask) + 1));
+            if (rtt > 0) {
+                low = low == 0 ? rtt : std::min(low, rtt);
+                high = std::max(high, rtt);
+            }
+        }
+        return {low, high};
+    }
+
+    Clock::duration ack_delay(const Route& route, Clock::duration elapsed) const {
+        const auto pool = route.choice.pool;
+        if (std::popcount(pool) < 2)
+            return elapsed;
+        // On a stripe an occasional fast ACK can overtake the slow leg.
+        // It cannot establish a realistic baseline for a whole flight.
+        const auto slow = static_cast<Millis::rep>(path_delays(pool).second);
+        return std::max<Clock::duration>(elapsed, Millis{slow});
     }
 
     void confirm(const Ptr& f, std::uint64_t serial, PathId path) {
@@ -403,19 +618,31 @@ private:
         if (f->pending.empty() || serial < f->pending.front().serial)
             return;
         const auto now = Clock::now();
+        const auto flight = f->pending.size();
         while (!f->pending.empty() && f->pending.front().serial <= serial) {
             const auto& item = f->pending.front();
-            if (item.sent_at != Time{} && !item.requested)
-                credited(item.path, item.data.size(), item.sent_at, now);
+            if (item.sent_at != Time{} && !item.requested) {
+                if (item.measure)
+                    credited(item.path, item.data.size(), item.sent_at, now);
+                if (item.serial == serial)
+                    f->window.acknowledge(serial, f->tx, flight,
+                                          ack_delay(f->route, now - item.sent_at), ceiling());
+            }
             if (item.serial == serial && item.path == path && !item.requested)
                 received_feedback(f->route, path);
+            --pending_slots_;
+            f->pending_bytes -= item.data.size();
             f->pending.pop_front();
         }
         f->progress = now;
+        if (f->pending.empty()) {
+            f->gap_until = {};
+            f->resend_from = 0;
+            f->replay.reset();
+        }
         f->backoff = Millis{500};
         f->retry = f->progress + f->backoff;
-        if (uses_feedback(f->route.policy.mode))
-            arm(f);
+        arm(f);
         if (entry())
             f->connected = true;
         read(f);
@@ -426,7 +653,37 @@ private:
         if (!f->rx)
             return;
         select(f->route, Clock::now());
-        send(f->route, Kind::ack, f->rx, {}, f->reply_on);
+        // A peer can resume sending before the return route is available.
+        // Only the latest cumulative ACK needs to survive that interval.
+        f->ack_pending = !try_send(f->route, Kind::ack, f->rx, {}, f->reply_on).sent;
+    }
+
+    Millis reorder_grace(const Stream& f) const {
+        const auto policy = f.route.policy;
+        if (policy.mode != Mode::stripe && policy.mode != Mode::bandwidth &&
+            policy.mode != Mode::automatic)
+            return uses_feedback(policy.mode) ? 0ms : 12ms;
+        if (std::has_single_bit(policy.allowed))
+            return 0ms;
+        // The reverse direction can stripe even when our own direction
+        // is interactive. Account for different propagation delays before
+        // treating a later record on a faster leg as evidence of loss.
+        const auto [low, high] = path_delays(policy.allowed);
+        return 12ms + Millis{static_cast<Millis::rep>(std::min(238.0, (high - low) / 2))};
+    }
+
+    void request_gap(const Ptr& f) {
+        select(f->route, Clock::now());
+        // Ask only for the missing prefix, never for buffered successors.
+        // A small group repairs a burst loss without a full RTT per hole.
+        const auto missing = f->waiting.begin()->first - f->rx - 1;
+        const auto count = std::min<std::uint64_t>(missing, peer_v2() ? 8 : 1);
+        f->requested = f->rx;
+        for (std::uint64_t n = 1; n <= count; ++n) {
+            if (!try_send(f->route, Kind::gap, f->rx + n, {}, f->reply_on).sent)
+                break;
+            f->requested = f->rx + n;
+        }
     }
 
     void drain(const Ptr& f) {
@@ -436,29 +693,22 @@ private:
         if (next == f->waiting.end()) {
             // One authenticated negative acknowledgement per actual hole.
             // A queued application write is not a missing packet.
-            if (uses_feedback(f->route.policy.mode) && !f->waiting.empty() &&
-                f->requested != f->rx + 1) {
+            if ((uses_feedback(f->route.policy.mode) || peer_v2()) && !f->waiting.empty() &&
+                f->requested <= f->rx) {
                 f->requested = f->rx + 1;
-                if (f->route.policy.mode != Mode::automatic ||
-                    std::has_single_bit(f->route.policy.allowed)) {
-                    select(f->route, Clock::now());
-                    send(f->route, Kind::gap, f->requested, {}, f->reply_on);
-                    return;
-                }
-                // Auto may split this direction even if the return path is
-                // interactive. Give the slower leg a short head start before
-                // declaring a gap. Deliver an arriving segment immediately.
+                const auto grace = reorder_grace(*f);
+                if (grace == 0ms)
+                    return request_gap(f);
                 if (!f->reorder)
                     f->reorder = std::make_unique<asio::steady_timer>(io_);
-                f->reorder->expires_after(12ms);
+                f->reorder->expires_after(grace);
                 f->reorder->async_wait(
                     [this, weak = std::weak_ptr<Stream>(f), missing = f->requested](Error ec) {
                         const auto stream = weak.lock();
                         if (ec || !stream || stream->closed || stream->rx + 1 != missing ||
                             stream->waiting.contains(missing) || stream->waiting.empty())
                             return;
-                        select(stream->route, Clock::now());
-                        send(stream->route, Kind::gap, missing, {}, stream->reply_on);
+                        request_gap(stream);
                     });
             }
             return;
@@ -469,6 +719,7 @@ private:
             if (ec && ec != asio::error::not_connected)
                 return abort(f);
             f->received_fin = true;
+            --waiting_slots_;
             f->waiting.erase(next);
             ++f->rx;
             acknowledge(f);
@@ -483,6 +734,8 @@ private:
                               if (ec)
                                   return abort(f);
                               f->writing = false;
+                              --waiting_slots_;
+                              f->waiting_bytes -= n;
                               f->waiting.erase(++f->rx);
                               delivered(f->route.policy.service, n);
                               acknowledge(f);
@@ -519,19 +772,16 @@ private:
         case Kind::ack:
             return confirm(f, message.serial, path);
         case Kind::gap: {
-            auto found = std::ranges::find(f->pending, message.serial, &Segment::serial);
-            if (found == f->pending.end() || found->requested)
+            if (f->pending.empty() || message.serial < f->pending.front().serial ||
+                message.serial > f->tx)
                 return;
-            found->requested = true;
-            select(f->route, Clock::now());
-            repair(f->route, found->kind, found->serial, found->data);
-            // TCP acknowledgements are cumulative. Segments queued behind
-            // this gap cannot be acknowledged before the repair arrives.
-            const auto ready = Clock::now() + recovery_wait(f->route, f->route.choice.primary);
-            for (auto next = found; next != f->pending.end(); ++next)
-                if (next->deadline != Time{} && next->path == found->path)
-                    next->deadline = std::max(next->deadline, ready);
-            return;
+            const auto index = static_cast<std::size_t>(message.serial - f->pending.front().serial);
+            auto found = f->pending.begin() + static_cast<std::ptrdiff_t>(index);
+            if (found->requested || found->resend)
+                return;
+            f->window.loss(found->serial, f->tx);
+            requeue(*f, *found, Replay::gap);
+            return replay(f);
         }
         case Kind::open:
             f->reply_on = path;
@@ -549,13 +799,21 @@ private:
                 acknowledge(f);
             return;
         }
-        if (f->received_fin || message.serial - f->rx > window)
+        // An authenticated peer may already have seen our capability ping
+        // even if its own advertisement has not arrived on the return path.
+        if (f->received_fin || message.serial - f->rx > TcpWindow::maximum)
             return abort(f);
+        if (waiting_slots_ >= pool_slots() + capacity && message.serial != f->rx + 1) {
+            ++rejected_;
+            return;
+        }
         if (message.kind == Kind::handoff) {
             follow_handoff(f->route, path);
             message.kind = Kind::data;
         }
         auto id = message.serial;
+        ++waiting_slots_;
+        f->waiting_bytes += message.body.size();
         f->waiting.emplace(id, Segment{message.kind, id, std::move(message.body)});
         drain(f);
     }
@@ -569,11 +827,16 @@ private:
             close(f, true);
     }
     void close(const Ptr& f, bool complete) {
+        if (f->closed)
+            return;
         closed(f->route.policy.service);
         f->closed = true;
+        pending_slots_ -= f->pending.size();
+        waiting_slots_ -= f->waiting.size();
         f->backend.close();
         f->recovery.reset();
         f->reorder.reset();
+        f->replay.reset();
         Error ignored;
         f->socket.close(ignored);
         if (closed_.size() >= 2048)
@@ -610,40 +873,45 @@ private:
                 abort(f);
                 continue;
             }
-            if (f->pending.empty() || !f->route.choice.primary)
+            if (f->route.choice.primary && f->ack_pending)
+                acknowledge(f);
+            if (f->route.choice.primary && !f->waiting.empty() && f->requested <= f->rx)
+                drain(f);
+            if (f->closed || f->pending.empty() || !f->route.choice.primary)
                 continue;
             // A change in objective leaves packets on healthy paths in
             // flight. An outage can affect a secondary stripe independently.
-            const bool due = now >= f->retry;
-            if (!intelligent && !changed && !due)
+            // A rejected writer attempt already has a pending retry. A long
+            // quota pause must not turn that same retry into a tail probe.
+            const bool due = !f->resend_from && now >= f->retry;
+            if (!intelligent && !changed && !due) {
+                replay(f);
                 continue;
+            }
             bool retried = false;
             for (auto& segment : f->pending) {
-                if (intelligent) {
-                    if (!due && eligible(segment.path))
-                        continue;
-                } else if (economy && changed && segment.path == f->route.choice.primary)
+                // Reissue a lost leg's records. A silent ACK timeout on an
+                // otherwise live leg probes both ends of a stale v2 flight.
+                // Its tail reveals holes even if every original was lost.
+                const bool probe = due && (!peer_v2() || segment.serial == f->tx ||
+                                           segment.serial == f->pending.front().serial);
+                if (segment.resend || (!probe && eligible(segment.path)))
                     continue;
-                segment.sent_at = {};
-                if (economy || intelligent) {
-                    repair(f->route, segment.kind, segment.serial, segment.data);
-                    segment.deadline = {};
-                    segment.path = f->route.choice.primary;
-                } else {
-                    send(f->route, segment.kind, segment.serial, segment.data);
-                    ++retries_;
-                }
+                f->window.loss(segment.serial, f->tx);
+                requeue(*f, segment);
                 retried = true;
             }
-            if (!retried)
-                continue;
-            f->retry = now + f->backoff;
-            f->backoff = std::min(f->backoff * 2, Millis{4000});
+            replay(f);
+            if (retried) {
+                f->retry = now + f->backoff;
+                f->backoff = std::min(f->backoff * 2, Millis{4000});
+            }
         }
-        if (!paced_.empty() && (now >= pace_due_ || rates_.empty()))
+        if (!paced_.empty() && now >= pace_due_)
             release_inputs();
     }
 
+    std::size_t pending_slots_{}, waiting_slots_{};
     std::deque<std::weak_ptr<Stream>> paced_;
     asio::steady_timer pace_timer_{io_};
     Time pace_due_ = Time::max();

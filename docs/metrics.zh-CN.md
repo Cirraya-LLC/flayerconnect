@@ -50,6 +50,8 @@ flayer metrics --format prometheus entry.log >"$tmp" && mv "$tmp" entry.prom || 
 | `summary` | 原生进程报告中的累计值和当前状态。字段取决于角色及中继传输协议。 |
 | `paths` | 入口或出口的线路健康度和流量，按数字槽位 `id`（1–32）排序。没有端点线路时为空数组。 |
 | `paths[].usable` | 线路已启用、本地可用、探测在线，且未触及发送上限、本地或对端额度未暂停时为 1。即使具体服务没有选中某条备用线路，它也可能处于可用状态。 |
+| `transport` | 可选的[对端能力和本端发送上限](transport.zh-CN.md)。包含 `peer_transport`、`record_payload`，适用时另有 `tcp_window_limit` 和 `path_mtu`。 |
+| `paths[].tx_fragments` | 该路径发出的 UDP 分片总数，包含补发和副本。旧快照没有该字段。 |
 | `backends` | 可选的 [TCP 后端样本](backend.zh-CN.md)。出口用数字服务号 `service`，单机转发用本地序号 `listener_index`。两者都带目标位置 `slot`（1–8）。 |
 | `udp_backends` | 可选的 [UDP 后端样本](udp-backend.zh-CN.md)。数字标签和 TCP 相同。即使只对主目标检查健康状态，也会有一行。 |
 | `rates` | 可选的业务限速和准入计数，按发送端的数字服务号 `service` 区分。 |
@@ -60,6 +62,10 @@ JSON 保留毫秒单位、0/1 状态值和最大为 `2^64 - 1` 的整数计数�
 
 可选数组只在进程报告相关行时出现。未编号的服务记作 0。所有 Prometheus
 样本都带 `role` 标签。同一角色的多个进程请使用独立采集目标，避免重复时间序列。
+
+传输状态的 gauge 包括 `flayer_transport_peer_version`、`flayer_transport_record_payload_bytes`、
+`flayer_transport_path_mtu_bytes` 和 `flayer_transport_tcp_window_limit`。
+按路径累计的分片计数为 `flayer_path_tx_fragments_total`。
 
 Prometheus 进程指标以 `flayer_` 开头，线路指标以 `flayer_path_` 开头并带 `path_id` 标签。
 累计计数以 `_total` 结尾。开关状态、当前连接数、映射数、队列大小、

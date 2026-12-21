@@ -14,7 +14,25 @@ constexpr std::size_t capacity = 512;
 // Bound both sides of an asymmetric initial handshake.
 constexpr std::size_t startup_limit = 64;
 constexpr Millis startup_wait{1000};
-using Buffer = std::array<Byte, udp_payload + 1>;
+constexpr std::size_t reassembly_limit = 256;
+using Buffer = std::array<Byte, max_datagram_payload + 1>;
+
+// Reserve incomplete datagrams separately. Only a complete datagram may
+// advance normal delivery history. Expiry or withdrawal consumes a reservation
+// so late pieces cannot recreate it against a new target.
+struct Received {
+    ReplayWindow complete, fragments;
+};
+struct Assembly {
+    Time deadline;
+    std::uint64_t flow, serial;
+    Policy policy;
+    UdpBinding backend;
+    std::size_t count;
+    Bytes body;
+    unsigned received = 0;
+    PathId handoff_path{};
+};
 
 // Keep a small sliding cache only for opt-in flows. Each receipt
 // describes just this flow's saved datagrams.
@@ -59,10 +77,14 @@ struct TargetFlow final : DatagramFlow {
 
 class UdpForwarder final : public Forwarder {
     using Ptr = std::shared_ptr<DatagramFlow>;
+    struct Arrival {
+        PathId path;           // The completing record supplies the receipt path.
+        PathId handoff_path{}; // A different fragment can carry the hint.
+    };
     struct Early {
         Time deadline;
         Frame frame;
-        PathId path;
+        Arrival arrival;
         UdpBinding backend;
     };
 
@@ -84,6 +106,8 @@ private:
     void withdraw() {
         rejected_ +=
             std::erase_if(early_, [](const Early& item) { return item.backend.expired(); });
+        rejected_ += std::erase_if(assemblies_,
+                                   [](const auto& item) { return item.second.backend.expired(); });
         for (auto it = flows_.begin(); it != flows_.end();) {
             auto f = (it++)->second;
             if (f->backend.expired())
@@ -96,7 +120,7 @@ private:
             auto f = flows_.begin()->second;
             close(*f);
         }
-        window_ = {};
+        received_ = {};
     }
 
     void remap(const Config& next) override {
@@ -104,7 +128,7 @@ private:
             replace_listeners(
                 listeners_, cfg_, next,
                 [this](const auto& address) {
-                    return std::make_shared<UdpListener>(io_, address, udp_payload);
+                    return std::make_shared<UdpListener>(io_, address, max_datagram_payload);
                 },
                 [this](ServiceId id) {
                     return [this, id](const Udp::endpoint& client, std::span<const Byte> bytes) {
@@ -127,6 +151,9 @@ private:
         rejected_ += std::erase_if(early_, [&](const Early& item) {
             return !retained(item.frame.policy.service, item.backend);
         });
+        rejected_ += std::erase_if(assemblies_, [&](const auto& item) {
+            return !retained(item.second.policy.service, item.second.backend);
+        });
         for (auto it = flows_.begin(); it != flows_.end();) {
             auto f = (it++)->second;
             const auto& policy = f->route.policy;
@@ -136,8 +163,12 @@ private:
         }
     }
 
-    bool has_flows() const override { return !flows_.empty() || !early_.empty(); }
+    bool has_flows() const override {
+        return !flows_.empty() || !early_.empty() || !assemblies_.empty();
+    }
     bool can_idle() const override {
+        // An incomplete inbound datagram has neither activity nor feedback
+        // yet. Heartbeats still expire it while this direction is idle.
         return early_.empty() && waiting_.empty() && !cached_ &&
                std::ranges::all_of(flows_, [](const auto& item) {
                    const auto& f = *item.second;
@@ -146,9 +177,14 @@ private:
                });
     }
 
+    bool accepts(std::size_t size) const {
+        return size <= max_datagram_payload &&
+               (size <= record_payload() || !peer_capabilities_known() || peer_v2());
+    }
+
     void read_client(ServiceId id, const Udp::endpoint& client, std::span<const Byte> bytes) {
         const auto policy = cfg_.policy_for(client.address(), id);
-        if (bytes.size() > udp_payload || !policy || !allowed(*policy)) {
+        if (!accepts(bytes.size()) || !policy || !allowed(*policy)) {
             ++rejected_;
             return;
         }
@@ -177,7 +213,7 @@ private:
         f.route.observe(bytes.size(), f.last);
         select(f.route, f.last);
         sent(f.route.policy.service, bytes.size());
-        if (entry() && !paired()) {
+        if (!paired() || (bytes.size() > record_payload() && !peer_capabilities_known())) {
             // A budget stop must not turn into a delayed datagram when an
             // operator tops up a previously exhausted tunnel.
             if (!has_budget(f.route.policy)) {
@@ -200,12 +236,13 @@ private:
         std::erase_if(waiting_, [&](const Waiting& item) {
             const auto it = flows_.find(item.flow);
             if (now >= item.deadline || it == flows_.end() || !allowed(it->second->route.policy) ||
-                !has_budget(it->second->route.policy)) {
+                !has_budget(it->second->route.policy) || it->second->backend.expired() ||
+                !accepts(item.bytes.size())) {
                 ++rejected_;
                 return true;
             }
             auto& route = it->second->route;
-            if (!paired())
+            if (!paired() || (item.bytes.size() > record_payload() && !peer_capabilities_known()))
                 return false;
             select(route, now);
             if (!route.choice.primary)
@@ -220,7 +257,7 @@ private:
                 return;
             if (f->backend.expired())
                 return close(*f);
-            if (!ec && n <= udp_payload) {
+            if (!ec && accepts(n)) {
                 const auto now = Clock::now();
                 if (rates_.empty() ||
                     rates_.admit(f->route.policy.service, {}, n, now).ready <= now)
@@ -288,6 +325,42 @@ private:
         h.reply_at = {};
     }
 
+    PathId datagram(Route& route, Kind kind, std::uint64_t serial, std::span<const Byte> bytes,
+                    bool retry = false) {
+        if (bytes.size() <= record_payload()) {
+            const auto result = try_send(route, kind, serial, bytes, 0, retry);
+            if (retry && result.sent)
+                ++retries_;
+            return result.unique;
+        }
+        if (!peer_v2()) {
+            ++rejected_;
+            return {};
+        }
+        const auto room = record_payload() - fragment_prefix;
+        const auto count = (bytes.size() + room - 1) / room;
+        std::array<Byte, udp_payload> packet;
+        PathId first{};
+        bool sent_any = false;
+        for (std::size_t i = 0; i < count; ++i) {
+            const DatagramFragment part{bytes.size(), count, i, kind == Kind::handoff};
+            part.write(packet);
+            std::ranges::copy(bytes.subspan(part.offset(), part.size()),
+                              packet.begin() + fragment_prefix);
+            const auto result =
+                try_send(route, Kind::fragment, serial,
+                         std::span(packet).first(fragment_prefix + part.size()), 0, retry);
+            sent_any |= result.sent;
+            if (!i)
+                first = result.unique;
+            else if (result.unique != first)
+                first = 0; // A striped delivery cannot be credited to a single path.
+        }
+        if (retry && sent_any)
+            ++retries_; // One repair per application datagram, even with multiple pieces.
+        return first;
+    }
+
     void emit(DatagramFlow& f, std::span<const Byte> bytes) {
         const bool economy = uses_feedback(f.route.policy.mode);
         if (serial_ == max_datagram_index) {
@@ -305,7 +378,7 @@ private:
         // Include the receipt in a return datagram when possible. Retain
         // the original application MTU and never reattach stale feedback
         // when replaying a cached datagram.
-        if (f.recovery && f.recovery->batch && bytes.size() + receipt_prefix <= udp_payload &&
+        if (f.recovery && f.recovery->batch && bytes.size() + receipt_prefix <= record_payload() &&
             f.recovery->reply_on == f.route.choice.primary) {
             auto& h = *f.recovery;
             std::array<Byte, udp_payload> packet;
@@ -316,7 +389,7 @@ private:
                        std::span(packet).first(receipt_prefix + bytes.size()));
             answered(h, Clock::now());
         } else
-            leg = send(f.route, Kind::datagram, serial, bytes);
+            leg = datagram(f.route, Kind::datagram, serial, bytes);
         const auto path = leg ? leg : f.route.choice.primary;
         if (!economy || !path || !has_budget(f.route.policy))
             return;
@@ -384,7 +457,7 @@ private:
             const auto& p = h.pending.front();
             if (now - p.sent < 1s && has_budget(f.route.policy)) {
                 select(f.route, now);
-                repair(f.route, Kind::datagram, p.serial, p.body);
+                datagram(f.route, Kind::datagram, p.serial, p.body, true);
             }
             pop(h);
         }
@@ -409,7 +482,8 @@ private:
                 const auto& p = h.pending.front();
                 if ((changed || (single && p.due <= now)) && now - p.sent < 1s &&
                     has_budget(f.route.policy))
-                    repair(f.route, changed ? Kind::handoff : Kind::datagram, p.serial, p.body);
+                    datagram(f.route, changed ? Kind::handoff : Kind::datagram, p.serial, p.body,
+                             true);
                 else if (p.due > now)
                     break;
                 pop(h);
@@ -481,7 +555,7 @@ private:
             }
             if (now - p.sent < 1s && allowed(f.route.policy) && has_budget(f.route.policy)) {
                 select(f.route, now);
-                repair(f.route, Kind::datagram, p.serial, p.body);
+                datagram(f.route, Kind::datagram, p.serial, p.body, true);
             }
         }
         cached_ -= static_cast<std::size_t>(current - keep);
@@ -490,13 +564,25 @@ private:
     }
 
     void clear_early() override {
-        rejected_ += early_.size();
+        rejected_ += early_.size() + assemblies_.size();
         early_.clear();
+        assemblies_.clear();
     }
 
-    void expire_early(Time now) {
+    void expire_early(Time now) override {
+        // A failed quota claim may call back while drain_waiting is emitting
+        // an item. Mark affected entries, leaving removal to that drain.
+        for (auto& item : waiting_) {
+            const auto it = flows_.find(item.flow);
+            if (it == flows_.end() || !has_budget(it->second->route.policy))
+                item.deadline = {};
+        }
         rejected_ += std::erase_if(early_, [&](const Early& item) {
             return now >= item.deadline || item.backend.expired() || !has_budget(item.frame.policy);
+        });
+        rejected_ += std::erase_if(assemblies_, [&](const auto& item) {
+            const auto& a = item.second;
+            return now >= a.deadline || a.backend.expired() || !has_budget(a.policy);
         });
     }
 
@@ -505,41 +591,97 @@ private:
         // already dropped while waiting for this first return path.
         if (!unconfirmed_.empty()) {
             if (const auto it = unconfirmed_.find(peer); it != unconfirmed_.end())
-                window_ = it->second;
+                received_ = it->second;
             unconfirmed_.clear();
             rejected_ +=
                 std::erase_if(early_, [&](const Early& item) { return item.frame.source != peer; });
+            rejected_ += std::erase_if(assemblies_,
+                                       [&](const auto& item) { return item.first.first != peer; });
         }
-        expire_early(Clock::now());
+        const auto now = Clock::now();
+        expire_early(now);
+        if (!waiting_.empty())
+            drain_waiting(now);
         std::vector<Early> pending;
         pending.swap(early_);
         for (auto& item : pending) {
             if (!any_live(item.frame.policy.allowed))
                 early_.push_back(std::move(item));
             else
-                deliver(item.frame, item.path, &item.backend);
+                deliver(item.frame, item.arrival, &item.backend);
         }
     }
 
-    void hold(Frame&& message, PathId path) {
+    std::optional<UdpBinding> binding_for(const Frame& message) const {
         const auto id = message.policy.service;
-        if (early_.size() >= startup_limit || !cfg_.services.contains(id) ||
-            !has_budget(message.policy)) {
-            ++rejected_;
-            return;
-        }
+        if (!cfg_.services.contains(id) || !has_budget(message.policy))
+            return {};
         // Existing flows stay on their healthy backup even if the first
         // candidate has recovered while the return path was down.
         const auto it = flows_.find(message.flow);
-        auto binding = it != flows_.end() && !it->second->backend.expired()
-                           ? std::optional{it->second->backend}
-                           : backends_.select(id);
-        if (!binding) {
-            ++rejected_;
-            return;
+        if (it != flows_.end() && !it->second->backend.expired()) {
+            if (it->second->route.policy != message.policy)
+                return {};
+            return it->second->backend;
         }
-        early_.push_back(
-            {Clock::now() + startup_wait, std::move(message), path, std::move(*binding)});
+        if (entry())
+            return {};
+        return backends_.select(id);
+    }
+
+    std::optional<UdpBinding> assemble(Frame& message, ReplayWindow& reservations,
+                                       std::uint64_t index, Time& deadline, Arrival& arrival) {
+        // Codec validated the geometry and each piece before any allocation.
+        const auto part = DatagramFragment::read(message.body);
+        const auto key = std::make_pair(message.source, index);
+        const auto now = Clock::now();
+        auto it = assemblies_.find(key);
+        if (it == assemblies_.end()) {
+            if (!reservations.admit(index)) {
+                ++duplicates_;
+                return {};
+            }
+            // A configured heartbeat may be longer than the assembly lifetime.
+            if (assemblies_.size() >= reassembly_limit)
+                expire_early(now);
+            auto binding = binding_for(message);
+            if (!binding || assemblies_.size() >= reassembly_limit) {
+                ++rejected_;
+                return {};
+            }
+            it = assemblies_
+                     .emplace(key, Assembly{now + startup_wait, message.flow, message.serial,
+                                            message.policy, std::move(*binding), part.count,
+                                            Bytes(part.total)})
+                     .first;
+        }
+        auto& a = it->second;
+        if (now >= a.deadline || a.backend.expired() || !has_budget(a.policy) ||
+            a.flow != message.flow || a.serial != message.serial || a.policy != message.policy ||
+            a.body.size() != part.total || a.count != part.count) {
+            assemblies_.erase(it);
+            ++rejected_;
+            return {};
+        }
+        const auto bit = 1u << part.index;
+        if (a.received & bit) {
+            ++duplicates_;
+            return {};
+        }
+        if (part.handoff && !a.handoff_path)
+            a.handoff_path = arrival.path;
+        const auto payload = std::span(message.body).subspan(fragment_prefix);
+        std::ranges::copy(payload, std::span(a.body).subspan(part.offset()).begin());
+        a.received |= bit;
+        if (a.received != (1u << part.count) - 1)
+            return {};
+        arrival.handoff_path = a.handoff_path;
+        message.kind = Kind::datagram;
+        message.body = std::move(a.body);
+        deadline = a.deadline;
+        auto binding = std::move(a.backend);
+        assemblies_.erase(it);
+        return binding;
     }
 
     void receive(Frame message, PathId path) override {
@@ -552,20 +694,37 @@ private:
             ++rejected_;
             return;
         }
-        auto& window = paired() ? window_ : unconfirmed_[message.source];
+        auto& seen = paired() ? received_ : unconfirmed_[message.source];
         const auto index =
             uses_feedback(message.policy.mode) ? datagram_index(message.serial) : message.serial;
-        if (!window.admit(index)) {
+        Arrival arrival{path, message.kind == Kind::handoff ? path : PathId{}};
+        Time deadline{};
+        std::optional<UdpBinding> binding;
+        if (message.kind == Kind::fragment) {
+            binding = assemble(message, seen.fragments, index, deadline, arrival);
+            if (!binding)
+                return;
+        }
+        if (!seen.complete.admit(index)) {
             ++duplicates_;
             return;
         }
         if (!entry() &&
-            (!paired() || (cfg_.ip_pool && !eligible(path) && !any_live(message.policy.allowed))))
-            return hold(std::move(message), path);
-        deliver(message, path, nullptr);
+            (!paired() || (cfg_.ip_pool && !eligible(path) && !any_live(message.policy.allowed)))) {
+            if (!binding) {
+                binding = binding_for(message);
+                deadline = Clock::now() + startup_wait;
+            }
+            if (!binding || early_.size() >= startup_limit)
+                ++rejected_;
+            else
+                early_.push_back({deadline, std::move(message), arrival, std::move(*binding)});
+            return;
+        }
+        deliver(message, arrival, binding ? &*binding : nullptr);
     }
 
-    void deliver(const Frame& message, PathId path, const UdpBinding* expected) {
+    void deliver(const Frame& message, Arrival arrival, const UdpBinding* expected) {
         auto it = flows_.find(message.flow);
         Ptr f = it != flows_.end() ? it->second : nullptr;
         if (f && f->route.policy != message.policy) {
@@ -584,12 +743,12 @@ private:
             ++rejected_;
             return;
         }
-        if (message.kind == Kind::handoff)
-            follow_handoff(f->route, path);
+        if (arrival.handoff_path)
+            follow_handoff(f->route, arrival.handoff_path);
         f->last = Clock::now();
         std::span<const Byte> body = message.body;
         if (message.kind == Kind::datagram_receipt) {
-            receipt(message, decode(body), body.subspan(8, 8), path);
+            receipt(message, decode(body), body.subspan(8, 8), arrival.path);
             body = body.subspan(receipt_prefix);
         }
         bool success;
@@ -604,12 +763,16 @@ private:
         if (success) {
             delivered(f->route.policy.service, body.size());
             if (uses_feedback(message.policy.mode))
-                record(*f, message.serial, path);
+                record(*f, message.serial, arrival.path);
         } else
             ++rejected_;
     }
 
     void close(DatagramFlow& f) {
+        rejected_ +=
+            std::erase_if(waiting_, [&](const auto& item) { return item.flow == f.route.id; });
+        rejected_ += std::erase_if(
+            assemblies_, [&](const auto& item) { return item.second.flow == f.route.id; });
         if (f.recovery) {
             cached_ -= f.recovery->pending.size();
             f.recovery.reset();
@@ -625,7 +788,7 @@ private:
     }
 
     void tick(Time now) override {
-        if (!early_.empty())
+        if (!early_.empty() || !assemblies_.empty())
             expire_early(now);
         if (!waiting_.empty())
             drain_waiting(now);
@@ -645,8 +808,9 @@ private:
     };
     std::vector<Waiting> waiting_;
     std::vector<Early> early_;
-    std::map<Epoch, ReplayWindow> unconfirmed_;
-    ReplayWindow window_;
+    std::map<std::pair<Epoch, std::uint64_t>, Assembly> assemblies_;
+    std::map<Epoch, Received> unconfirmed_;
+    Received received_;
     std::uint64_t serial_ = 0;
     std::size_t cached_ = 0;
     std::map<std::uint64_t, Ptr> flows_;

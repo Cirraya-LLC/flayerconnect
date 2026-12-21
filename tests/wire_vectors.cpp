@@ -62,6 +62,59 @@ void check(const fs::path& key, Protocol protocol, Role sender, PathId path, Cip
         throw std::runtime_error("accepted a modified tag");
 }
 
+void extensions(const fs::path& key, Epoch src, Epoch dst) {
+    const Codec udp_tx(key, Protocol::udp, Role::entry), udp_rx(key, Protocol::udp, Role::exit);
+    const Codec tcp_tx(key, Protocol::tcp, Role::entry), tcp_rx(key, Protocol::tcp, Role::exit);
+    auto reject = [](const Codec& tx, const Frame& frame) {
+        try {
+            tx.seal(1, frame);
+        } catch (const std::runtime_error&) {
+            return;
+        }
+        throw std::runtime_error("unexpected extension frame");
+    };
+    Frame frame{Kind::gap, src, dst, 1, 2, {Mode::best, 1}, {}};
+    if (tcp_rx.open(1, tcp_tx.seal(1, frame)) != frame)
+        throw std::runtime_error("TCP gap without feedback");
+    reject(udp_tx, frame);
+    frame.serial = 0;
+    reject(tcp_tx, frame);
+    frame.serial = 2;
+    frame.body = {1};
+    reject(tcp_tx, frame);
+    frame.kind = Kind::fragment;
+    reject(udp_tx, frame);
+    frame.body = {0x05, 0xdb, 4, 3}; // 1499 = 375 + 375 + 375 + 374.
+    frame.body.resize(fragment_prefix + 374, 0x5a);
+    if (udp_rx.open(1, udp_tx.seal(1, frame)) != frame)
+        throw std::runtime_error("last UDP fragment");
+    reject(tcp_tx, frame);
+    frame.body[3] = 2; // Truncated non-final piece.
+    reject(udp_tx, frame);
+    frame.body.push_back(0x5a);
+    if (udp_rx.open(1, udp_tx.seal(1, frame)) != frame)
+        throw std::runtime_error("middle UDP fragment");
+    frame.body[2] |= 0x80;
+    reject(udp_tx, frame);
+    frame.policy.mode = Mode::economy;
+    frame.serial = datagram_serial(2, 1);
+    const auto repaired = DatagramFragment::read(frame.body);
+    if (!repaired.handoff || repaired.count != 4 || repaired.total != 1499 || repaired.index != 2 ||
+        repaired.offset() != 750 || repaired.size() != 375)
+        throw std::runtime_error("UDP fragment layout");
+    if (udp_rx.open(1, udp_tx.seal(1, frame)) != frame)
+        throw std::runtime_error("repaired UDP fragment");
+    for (const auto header : {DatagramFragment{0, 2, 0, false},
+                              {1501, 4, 0, false},
+                              {1500, 0, 0, false},
+                              {1500, 1, 0, false},
+                              {1500, 5, 0, false},
+                              {1500, 4, 4, false}}) {
+        header.write(frame.body);
+        reject(udp_tx, frame);
+    }
+}
+
 void vectors(const fs::path& key) {
     std::array<Byte, 32> test_key{};
     std::iota(test_key.begin(), test_key.end(), 0);
@@ -113,6 +166,7 @@ void vectors(const fs::path& key) {
           "0c101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e"
           "2f12340102030405060405060708090001068000000102000605040302010500"
           "000000000000002aff45016e89e1d54f9af0cf79e15d0f40a5");
+    extensions(key, src, dst);
 }
 } // namespace
 

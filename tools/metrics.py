@@ -68,6 +68,10 @@ GAUGES = (
         "cooldown_ms",
         "send_kib_s",
         "source_kib_s",
+        "peer_transport",
+        "record_payload",
+        "path_mtu",
+        "tcp_window_limit",
     }
 )
 
@@ -120,7 +124,7 @@ def listener_index(text, listeners):
     return listeners[text]
 
 
-def fields(row, schema, listeners=None):
+def fields(row, schema, listeners=None, *, optional=()):
     # Only known numeric fields can leave this process. Never echo a bad row.
     names = schema.split()
     values = {}
@@ -128,7 +132,7 @@ def fields(row, schema, listeners=None):
         key, _, text = token.partition("=")
         if listeners is not None and key in ("listen", "service") and key not in names:
             raise Invalid
-        if key in names:
+        if key in names or key in optional:
             if key in values:
                 raise Invalid
             values[key] = (
@@ -136,7 +140,7 @@ def fields(row, schema, listeners=None):
                 if key == "listen"
                 else number(key, text)
             )
-    if len(values) != len(names):
+    if not all(key in values for key in names):
         raise Invalid
     return values
 
@@ -150,6 +154,23 @@ def service_metrics(report, details):
     details.seek(0)
     for raw in details:
         line = raw.decode("ascii", errors="replace")
+        if line.startswith("transport "):
+            if role not in ("entry", "exit") or "transport" in report:
+                raise Invalid
+            limits = fields(
+                line,
+                "peer_transport record_payload",
+                optional=("tcp_window_limit", "path_mtu"),
+            )
+            if (
+                limits["peer_transport"] > 2
+                or not 408 <= limits["record_payload"] <= 16384
+                or not 16 <= limits.get("tcp_window_limit", 16) <= 4096
+                or not 576 <= limits.get("path_mtu", 1280) <= 65535
+            ):
+                raise Invalid
+            report["transport"] = limits
+            continue
         if line.startswith("rate "):
             rate = fields(line, RATE)
             service = rate["service"]
@@ -245,7 +266,11 @@ def decode(header, rows, summary, details):
         if not health.startswith("health ") or not traffic.startswith("traffic "):
             raise Invalid
         path = fields(health, HEALTH)
-        usage = fields(traffic, TRAFFIC)
+        usage = fields(traffic, TRAFFIC, optional=("tx_fragments",))
+        if paths and ("tx_fragments" in usage) != (
+            "tx_fragments" in next(iter(paths.values()))
+        ):
+            raise Invalid
         slot = path["id"]
         if slot != usage["id"] or not 1 <= slot <= MAX_PATHS or slot in paths:
             raise Invalid
@@ -288,6 +313,7 @@ def read_report(stream, size=None):
                 b"snapshot",
                 b"health",
                 b"traffic",
+                b"transport ",
                 b"summary",
                 b"backend",
                 b"udp-backend",
@@ -306,7 +332,7 @@ def read_report(stream, size=None):
                 if len(rows) >= 2 * MAX_PATHS:
                     raise Invalid
                 rows.append(line)
-            elif tag in ("rate", "backend", "udp-backend"):
+            elif tag in ("rate", "backend", "udp-backend", "transport"):
                 # Retain at most the input window as bytes. Parse service rows
                 # only for the final committed report, never for a torn tail.
                 details.write(raw)
@@ -344,6 +370,7 @@ def prometheus(report):
     }
     for prefix, rows in (
         ("", [report["summary"]]),
+        ("transport_", [report["transport"]] if "transport" in report else []),
         ("path_", report["paths"]),
         ("backend_", report.get("backends")),
         ("udp_backend_", report.get("udp_backends")),
@@ -364,9 +391,13 @@ def prometheus(report):
             if key in label_names:
                 continue
             kind = "gauge" if key in GAUGES else "counter"
-            name = {"loss": "loss_ratio", "relay_limit": "relay_limit_bytes"}.get(
-                key, key
-            )
+            name = {
+                "loss": "loss_ratio",
+                "relay_limit": "relay_limit_bytes",
+                "peer_transport": "peer_version",
+                "record_payload": "record_payload_bytes",
+                "path_mtu": "path_mtu_bytes",
+            }.get(key, key)
             if key.endswith("_ms"):
                 name = key[:-3] + "_seconds"
             elif key.endswith("_kib_s"):

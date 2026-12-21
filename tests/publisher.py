@@ -84,6 +84,11 @@ lifetime-days 2
         graph.write_text(fixed.replace(f"entry {LOCAL}", "entry 192.0.2.1"))
         cli("pool", "init", profile, graph, folder / "separate")
         graph.write_text(initial)
+        # A roaming pool selects UDP as its carrier even for TCP services.
+        limits = ["path-mtu 960"]
+        if protocol == "tcp":
+            limits.append("tcp-window 128")
+        original += "\n".join(limits) + "\n"
         if protocol == "udp":
             # The health publisher belongs beside the exit. Keep it out of
             # the feed and prove its file survives a topology renewal.
@@ -91,6 +96,11 @@ lifetime-days 2
         profile.write_text(original)
         cli("pool", "init", profile, graph, owner)
         v1 = owner / "v1"
+        for dest in v1.glob("*/flayer.local.conf"):
+            endpoint = dest.parent.name in ("entry", "exit")
+            lines = dest.read_text().splitlines()
+            for setting in limits:
+                check((setting in lines) == endpoint, "wrong transport setting scope")
         check("revision=1" in cli("pool", "status", v1 / "entry"), "initial metadata")
         cli("pool", "init", profile, graph, owner, ok=False)
         check((owner.stat().st_mode & 0o777) == 0o700, "owner permissions")
@@ -142,6 +152,8 @@ lifetime-days 2
         lab.wait_paths()
         with stream(lab, target) as transfer:
             transfer(b"first request")
+            if protocol == "udp":
+                transfer(bytes(1500))
             graph.write_text(initial.replace("layers 2", "layers 3"))
             cli("pool", "stage", owner, graph, ok=False)
             check(not (owner / "v2").exists(), "published incompatible layout")

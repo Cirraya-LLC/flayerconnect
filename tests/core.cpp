@@ -48,17 +48,17 @@ void payload_rates() {
     const Time t{};
     PayloadRates rates;
     rates.configure(entry, t);
-    CHECK(rates.admit(7, a, udp_payload, t).ready == t);
+    CHECK(rates.admit(7, a, max_datagram_payload, t).ready == t);
     CHECK(rates.admit(7, b, 512, t).ready == t + Millis{500});
     CHECK(rates.admit(7, a, 0, t).ready == t);
-    CHECK(rates.admit(8, a, udp_payload, t).ready == t);
+    CHECK(rates.admit(8, a, max_datagram_payload, t).ready == t);
     // A denied upload must leave the service's remaining credit for others.
-    CHECK(rates.admit(8, a, udp_payload, t).ready > t);
-    CHECK(rates.admit(8, b, udp_payload, t).ready == t);
+    CHECK(rates.admit(8, a, max_datagram_payload, t).ready > t);
+    CHECK(rates.admit(8, b, max_datagram_payload, t).ready == t);
     rates.configure(entry, t + Millis{250});
     CHECK(rates.admit(7, a, 512, t + Millis{250}).ready == t + Millis{500});
     CHECK(rates.admit(7, a, 512, t + Millis{500}).ready == t + Millis{500});
-    CHECK(rates.admit(8, a, udp_payload, t + Millis{500}).ready > t + Millis{500});
+    CHECK(rates.admit(8, a, max_datagram_payload, t + Millis{500}).ready > t + Millis{500});
     entry.rates.clear();
     rates.configure(entry, t + Millis{500});
     CHECK(rates.empty());
@@ -393,6 +393,21 @@ void configs() {
     const auto configured = base + rules;
     auto c = parse(configured);
     CHECK(c.cipher == Cipher::xchacha20);
+    CHECK(c.path_mtu == 1280);
+    CHECK(parse(configured + "path-mtu 576").path_mtu == 576);
+    CHECK(parse(configured + "path-mtu 65535").path_mtu == 65535);
+    for (const auto* line :
+         {"path-mtu 575", "path-mtu 65536", "path-mtu -1", "path-mtu 1234B",
+          "path-mtu 1280\npath-mtu 1280", "tcp-window 128", "transport tcp\npath-mtu 1280"})
+        rejects([&] { parse(configured + line); });
+    auto tcp_udp = configured + "transport udp\n";
+    tcp_udp.replace(tcp_udp.find("protocol udp"), 12, "protocol tcp");
+    CHECK(parse(tcp_udp).tcp_window == 1024);
+    CHECK(parse(tcp_udp + "tcp-window 16").tcp_window == 16);
+    CHECK(parse(tcp_udp + "tcp-window 4096\npath-mtu 1000").tcp_window == 4096);
+    for (const auto* line :
+         {"tcp-window 15", "tcp-window 4097", "tcp-window -1", "tcp-window 64\ntcp-window 128"})
+        rejects([&] { parse(tcp_udp + line); });
     for (auto suite : {Cipher::xchacha20, Cipher::xsalsa20, Cipher::aes256gcm, Cipher::none})
         CHECK(parse(configured + "cipher " + std::string(cipher_name(suite))).cipher == suite);
     rejects([&] { parse(configured + "cipher auto"); });

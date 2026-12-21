@@ -144,8 +144,11 @@ def verify(binary, root, protocol):
                 create(200, label, policy=policy)
                 saved = ui.command("tunnel-info", name=label)
                 check(saved["policy"] == policy, f"saved policy changed for {policy}")
+        tuning = "tcp-window 64" if protocol == "tcp" else "path-mtu 920"
         for role in ("entry", "exit"):
-            text = (bundle / role / "flayer.local.conf").read_text()
+            config = bundle / role / "flayer.local.conf"
+            text = config.read_text()
+            config.write_text(text + tuning + "\n")
             check(
                 "capacity 2 90000\n" in text and "cost 2 3\n" in text,
                 "pair omitted hints",
@@ -213,6 +216,15 @@ def verify(binary, root, protocol):
 
         send()
         current = state()
+        limits = current["transport_limits"]
+        check(
+            current["transport"] == protocol and limits["peer_transport"] == 2,
+            "carrier or peer capability lost",
+        )
+        if protocol == "tcp":
+            check(limits["tcp_window_limit"] == 64, "window override lost")
+        else:
+            check(limits["path_mtu"] == 920, "MTU override lost")
         session = current["session"][0]
         check(
             session["mode"] == "auto"

@@ -177,16 +177,16 @@ def udp(lab, stack):
         return sock
 
     original = client(base)
-    peer = udp_roundtrip(original, slow, bytes(1100))
+    peer = udp_roundtrip(original, slow, bytes(1500))
     second = client(base)
-    second.send(bytes(1100))
-    slow.sendto(bytes(1100), peer)
+    second.send(bytes(1500))
+    slow.sendto(bytes(1500), peer)
     udp_roundtrip(client(base + 1), other, b"unaffected")
     expect_quiet(slow)
     expect_quiet(original)
     for node in (lab.entry, lab.exit):
         row = rate_row(node)
-        check(row["dropped"] == 1 and row["dropped_bytes"] == 1100, "UDP drop count")
+        check(row["dropped"] == 1 and row["dropped_bytes"] == 1500, "UDP drop count")
         check(row["waits"] == 0, "queued a datagram")
         node.wait("service id=7 active=1 opened=1 ")
         unlimited(node)

@@ -53,6 +53,8 @@ confirm that the process is still running.
 | `summary` | Numeric process totals and gauges from the native summary. Fields depend on the role and relay transport. |
 | `paths` | Entry and exit health and traffic samples ordered by numeric slot `id` (1–32). Empty for roles without endpoint paths. |
 | `paths[].usable` | 1 when enabled, available and live with no exhausted limit, local quota pause or peer pause. A standby can be usable even if a particular service never selects it. |
+| `transport` | Optional [peer capability and transmit limits](transport.md). Includes `peer_transport`, `record_payload` and, where applicable, `tcp_window_limit` and `path_mtu`. |
+| `paths[].tx_fragments` | Transmitted UDP fragments on this path, including repairs and copies. Older snapshots omit this counter. |
 | `backends` | Optional [TCP target samples](backend.md). Each row uses a numeric `service` on an exit or a local `listener_index` on a forwarder, plus `slot` (1–8). |
 | `udp_backends` | Optional [UDP target samples](udp-backend.md), with the same numeric labels as TCP. Includes pools with only one health-checked target. |
 | `rates` | Optional payload limits and admission counts by numeric `service` at the sending endpoint. |
@@ -66,6 +68,10 @@ Optional arrays appear only when the process reports those rows.
 Service 0 denotes an unnumbered service. All Prometheus samples carry the
 `role` label. Keep processes of the same role on separate scrape targets to
 avoid duplicate series.
+
+Transport gauges use `flayer_transport_peer_version`, `flayer_transport_record_payload_bytes`,
+`flayer_transport_path_mtu_bytes` and `flayer_transport_tcp_window_limit`.
+The per-path counter is `flayer_path_tx_fragments_total`.
 
 Prometheus names start with `flayer_` for summaries or `flayer_path_` for
 paths, with a `path_id` label on paths. Counters end in `_total`.

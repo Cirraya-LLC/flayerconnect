@@ -24,6 +24,15 @@ def check(condition, message):
         raise AssertionError(message)
 
 
+def paced_wait(seconds):
+    """Preserve subsecond traffic spacing under macOS timer coalescing."""
+    if sys.platform == "darwin":
+        with contextlib.closing(select.kqueue()) as timer:
+            timer.control(None, 1, seconds)
+    else:
+        time.sleep(seconds)
+
+
 def ports(kind, count):
     with contextlib.ExitStack() as stack:
         result = []
@@ -53,7 +62,7 @@ class Child:
             # The child flushes after each field. Only a newline commits a row.
             if self.log.read_text().rpartition("\n")[0].count(pattern) >= count:
                 return
-            time.sleep(0.015)
+            paced_wait(0.015)
         raise AssertionError(f"{self.name}: missing {pattern} x{count}")
 
     def replace_config(self, config, expected="reloaded", signum=signal.SIGUSR2):
@@ -304,7 +313,7 @@ def udp_test(lab, target):
                 udp_roundtrip(client, target, data) == first,
                 "UDP origin socket changed",
             )
-        client.send(b"x" * 1101)
+        client.send(b"x" * 1501)
         expect_quiet(target)
         expect_quiet(client)
     entry, exit_stats = lab.finish()
@@ -325,6 +334,13 @@ def rotation_test(lab, target):
         client.connect((LOCAL, lab.app))
         peer = udp_roundtrip(client, target, b"begin")
 
+        # Both application sockets now have their ephemeral ports. Reserve
+        # future relay ports until each replacement is ready to bind.
+        def reserve(stack):
+            sock = stack.enter_context(socket.socket(socket.AF_INET, lab.kind))
+            sock.bind((LOCAL, 0))
+            return sock
+
         def exchange():
             for n in range(1200):
                 if n % 200 == 0:
@@ -333,15 +349,18 @@ def rotation_test(lab, target):
                 check(
                     udp_roundtrip(client, target, data) == peer, "UDP mapping changed"
                 )
-                time.sleep(0.001)
+                paced_wait(0.001)
 
         relays = [lab.a, lab.b]
-        with ThreadPoolExecutor(max_workers=1) as pool:
+        with contextlib.ExitStack() as stack, ThreadPoolExecutor(max_workers=1) as pool:
+            replacements = [reserve(stack) for _ in range(6)]
             sender = pool.submit(exchange)
-            for step, port in enumerate(lab.extra):
+            for step, sock in enumerate(replacements):
                 phase.wait()
-                time.sleep(0.015)
+                paced_wait(0.015)
                 index = step % 2
+                port = sock.getsockname()[1]
+                sock.close()
                 relays[index] = lab.replace_relay(index, relays[index], port)
             sender.result()
         expect_quiet(client)
@@ -877,9 +896,7 @@ def main(scenario):
         else "udp"
     )
     with tempfile.TemporaryDirectory(prefix="flayer-") as root:
-        lab = Lab(
-            root, protocol, sys.argv[1], extra=6 if scenario == "rotation_udp" else 0
-        )
+        lab = Lab(root, protocol, sys.argv[1])
         failed = True
         try:
             with socket.socket(socket.AF_INET, lab.kind) as target:

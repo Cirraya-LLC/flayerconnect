@@ -126,6 +126,11 @@ struct Config {
     Protocol protocol{};
     Cipher cipher = Cipher::xchacha20;
     std::optional<Protocol> transport;
+    // Endpoint-local transmit limits. The reliable-stream window is in
+    // records. The path MTU includes outer IP and UDP headers.
+    static constexpr std::size_t min_path_mtu = 576;
+    std::size_t tcp_window = 1024;
+    std::size_t path_mtu = 1280;
     std::optional<Address> target_source;
     std::optional<Mask> ip_pool;
     PathId pinned_ip = 0;

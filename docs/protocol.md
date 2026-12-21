@@ -48,7 +48,10 @@ allocating or reading. Each record costs 94 bytes plus the body.
 
 These are direct-path limits in bytes, excluding the TCP prefix. The
 application protocol selects record semantics. The outer transport selects
-framing and can further limit the TCP sender's read size.
+framing and can further limit the TCP sender's read size. With a UDP
+carrier, each local sender caps bodies at `min(1100, path-mtu - 168)`.
+This [budget](transport.md) includes space for the largest supported relay
+wrapper on a basic IPv6 path. A UDP application datagram can span records.
 
 ## Authentication context and protection
 
@@ -114,8 +117,9 @@ paths. Demand changes in `auto` leave the authenticated policy intact.
 
 [Mode IDs](../src/routing.hpp) are 1 `best`, 2 `duplicate`, 3 `adaptive`,
 4 `stripe`, 5 `economy`, 6 `auto`, 7 `game`, 8 `bandwidth`, 9 `stable`,
-10 `cost`. Only modes **5, 6, 7 and 10** allow the extra feedback kinds
-10–13 and use the split UDP serial.
+10 `cost`. Only modes **5, 6, 7 and 10** use the split UDP serial
+and allow kinds 11–13. Those modes always support TCP `gap`. Other modes
+can send `gap` when the peer advertises the 0.2 transport capability.
 
 ## Frame kinds and state
 
@@ -137,6 +141,7 @@ lengths and incompatible policies.
 | 11 | `receipt` | UDP feedback | Highest received serial, 8-byte receipt bitmap |
 | 12 | `datagram_receipt` | UDP feedback | New datagram serial, 16-byte receipt prefix and 0–1,084 application bytes |
 | 13 | `handoff` | TCP or UDP feedback | Resent `data` or `datagram` on a new path, original serial and application bytes |
+| 14 | `fragment` | UDP | Original datagram serial, 4-byte fragment prefix and a nonempty slice |
 
 ### Pairing and path withdrawal
 
@@ -151,6 +156,14 @@ to a supporting peer. The mask temporarily withdraws paths and must exclude
 the carrying path. A newer zero mask clears the notice. The receiver expires
 it after 30 seconds without renewal. Recovery still requires a healthy path.
 
+Bit 62 (counting from 0) of a ping serial advertises the 0.2 transport
+features together. Read it only from a peer's authenticated `ping` for the
+paired source epoch. A `pong` echoes the local offer and proves no such
+support. An old peer can ignore bit 62. Until support is confirmed, cap
+the sending window at 16 and never send `fragment` or extended `gap` frames.
+Re-evaluate support on a new peer epoch. The authentication context and
+service-numbering version remain unchanged.
+
 A different source epoch can replace a paired peer only after all paths go
 down and a subsequent probe receives a matching pong. Re-pairing clears
 flow state. A relay switch can preserve sockets while both endpoints live.
@@ -163,9 +176,13 @@ after connecting to its configured target. Each direction counts segments
 independently. The entry's first data or FIN is 2 and the exit's is 1.
 Write in order, acknowledge cumulatively after local writes and apply FIN
 as a half-close. A gap requests selective repair. Retried segments keep
-their numbers. The [current TCP implementation](../src/tcp.cpp) uses a
-16-segment window and aborts after 30 seconds without a path or with
-stalled connection establishment or pending writes.
+their numbers. The [sender](../src/tcp.cpp) starts each direction
+at 16 records. With a capable peer, the [adaptive window](../src/tcp_window.hpp)
+grows up to `tcp-window` (default 1024, range 16–4096) and shrinks on loss
+or sustained delay. The receive sequence span allows 4096 records even if
+the local sender has a smaller ceiling. Shared send and reorder limits
+still apply. A flow aborts after 30 seconds without a path or with stalled
+connection establishment or pending writes.
 
 ### UDP receipts
 
@@ -184,6 +201,33 @@ datagram `k` per-flow sequence steps earlier. Strip these words before
 delivery. A receipt records a successful local socket send. The destination
 application may still lose the datagram. Repairs are bounded by time,
 cache space and budget. UDP can arrive out of order.
+
+### UDP fragmentation
+
+Use kind 3 for datagrams that fit a single record. When both peers support
+fragmentation, an application payload above that limit and at most 1500
+bytes uses kind 14. With body limit `L`, set `count = ceil(total / (L - 4))`.
+Every piece has its own authenticated record, the same flow, policy and
+datagram serial, and the following body.
+
+```text
+u16be(total) || u8(count | handoff_flag) || u8(index) || slice
+```
+
+The total is 409–1500 bytes. Count is 2–4. The high bit `0x80` marks a
+handoff in feedback modes only. Index is zero based and below count. Set
+`width = ceil(total / count)`. A piece starts at `index * width` and ends at
+the smaller of that offset plus width and total. Reject wrong lengths and
+conflicting metadata. Copies and repairs retain the original slice geometry.
+
+Reserve a datagram index on its first piece per source epoch. Accept each
+piece once, bind the assembly to its original backend and deliver only when
+complete. The receiver limits pending assemblies to 256 and each lifetime to
+one second. A timed-out or withdrawn assembly cannot restart from late
+copies. A newly accepted handoff piece can signal a path change. Return
+receipts on the path that completed the datagram when eligible. Receipt
+bits and repair attempts refer to whole datagrams. A fragmented datagram
+does not carry a piggybacked receipt.
 
 ## Verify an implementation
 

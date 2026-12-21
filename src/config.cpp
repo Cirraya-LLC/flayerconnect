@@ -3,6 +3,7 @@
 #include "health_snapshot.hpp"
 #include "keys.hpp"
 #include "mesh.hpp"
+#include "tcp_window.hpp"
 
 #include <algorithm>
 #include <charconv>
@@ -595,6 +596,10 @@ Config read_config(std::istream& input, const std::filesystem::path& root) {
                 c.right = parse_endpoint(args[0]);
             else if (key == "probe-ms")
                 c.interval = Millis{number(args[0], 50, 5000)};
+            else if (key == "tcp-window")
+                c.tcp_window = number<std::size_t>(args[0], TcpWindow::initial, TcpWindow::maximum);
+            else if (key == "path-mtu")
+                c.path_mtu = number<std::size_t>(args[0], Config::min_path_mtu, 65535);
             else if (key == "client-rtt-ms")
                 c.client_rtt_ms = number(args[0], 1, 60000);
             else if (key == "idle-probe-ms")
@@ -682,6 +687,9 @@ Config read_config(std::istream& input, const std::filesystem::path& root) {
         throw Error("kernel-headers requires kernel required and endpoint quotas");
     if (fields.contains("cipher") && c.role != Role::entry && c.role != Role::exit)
         throw Error("cipher applies only to tunnel endpoints");
+    const bool tunnel = c.role == Role::entry || c.role == Role::exit;
+    if (fields.contains("tcp-window") && (!tunnel || c.protocol != Protocol::tcp))
+        throw Error("tcp-window requires a TCP service on a tunnel endpoint");
     if (c.target_source && c.role != Role::exit)
         throw Error("target-source only applies to an exit");
     if ((c.relay_paths || c.relay_limit) &&
@@ -742,6 +750,9 @@ Config read_config(std::istream& input, const std::filesystem::path& root) {
         configure_mesh(c, root);
     } else if (!c.self.empty() || !c.identity.empty() || c.role == Role::transit)
         throw Error("transit identity requires mesh-file");
+    // Roaming meshes select the UDP carrier when the topology is loaded.
+    if (fields.contains("path-mtu") && (!tunnel || c.outer() != Protocol::udp))
+        throw Error("path-mtu requires UDP transport on a tunnel endpoint");
     for (const auto& [id, uplink] : c.uplinks) {
         for (const auto& [other, peer] : c.uplinks)
             if (other != id && uplink.source == peer.source && uplink.device != peer.device)

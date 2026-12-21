@@ -52,7 +52,8 @@ template <class T> T get(std::span<const Byte>& in) {
     return value;
 }
 
-bool valid(const Frame& f, Protocol p, PathId path, bool numbered, std::size_t size) {
+bool valid(const Frame& f, Protocol p, PathId path, bool numbered, std::span<const Byte> payload) {
+    const auto size = payload.size();
     if (!bit(path) || f.source == Epoch{})
         return false;
     if (f.kind == Kind::ping || f.kind == Kind::pong)
@@ -71,10 +72,19 @@ bool valid(const Frame& f, Protocol p, PathId path, bool numbered, std::size_t s
     if (f.kind == Kind::handoff)
         return uses_feedback(f.policy.mode) && f.serial &&
                (p == Protocol::udp ? size <= udp_payload : size && size <= tcp_chunk);
-    if (f.kind == Kind::gap || f.kind == Kind::receipt)
-        return uses_feedback(f.policy.mode) && f.serial &&
-               ((p == Protocol::tcp && f.kind == Kind::gap && !size) ||
-                (p == Protocol::udp && f.kind == Kind::receipt && size == 8));
+    if (f.kind == Kind::gap)
+        return p == Protocol::tcp && f.serial && !size;
+    if (f.kind == Kind::receipt)
+        return p == Protocol::udp && uses_feedback(f.policy.mode) && f.serial && size == 8;
+    if (f.kind == Kind::fragment) {
+        if (p != Protocol::udp || !f.serial || size <= fragment_prefix || size > udp_payload)
+            return false;
+        const auto part = DatagramFragment::read(payload);
+        return part.total > min_record_payload && part.total <= max_datagram_payload &&
+               part.count >= 2 && part.count <= max_fragments && part.index < part.count &&
+               (!part.handoff || uses_feedback(f.policy.mode)) &&
+               size == fragment_prefix + part.size();
+    }
     if (p == Protocol::udp)
         return f.serial && size <= udp_payload &&
                (f.kind == Kind::datagram ||
@@ -153,7 +163,7 @@ Bytes Codec::seal(PathId id, const Frame& frame) const {
 
 void Codec::seal_into(PathId id, const Frame& frame, std::span<const Byte> payload, Bytes& out,
                       bool stream) const {
-    if (!valid(frame, protocol_, id, numbered_, payload.size()))
+    if (!valid(frame, protocol_, id, numbered_, payload))
         throw Error("invalid outgoing frame");
     const auto size = overhead + payload.size();
     out.resize(size + (stream ? 2u : 0u));
@@ -257,7 +267,7 @@ std::optional<Frame> Codec::open(PathId id, std::span<const Byte> packet) const 
     f.serial = get<std::uint64_t>(bytes);
     f.policy.mode = static_cast<Mode>(get<Byte>(bytes));
     f.policy.allowed = get<Mask>(bytes);
-    if (!valid(f, protocol_, id, numbered_, bytes.size()))
+    if (!valid(f, protocol_, id, numbered_, bytes))
         return {};
     f.body.assign(bytes.begin(), bytes.end());
     return f;

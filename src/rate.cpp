@@ -38,7 +38,7 @@ Time PayloadRates::Bucket::ready(double bytes, Time now) {
 
 void PayloadRates::configure(const Config& cfg, Time now) {
     datagrams_ = cfg.protocol == Protocol::udp;
-    minimum_ = datagrams_ ? udp_payload : 1;
+    minimum_ = datagrams_ ? max_datagram_payload : 1;
     const bool entry = cfg.role == Role::entry;
     for (const auto& [id, rate] : cfg.rates) {
         auto& limit = limits_[id];

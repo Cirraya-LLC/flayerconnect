@@ -23,7 +23,7 @@ struct Gateway {
 };
 struct Plan {
     std::optional<Address> access, origin;
-    std::string protocol, probes, paths, cipher, pool;
+    std::string protocol, settings, paths, cipher, pool;
     DeploymentServices services;
     Lines addresses;
     std::vector<Gateway> gateways;
@@ -119,7 +119,7 @@ void parse_line(Plan& p, const std::string& line, Deployment layout) {
         add_reverse_path(p.addresses, v);
     else if (paired && key == "ip-pool" && p.pool.empty() && v.size() == 1)
         p.pool = "ip-pool " + v[0] + "\n";
-    else if (paired && (key == "pin" || key == "transport"))
+    else if (paired && (key == "pin" || key == "transport" || key == "path-mtu"))
         p.paths += line + "\n";
     else if (!paired && key == "access-ip" && v.size() == 1 && !p.access)
         p.access = parse_ip(v[0]);
@@ -129,8 +129,8 @@ void parse_line(Plan& p, const std::string& line, Deployment layout) {
         p.protocol = v[0];
     else if (key == "cipher" && v.size() == 1 && p.cipher.empty())
         p.cipher = "cipher " + std::string(cipher_name(parse_cipher(v[0]))) + "\n";
-    else if (key == "probe-ms" || key == "idle-probe-ms")
-        p.probes += line + "\n";
+    else if (key == "probe-ms" || key == "idle-probe-ms" || key == "tcp-window")
+        p.settings += line + "\n";
     else if (key == "standby" || key == "weight" || key == "limit" || key == "capacity" ||
              key == "cost")
         p.paths += line + "\n";
@@ -157,7 +157,7 @@ std::vector<Pair> compile_pair(const Plan& p) {
         throw Error("pair requires protocol and at least one path");
     const auto common = "protocol " + p.protocol + "\nkey-file tunnel.key\n" +
                         (p.cipher.empty() ? "cipher xchacha20-poly1305\n" : p.cipher) +
-                        (p.pool.empty() ? "ip-pool all\n" : p.pool) + p.probes + p.paths;
+                        (p.pool.empty() ? "ip-pool all\n" : p.pool) + p.settings + p.paths;
     Lines result{"role entry\n" + common + p.services.entry + p.addresses.first,
                  "role exit\n" + common + p.services.exit + p.addresses.second};
     std::istringstream inbound(result.first), outbound(result.second);
@@ -198,10 +198,10 @@ std::vector<Pair> compile(const Plan& p) {
     if (!p.access || !p.origin || p.protocol.empty() || p.gateways.size() < 2)
         throw Error("protect requires access-ip, origin-ip, protocol and at least two gateways");
     const std::string header = "protocol " + p.protocol + "\ntransport tcp\nkey-file tunnel.key\n" +
-                               p.cipher + p.probes + p.paths;
+                               p.cipher + p.settings + p.paths;
     std::string access = "role entry\n" + header + p.services.entry;
     std::string origin = "role exit\n" + header + p.services.exit;
-    const std::string outer = "protocol tcp\nkey-file tunnel.key\n" + p.cipher + p.probes;
+    const std::string outer = "protocol tcp\nkey-file tunnel.key\n" + p.cipher + p.settings;
     std::set<Endpoint> listeners;
     std::set<std::string> domains;
     std::vector<Pair> out;

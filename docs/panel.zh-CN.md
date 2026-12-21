@@ -114,4 +114,4 @@
 
 控制台只监听 `127.0.0.1` 的临时端口，可用 `--port` 固定端口。终端显示的链接包含本次控制权限，勿分享或转发。网页在当前标签页保存临时令牌并去掉地址栏中的片段，不依赖外部资源。控制台在前台运行，**关闭浏览器不会停止转发**。在启动终端按 Ctrl+C 会结束所有受管进程。
 
-`ctest --test-dir build -R '^(panel|menu|tunnels|tunnel_services)$' --output-on-failure` 验证本地接口、会话、真实收发、重载失败和退出清理。可选的 `node tests/panel_browser.cjs build/flayer` 要求测试环境有 Playwright 和 Chromium。
+`ctest --test-dir build -R '^(panel|menu|tunnels|tunnel_services_.*)$' --output-on-failure` 验证本地接口、会话、真实收发、重载失败和退出清理。可选的 `node tests/panel_browser.cjs build/flayer` 要求测试环境有 Playwright 和 Chromium。

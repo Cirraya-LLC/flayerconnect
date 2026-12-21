@@ -72,6 +72,8 @@ gateway 2 b {ep(base + 15)} {ep(base + 16)} {base + 17}
     for node in directory.iterdir():
         subprocess.run([lab.binary, "check", node], check=True, timeout=5)
         config = (node / "flayer.local.conf").read_text()
+        if lab.protocol == "tcp":
+            check("tcp-window 64\n" in config, "window missing on protected branch")
         expected = 3 if node.name == "origin" and lab.protocol == "tcp" else 0
         check(config.count("backend ") == expected, "backups escaped the origin")
 
@@ -86,7 +88,8 @@ rule 20-21 {LOCAL}/32 duplicate 1,2
 rule 22 {LOCAL}/32 best 2
 """
     if tcp:
-        common += f"""backend 20 {ep(base + 6)}-{base + 8}
+        common += f"""tcp-window 64
+backend 20 {ep(base + 6)}-{base + 8}
 backend-cooldown-ms 500
 connect-ms 1000
 """

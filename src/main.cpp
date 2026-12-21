@@ -112,7 +112,9 @@ int main(int argc, char** argv) {
 #else
                       << ",\"bpf\":false"
 #endif
-                      << ",\"udp_relay_batch\":" << fc_udp_capacity() << "}\n";
+                      << ",\"udp_relay_batch\":" << fc_udp_capacity()
+                      << ",\"transport_version\":2,\"udp_service_max\":" << max_datagram_payload
+                      << "}\n";
             return 0;
         }
         if (action == "metrics")

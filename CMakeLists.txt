@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(FlayerConnect VERSION 0.1.0 LANGUAGES C CXX)
+project(FlayerConnect VERSION 0.2.0 LANGUAGES C CXX)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -37,6 +37,7 @@ endif()
 
 option(FLAYER_BUILD_CLI "Build the flayer command and consoles" ON)
 option(FLAYER_BUILD_SDK "Build and install the standalone routing C library" ON)
+option(FLAYER_TEST_QUIC "Run the optional HTTP/3 loopback test (requires Python aioquic)" OFF)
 if(NOT FLAYER_BUILD_CLI AND NOT FLAYER_BUILD_SDK)
     message(FATAL_ERROR "Enable FLAYER_BUILD_CLI or FLAYER_BUILD_SDK")
 endif()
@@ -122,10 +123,23 @@ if(BUILD_TESTING)
     add_executable(flayer_demand_tests tests/demand.cpp)
     target_link_libraries(flayer_demand_tests PRIVATE flayer_core)
     add_test(NAME demand COMMAND flayer_demand_tests)
+    add_executable(flayer_tcp_window_tests tests/tcp_window.cpp)
+    target_link_libraries(flayer_tcp_window_tests PRIVATE flayer_core)
+    add_test(NAME window_unit COMMAND flayer_tcp_window_tests)
     add_executable(flayer_fast_tests tests/fast.c)
     target_link_libraries(flayer_fast_tests PRIVATE flayer_core)
     add_test(NAME hardware COMMAND flayer_fast_tests)
     find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
+    if(FLAYER_TEST_QUIC)
+        execute_process(COMMAND "${Python3_EXECUTABLE}" -c "import aioquic.h3.connection"
+                        RESULT_VARIABLE quic_import ERROR_QUIET)
+        if(NOT quic_import EQUAL 0)
+            message(FATAL_ERROR "FLAYER_TEST_QUIC requires aioquic in ${Python3_EXECUTABLE}. See docs/transport.md.")
+        endif()
+        add_test(NAME quic_http3 COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/quic_http3.py" "$<TARGET_FILE:flayer>")
+        set_tests_properties(quic_http3 PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
+    endif()
     if(FLAYER_HTTPS AND TARGET PkgConfig::CURL)
         find_program(OPENSSL_PROGRAM openssl)
         if(OPENSSL_PROGRAM)
@@ -174,15 +188,30 @@ if(BUILD_TESTING)
     foreach(scenario IN ITEMS
             direct via panel menu relay ip_quality udp_startup tunnels quotas kernel xdp publisher
             subscriptions recovery path_cost drill quiet local_net loopback_lab auto_capacity dns
-            edge_health metrics doctor quickstart service_ranges tunnel_services backend_pool service_ops
-            reverse_path service_rates udp_backend flow_limits)
+            edge_health metrics doctor quickstart service_ranges backend_pool
+            reverse_path service_rates udp_backend flow_limits udp_fragments transport_limits tcp_window)
         add_test(NAME ${scenario}
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/${scenario}.py"
                     "$<TARGET_FILE:flayer>")
         set_tests_properties(${scenario} PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
     endforeach()
-    set_tests_properties(service_ops tunnel_services PROPERTIES TIMEOUT 90)
+    # The manager and console fixtures launch many subprocesses. Isolate
+    # each scenario so one slow startup cannot consume another's timeout.
+    function(flayer_scenarios suite)
+        foreach(scenario IN LISTS ARGN)
+            add_test(NAME ${suite}_${scenario}
+                COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/${suite}.py"
+                        "$<TARGET_FILE:flayer>" ${scenario})
+            set_tests_properties(${suite}_${scenario} PROPERTIES TIMEOUT 90 RUN_SERIAL TRUE)
+        endforeach()
+    endfunction()
+    flayer_scenarios(service_ops linux darwin)
+    flayer_scenarios(tunnel_services tcp udp shared)
     set_tests_properties(flow_limits PROPERTIES SKIP_RETURN_CODE 77)
+    add_test(NAME transport_bench
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/transport_bench.py"
+                "$<TARGET_FILE:flayer>" --smoke)
+    set_tests_properties(transport_bench PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
     if(FLAYER_HAVE_BPF)
         # The system may only provide a versioned clang executable.
         set_tests_properties(xdp PROPERTIES ENVIRONMENT "BPF_CLANG=${BPF_CLANG}")
@@ -205,7 +234,8 @@ if(BUILD_TESTING)
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/path_smoke.py"
                 "$<TARGET_FILE:flayer>")
     set_tests_properties(metered_loopback PROPERTIES TIMEOUT 20 RUN_SERIAL TRUE)
-    set_tests_properties(core wire_vectors demand hardware metered_loopback doctor quickstart metrics PROPERTIES LABELS "smoke")
+    set_tests_properties(core wire_vectors demand window_unit hardware metered_loopback doctor quickstart metrics
+                         transport_limits udp_fragments tcp_window PROPERTIES LABELS "smoke")
 endif()
 install(TARGETS flayer RUNTIME DESTINATION bin)
 foreach(resource IN ITEMS

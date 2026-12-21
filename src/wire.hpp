@@ -24,7 +24,8 @@ enum class Kind : Byte {
     gap,
     receipt,
     datagram_receipt,
-    handoff
+    handoff,
+    fragment
 };
 
 struct Frame {
@@ -38,7 +39,32 @@ struct Frame {
 };
 
 inline constexpr std::size_t udp_payload = 1100;
+inline constexpr std::size_t min_record_payload = 408;
+inline constexpr std::size_t max_datagram_payload = 1500;
+inline constexpr std::size_t fragment_prefix = 4;
+inline constexpr std::size_t max_fragments = 4;
+static_assert((min_record_payload - fragment_prefix) * max_fragments >= max_datagram_payload);
 inline constexpr std::size_t receipt_prefix = 16;
+
+// One datagram serial covers all its independently authenticated records.
+// Equal-width pieces (apart from the tail) give every byte a unique offset.
+struct DatagramFragment {
+    std::size_t total, count, index;
+    bool handoff;
+
+    std::size_t width() const { return (total + count - 1) / count; }
+    std::size_t offset() const { return index * width(); }
+    std::size_t size() const { return index + 1 == count ? total - offset() : width(); }
+    void write(std::span<Byte> out) const {
+        out[0] = static_cast<Byte>(total >> 8);
+        out[1] = static_cast<Byte>(total);
+        out[2] = static_cast<Byte>(count | (handoff ? 0x80u : 0u));
+        out[3] = static_cast<Byte>(index);
+    }
+    static DatagramFragment read(std::span<const Byte> in) {
+        return {(std::size_t{in[0]} << 8) | in[1], in[2] & 0x7fu, in[3], (in[2] & 0x80u) != 0};
+    }
+};
 
 // Economy UDP reuses the wire serial. The high bits remain unique across
 // all services for replay protection. The low bits count only this flow,

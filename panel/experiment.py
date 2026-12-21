@@ -7,6 +7,7 @@ import itertools
 import json
 import os
 import select
+import selectors
 import signal
 import socket
 import statistics
@@ -50,12 +51,19 @@ BEGIN, END, DROP, FAIL, RETURN, STOP = 100, 260, 272, 312, 388, 484
 class Delay:
     """Opaque bidirectional relay. Delay each direction independently."""
 
-    def __init__(self, stack, ports, ms):
+    def __init__(self, stack, ports, ms, *, ipv6=False):
         left, port, right = ports
-        self.peers = {(LOCAL, left): (LOCAL, right), (LOCAL, right): (LOCAL, left)}
+        a, b = (("::1", p, 0, 0) if ipv6 else (LOCAL, p) for p in (left, right))
+        self.peers = {a: b, b: a}
         self.left = left
-        self.sock = stack.enter_context(socket.socket(type=socket.SOCK_DGRAM))
-        self.sock.bind((LOCAL, port))
+        family = socket.AF_INET6 if ipv6 else socket.AF_INET
+        self.sock = stack.enter_context(socket.socket(family, socket.SOCK_DGRAM))
+        self.sock.bind((a[0], port))
+        # Use kqueue/epoll for short deadlines. macOS can coalesce select()
+        # timeouts enough to turn a healthy simulated path into a slow one.
+        # ExitStack joins the worker before closing the selector and socket.
+        self.readable = stack.enter_context(selectors.DefaultSelector())
+        self.readable.register(self.sock, selectors.EVENT_READ)
         self.delay = ms / 2000
         self.return_lag = 0.0
         self.dark = self.skip = self.data_only_outage = False
@@ -80,7 +88,7 @@ class Delay:
                     _, packet, dest = heapq.heappop(queue)
                     self.sock.sendto(packet, dest)
                 wait = min(0.01, queue[0][0] - now) if queue else 0.01
-                if not select.select([self.sock], [], [], wait)[0]:
+                if not self.readable.select(wait):
                     continue
                 data, peer = self.sock.recvfrom(2048)
                 if peer not in self.peers:

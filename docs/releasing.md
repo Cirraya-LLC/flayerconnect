@@ -2,7 +2,7 @@
 
 Use a Git checkout with Python 3.10 or newer. The [build instructions](../README.md)
 cover the compiler and library dependencies. The commands below use version
-`0.1.0` as an example.
+`0.2.0` as an example.
 
 ## Prepare the candidate
 
@@ -17,7 +17,7 @@ cover the compiler and library dependencies. The commands below use version
 git status --short
 git rev-parse HEAD
 python3 tests/source_dist.py
-python3 tools/source_dist.py --expect-version 0.1.0 --output out/dist
+python3 tools/source_dist.py --expect-version 0.2.0 --output out/dist
 ```
 
 The packager reads the committed tree at `HEAD`. Staged edits, other working
@@ -39,8 +39,8 @@ can also recalculate the checksum. The following commands run from the repositor
 root on Linux. On macOS use `shasum -a 256 -c` in place of `sha256sum -c`.
 
 ```sh
-(cd out/dist && sha256sum -c flayerconnect-0.1.0.tar.gz.sha256)
-gzip -dc out/dist/flayerconnect-0.1.0.tar.gz | git get-tar-commit-id
+(cd out/dist && sha256sum -c flayerconnect-0.2.0.tar.gz.sha256)
+gzip -dc out/dist/flayerconnect-0.2.0.tar.gz | git get-tar-commit-id
 ```
 
 Check the displayed commit against the candidate. Extract the reviewed archive
@@ -48,8 +48,8 @@ into a temporary directory, then build, run the tests and verify the installatio
 
 ```sh
 work=$(mktemp -d)
-tar -xzf out/dist/flayerconnect-0.1.0.tar.gz -C "$work"
-src="$work/flayerconnect-0.1.0"
+tar -xzf out/dist/flayerconnect-0.2.0.tar.gz -C "$work"
+src="$work/flayerconnect-0.2.0"
 cmake -S "$src" -B "$work/build" -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build "$work/build" --parallel 2
 ctest --test-dir "$work/build" --parallel 1 --output-on-failure --no-tests=error
@@ -60,6 +60,10 @@ python3 "$src/tests/installed.py" "$work/install"
 The last command checks the version, console commands, installed assets and
 license files from an empty working directory. It starts no network listeners.
 
+For transport changes, also run the [HTTP/3 interoperability test](transport.md#udp-services-and-http3)
+and record the [benchmark configuration and results](transport-bench.md). Run
+throughput tests separately from other tests that exercise loopback.
+
 ## Check upgrades and rollback
 
 When an earlier build is available, keep its executable and record the
@@ -69,6 +73,8 @@ The test prints both SHA-256 digests and rejects identical binaries.
 
 ```sh
 python3 "$src/tests/upgrade.py" "$baseline" "$work/install/bin/flayer" --signed-pool
+# When the baseline is 0.1, also check capability changes across a live peer restart.
+python3 "$src/tests/transport_limits.py" "$work/install/bin/flayer" --baseline "$baseline"
 ```
 
 The test runs on loopback with disposable keys and a temporary quota file.

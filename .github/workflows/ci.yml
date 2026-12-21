@@ -115,6 +115,14 @@ jobs:
           cmake --install build --prefix "$RUNNER_TEMP/install"
           python3 "$RUNNER_TEMP/source/tests/installed.py" "$RUNNER_TEMP/install"
 
+      - name: Verify HTTP/3 through the installed UDP tunnel
+        if: runner.os == 'Linux' && matrix.profile == 'release'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/quic-env"
+          "$RUNNER_TEMP/quic-env/bin/python" -m pip install --only-binary=:all: aioquic==1.10.0
+          "$RUNNER_TEMP/quic-env/bin/python" -B "$RUNNER_TEMP/source/tests/quic_http3.py" \
+            "$RUNNER_TEMP/install/bin/flayer"
+
       - name: Link the installed library from a standalone C project
         if: matrix.profile == 'release'
         run: |

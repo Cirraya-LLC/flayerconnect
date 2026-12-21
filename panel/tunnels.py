@@ -38,6 +38,8 @@ DIRECTIVES = {
     "quota",
     "probe-ms",
     "idle-probe-ms",
+    "tcp-window",
+    "path-mtu",
     "rule",
     "service",
     "rate",

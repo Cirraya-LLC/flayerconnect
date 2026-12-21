@@ -7,7 +7,15 @@ import sys
 import tempfile
 import time
 
-from integration import LOCAL, Lab, check, expect_quiet, read_exact, udp_roundtrip
+from integration import (
+    LOCAL,
+    Lab,
+    check,
+    expect_quiet,
+    paced_wait,
+    read_exact,
+    udp_roundtrip,
+)
 from path_cost import Delay, tunnel
 from quotas import quota
 from reconfigure import pair
@@ -69,19 +77,19 @@ def interleave():
         check(lab.exit.traffic(1)["piggybacks"] > 0, "no inline feedback")
         # Drop one packet on the first port. More than a full bitmap of
         # other users' packets must not bury this port's only missing serial.
-        time.sleep(0.09)
+        paced_wait(0.09)
         fast.skip = True
         missing = os.urandom(1100)
         c.send(missing)
         end = time.monotonic() + 0.1
         while fast.skip and time.monotonic() < end:
-            time.sleep(0.001)
+            paced_wait(0.001)
         check(not fast.skip, "missing loss injection")
         for i in range(48):
             c2.send(bytes([i]))
             c3.send(bytes([i + 64]))
             if i % 8 == 7:
-                time.sleep(0.002)
+                paced_wait(0.002)
         c.send(b"after")
         check(target.recvfrom(2048) == (b"after", peer), "UDP waited for the gap")
         check(target.recvfrom(2048) == (missing, peer), "missing one-way repair")
@@ -100,7 +108,7 @@ def silence():
     with network() as (lab, fast, c, target, peer, _):
         # A length-dependent outage leaves all probes and their replies
         # intact. One missing packet, no later packet to expose a gap.
-        time.sleep(0.12)
+        paced_wait(0.12)
         fast.data_only_outage = True
         packet = os.urandom(888)
         c.send(packet)
@@ -119,7 +127,7 @@ def persistent_failure():
     # A successful ping does not prove the path can carry a full payload.
     # Repeated failures extend this flow's hold, without any new copies.
     with network() as (lab, fast, c, target, peer, _):
-        time.sleep(0.15)
+        paced_wait(0.15)
         fast.data_only_outage = True
 
         def exchange_one():
@@ -144,7 +152,7 @@ def persistent_failure():
             status.get("deferred_path") == "1" and int(status["cooldown_ms"]) > 1200,
             "no backoff for repeated data outage",
         )
-        time.sleep(1.1)
+        paced_wait(1.1)
         exchange_one()
         check(lab.entry.traffic(2)["repairs"] == 2, "oscillating on healthy pings")
         check("path-down id=1" not in lab.entry.log.read_text(), "probe failure")
@@ -152,9 +160,9 @@ def persistent_failure():
         deadline = time.monotonic() + 4
         while snapshot()["main_path"] != "1":
             check(time.monotonic() < deadline, "failed to retry primary")
-            time.sleep(0.1)
+            paced_wait(0.1)
         exchange_one()
-        time.sleep(0.15)
+        paced_wait(0.15)
         fast.data_only_outage = True
         exchange_one()
         check(
@@ -166,10 +174,10 @@ def persistent_failure():
 
 def standby():
     with network(standby=True) as (lab, fast, c, target, peer, _):
-        time.sleep(0.1)
+        paced_wait(0.1)
         fast.dark = True
         c.send(b"only on failure")
-        time.sleep(0.125)
+        paced_wait(0.125)
         check(lab.entry.traffic(2)["tx_flow_bytes"] == 0, "early standby use")
         check(target.recvfrom(2048) == (b"only on failure", peer), "standby gap")
         lab.entry.wait("from_path=1 reason=offline")
@@ -181,7 +189,7 @@ def standby():
 
 def restricted():
     with network(restricted=True) as (lab, fast, c, target, peer, _):
-        time.sleep(0.1)
+        paced_wait(0.1)
         fast.skip = True
         lonely = os.urandom(900)
         c.send(lonely)
@@ -191,7 +199,7 @@ def restricted():
         fast.dark = True
         c.send(b"do not cross over")
         lab.entry.wait("path-down id=1")
-        time.sleep(0.12)
+        paced_wait(0.12)
         check(lab.entry.traffic(2)["tx_flow_bytes"] == 0, "permission bypass")
         fast.dark = False
         lab.entry.wait("path-up id=1 ", 2)
@@ -204,7 +212,7 @@ def metered():
         meter = lab.root / "last.quota"
         quota("create", meter, "1MB")
         lab.entry.replace_config(lab.entry.path.read_text() + "quota 2 last.quota\n")
-        time.sleep(0.1)
+        paced_wait(0.1)
         quota("update", meter, "--used", "1MB")
         lab.entry.wait("quota-paused id=2")
         fast.dark = True
@@ -215,7 +223,7 @@ def metered():
         )
         lab.entry.wait("quota-paused id=1")
         c.send(b"no credit")
-        time.sleep(0.15)
+        paced_wait(0.15)
         quota("update", meter, "--used", "0")
         lab.entry.wait("quota-restored id=2")
         fast.dark = False
@@ -236,17 +244,17 @@ def delayed_feedback():
             source.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             source.sendall(b"warm")
             check(read_exact(dest, 4) == b"warm", "no opening data")
-            time.sleep(0.08)
+            paced_wait(0.08)
             for _ in range(4):
                 a, b = os.urandom(980), os.urandom(980)
                 fast.skip = True
                 source.sendall(a)
-                time.sleep(0.028)
+                paced_wait(0.028)
                 fast.return_lag = 0.014
                 source.sendall(b)
                 check(read_exact(dest, len(a + b)) == a + b, "wrong gap repair order")
                 fast.return_lag = 0.0
-                time.sleep(0.08)
+                paced_wait(0.08)
             check(not lab.entry.traffic(2)["tx_flow_bytes"], "premature slow-path copy")
             check(
                 lab.entry.traffic(1)["repairs"] == 4, "expected four selective repairs"
@@ -281,7 +289,7 @@ def late_receipts():
                     check(
                         data == message, "late feedback affected application delivery"
                     )
-                    time.sleep(0.18)
+                    paced_wait(0.18)
                 check(not lab.entry.traffic(2)["tx_flow_bytes"], "unnecessary slow leg")
                 check(not lab.entry.traffic(1)["repairs"], "unexpected retransmission")
                 check(not lab.finish()[0]["early_switches"], "premature handover")
@@ -314,16 +322,16 @@ def single_tcp():
 
 def bounded():
     with network(restricted=True, rtt=170) as (lab, fast, c, target, peer, _):
-        time.sleep(0.15)
+        paced_wait(0.15)
         fast.data_only_outage = True
         for i in range(320):
             c.send(i.to_bytes(2, "little"))
             if i % 8 == 7:
-                time.sleep(0.002)
-        time.sleep(0.12)
+                paced_wait(0.002)
+        paced_wait(0.12)
         lab.entry.traffic(1)
         check(lab.entry.stats()["cache_evictions"] > 0, "unbounded repair cache")
-        time.sleep(0.4)
+        paced_wait(0.4)
         fast.data_only_outage = False
         expect_quiet(target)
         check(udp_roundtrip(c, target, b"end") == peer, "lost overloaded flow")

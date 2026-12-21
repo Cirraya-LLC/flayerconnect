@@ -31,6 +31,14 @@ need additional privileges have dedicated opt-in checks described in the
 Linux guide. For a sanitizer build, use a new build directory with
 `-DCMAKE_BUILD_TYPE=Debug -DFLAYER_SANITIZE=ON`.
 
+## Configure the transport
+
+Upgraded endpoints enable adaptive TCP windows and UDP payloads up to 1500
+bytes automatically. The [transport guide](transport.md) explains `tcp-window`,
+`path-mtu`, QUIC applications and mixed-version behavior. Use the
+[loopback benchmark](transport-bench.md) to compare a fixed window and the
+default under the same delay and rate limits.
+
 ## Start in a terminal or a browser
 
 ```sh

@@ -44,6 +44,7 @@ public:
 protected:
     virtual void receive(Frame, PathId) = 0;
     virtual void clear_early() {}
+    virtual void expire_early(Time) {}
     virtual void path_ready(const Epoch&) {}
     bool any_live(Mask paths = ~Mask{}) const;
     virtual void tick(Time) = 0;
@@ -68,9 +69,18 @@ protected:
                !usage_[table_.index(id)].exhausted;
     }
     void credited(PathId path, std::size_t bytes, Time sent, Time now);
-    // A single, unambiguous send can be credited when its receipt arrives.
+    // Only one accepted copy gives unambiguous delivery credit. A successful
+    // replicated send must still retire any pending retransmission attempt.
+    struct SendResult {
+        PathId unique{};
+        bool sent{};
+    };
+    SendResult try_send(Route& flow, Kind kind, std::uint64_t serial,
+                        std::span<const Byte> data = {}, PathId reply_on = 0, bool repair = false);
     PathId send(Route& flow, Kind kind, std::uint64_t serial, std::span<const Byte> data = {},
-                PathId reply_on = 0, bool repair = false);
+                PathId reply_on = 0, bool repair = false) {
+        return try_send(flow, kind, serial, data, reply_on, repair).unique;
+    }
     Millis recovery_wait(const Route& route, PathId id) const;
     void received_feedback(Route& route, PathId path) {
         confirmed_ |= bit(path);
@@ -79,12 +89,26 @@ protected:
     }
     bool recover(Route& route, PathId delayed, Time now, Trigger trigger = Trigger::timeout);
     void follow_handoff(Route& route, PathId path);
-    void repair(Route& route, Kind kind, std::uint64_t serial, std::span<const Byte> data) {
-        send(route, kind, serial, data, 0, true);
+    bool repair(Route& route, Kind kind, std::uint64_t serial, std::span<const Byte> data) {
+        if (!try_send(route, kind, serial, data, 0, true).sent)
+            return false;
         ++retries_;
+        return true;
     }
     bool entry() const { return cfg_.role == Role::entry; }
     bool paired() const { return remote_.has_value(); }
+    bool peer_capabilities_known() const { return remote_ && *remote_ == probe_peer_; }
+    bool peer_v2() const { return peer_capabilities_known() && (peer_flags_ & transport_support); }
+    std::size_t record_payload() const;
+    std::size_t queued_bytes(PathId id) const {
+        return id ? links_[table_.index(id)]->queued_bytes() : 0;
+    }
+    double path_rtt_ms(PathId id) const {
+        if (!id)
+            return 0;
+        const auto& path = paths_[table_.index(id)];
+        return path.live ? path.rtt_ms : 0;
+    }
     bool has_budget(const Policy& policy) const {
         return (policy.allowed & enabled_ & ~paused_ & ~peer_paused_) != 0;
     }
@@ -122,6 +146,7 @@ private:
         std::uint64_t header_tx{}, header_rx{}, cookie{};
         unsigned retransmits{}, timeouts{};
         std::uint64_t feedback_bytes{}, piggybacks{}, repair_bytes{}, repairs{}, quiet_skips{};
+        std::uint64_t fragments{};
         std::uint64_t verify_after{};
         Time protect_until{}, probed{};
         bool exhausted = false;
@@ -138,7 +163,9 @@ private:
     // Pings have opaque sequence numbers. Advertise support there so
     // older peers never receive an unfamiliar frame on the surviving leg.
     static constexpr std::uint64_t pause_support = std::uint64_t{1} << 63;
-    Epoch pause_peer_{};
+    static constexpr std::uint64_t transport_support = std::uint64_t{1} << 62;
+    Epoch probe_peer_{};
+    std::uint64_t peer_flags_ = 0;
     std::uint64_t notice_sent_ = 0, notice_seen_ = 0;
     unsigned notices_ = 0;
     Codec codec_;
@@ -170,7 +197,8 @@ private:
     Time quiet_after_{};
     std::uint64_t idle_ticks_{};
     Mask economical_ = 0, busy_ = 0, confirmed_ = 0, standard_ = 0, suspect_ = 0, overdue_ = 0;
-    std::uint64_t ping_ = pause_support, packets_ = 0, copies_ = 0, failed_ = 0, invalid_ = 0;
+    std::uint64_t ping_ = pause_support | transport_support;
+    std::uint64_t packets_ = 0, copies_ = 0, failed_ = 0, invalid_ = 0;
 };
 std::unique_ptr<Tunnel> make_udp_forwarder(Loop&, const Config&);
 std::unique_ptr<Tunnel> make_tcp_forwarder(Loop&, const Config&);

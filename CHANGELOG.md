@@ -2,7 +2,24 @@
 
 ## Unreleased
 
-The development version is 0.1.0. No release date has been set.
+The development version is 0.2.0. No release date has been set.
+
+### Transport changes in 0.2.0
+
+- [TCP windows](docs/transport.md) start at 16 records and grow with
+  acknowledgements up to a per-direction ceiling (1024 by default).
+  An endpoint paces batches and limits shared reorder and send buffers.
+- Tunnel endpoints split UDP application datagrams of up to 1500 bytes
+  into at most four authenticated records. Use `path-mtu` to constrain
+  outgoing UDP encapsulation. Direct single-host forwarding is unchanged.
+- An authenticated peer probe enables the new features. With an older peer
+  the sender keeps the 16-record window and the single-record UDP limit.
+  Remove the new settings before rolling a configuration back to 0.1.
+- Snapshots and [metrics](docs/metrics.md) report transport capabilities,
+  active limits and transmitted fragments. The [loopback benchmark](docs/transport-bench.md)
+  measures verified TCP uploads. An optional HTTP/3 test exercises relay failover.
+- The routing C ABI is unchanged. Update CMake consumers requesting an
+  explicit minor version to `find_package(FlayerRoute 0.2 CONFIG REQUIRED)`.
 
 ### Using FlayerConnect
 

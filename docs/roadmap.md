@@ -14,6 +14,7 @@ configuration expiry and local traffic budgets still apply.
 | Run one service | [Local encrypted tunnel](quickstart.md) | The endpoints must remain available. |
 | Forward multiple ports | [Direct mappings](usage.md#forward-a-port-on-one-machine) | One-to-one mappings, up to 256 ports per rule. Direct mode adds no encryption. |
 | Share encrypted paths | [Numbered services and reverse TCP paths](ports.md) · [Payload limits](rates.md) | One application protocol per pair. Limits apply on the sending endpoint. |
+| Tune tunnel transport | [TCP windows, path MTU and QUIC](transport.md) · [Reproducible benchmark](transport-bench.md) | UDP payloads up to 1500 bytes with upgraded endpoints. The MTU budget is configured locally. |
 | Choose backup targets | [TCP](backend.md) · [UDP](udp-backend.md) | New TCP connections or fresh UDP mappings. Application state stays with its owner. |
 | Run a node in the background | [User services](service.md) | Requires a user session manager. Recovery starts a new process. |
 | Change paths during a flow | [Mode selection](usage.md#choosing-paths) | Recovery depends on the surviving paths, queues and feedback. |

@@ -654,8 +654,9 @@ def test(f):
         check(f.cfg.read_text() == initial, "removed user input")
 
 
-def run(binary):
-    for platform in ("linux", "darwin"):
+def run(binary, platforms):
+    for platform in platforms:
+        check(platform in ("linux", "darwin"), "unknown manager fixture")
         with (
             tempfile.TemporaryDirectory(prefix="flayer $%n ") as tmp,
             Manager(Path(tmp).resolve(), platform, binary) as fixture,
@@ -665,4 +666,4 @@ def run(binary):
 
 
 if __name__ == "__main__":
-    run(Path(sys.argv[1]).resolve())
+    run(Path(sys.argv[1]).resolve(), sys.argv[2:] or ("linux", "darwin"))

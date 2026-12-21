@@ -8,7 +8,7 @@ import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from integration import LOCAL, Lab, check, read_exact
+from integration import LOCAL, Lab, check, paced_wait, read_exact
 from reconfigure import pair
 from services import backend
 
@@ -20,7 +20,7 @@ def copy(source, target, paced):
     try:
         while data := source.recv(16384):
             if paced:
-                time.sleep(len(data) / RATE)
+                paced_wait(len(data) / RATE)
             target.sendall(data)
     except (BrokenPipeError, ConnectionResetError):
         pass

@@ -2,6 +2,8 @@
 #include "addresses.hpp"
 #include "drill.hpp"
 #include "kernel.hpp"
+#include "rendezvous.hpp"
+#include "tcp_window.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -189,6 +191,8 @@ void Forwarder::refresh_addresses(Time now) {
 }
 
 void Forwarder::reconfigure(Config&& next) {
+    if (cfg_.tcp_window != next.tcp_window || cfg_.path_mtu != next.path_mtu)
+        throw std::runtime_error("tcp-window and path-mtu require a restart");
     if (cfg_.role != next.role || cfg_.protocol != next.protocol || cfg_.outer() != next.outer() ||
         cfg_.uplinks != next.uplinks || cfg_.access_bind != next.access_bind ||
         cfg_.cipher != next.cipher || cfg_.target_source != next.target_source ||
@@ -358,6 +362,17 @@ std::size_t Forwarder::wire_bytes(std::size_t size) const {
     return size + (cfg_.outer() == Protocol::tcp ? 2u : 0u);
 }
 
+std::size_t Forwarder::record_payload() const {
+    if (cfg_.outer() == Protocol::tcp)
+        return cfg_.protocol == Protocol::tcp ? tcp_chunk : udp_payload;
+    // A repair can travel over a different path or a different address
+    // family. Leave room for IPv6, UDP, the largest relay wrapper and the
+    // common record header on every leg, even after a live path replacement.
+    constexpr auto headers = 40 + 8 + relay_wrapper + overhead;
+    static_assert(Config::min_path_mtu == headers + min_record_payload);
+    return std::min(udp_payload, cfg_.path_mtu - headers);
+}
+
 bool Forwarder::claim(std::size_t i, std::size_t tx, std::size_t rx) {
     auto* q = quotas_[paths_[i].id];
     if (!q || q->spend(tx, rx))
@@ -378,6 +393,9 @@ void Forwarder::pause_group(Quota* q) {
         next_notice_ = {};
         std::cout << "quota-paused id=" << +id << '\n';
     }
+    // A top-up can arrive before the next heartbeat. Drop partial datagrams
+    // that lost their last permitted path as soon as the group is paused.
+    expire_early(Clock::now());
 }
 
 // Frame bytes are already claimed at send/receive time. Only add the
@@ -431,6 +449,7 @@ void Forwarder::peer_pause(Mask paused, Time now) {
         return;
     const auto changed = peer_paused_ ^ paused;
     peer_paused_ = paused;
+    expire_early(now);
     for (std::size_t i = 0; i < paths_.size(); ++i)
         if (bit(paths_[i].id) & changed)
             down(i);
@@ -443,7 +462,7 @@ void Forwarder::notify_peer(Time now) {
         return;
     const auto withdrawn = paused_;
     const auto peer = *remote_;
-    if (peer != pause_peer_)
+    if (!peer_capabilities_known() || !(peer_flags_ & pause_support))
         return;
     // One live leg is enough. Prefer regular paths to standby.
     for (bool backup : {false, true}) {
@@ -519,6 +538,9 @@ bool Forwarder::transmit(std::size_t i, const Frame& frame, std::span<const Byte
             used.feedback_bytes += receipt_prefix;
             used.payload += data.size() - receipt_prefix;
             ++used.piggybacks;
+        } else if (frame.kind == Kind::fragment) {
+            used.payload += data.size() - fragment_prefix;
+            ++used.fragments;
         } else
             used.payload += data.size();
         if (repair) {
@@ -698,9 +720,14 @@ bool Forwarder::incoming(std::size_t i, std::span<const Byte> packet) {
         // An old ping can be replayed. Never replace a peer on this evidence.
         if (changed)
             return true;
-        if (f->serial & pause_support)
-            pause_peer_ = f->source;
+        // Only the peer's own authenticated ping advertises capabilities.
+        // A pong echoes our flags, including when sent by an older endpoint.
+        const bool learned = remote_ && !peer_capabilities_known();
+        probe_peer_ = f->source;
+        peer_flags_ = f->serial & (pause_support | transport_support);
         transmit(i, Frame{Kind::pong, local_, f->source, 0, f->serial, {}, {}});
+        if (learned && any_live())
+            path_ready(*remote_);
         return true;
     }
     if (f->destination != local_) {
@@ -898,10 +925,11 @@ bool Forwarder::recover(Route& route, PathId delayed, Time now, Trigger trigger)
     return true;
 }
 
-PathId Forwarder::send(Route& route, Kind kind, std::uint64_t serial, std::span<const Byte> data,
-                       PathId reply_on, bool repair) {
-    const bool payload =
-        kind == Kind::data || kind == Kind::datagram || kind == Kind::datagram_receipt;
+Forwarder::SendResult Forwarder::try_send(Route& route, Kind kind, std::uint64_t serial,
+                                          std::span<const Byte> data, PathId reply_on,
+                                          bool repair) {
+    const bool payload = kind == Kind::data || kind == Kind::datagram ||
+                         kind == Kind::datagram_receipt || kind == Kind::fragment;
     const bool optimize = smart(route.policy.mode);
     const bool urgent = kind != Kind::fin && (!payload || route.demand == Demand::interactive);
     const auto priority = !optimize                                 ? Priority::normal
@@ -966,14 +994,14 @@ PathId Forwarder::send(Route& route, Kind kind, std::uint64_t serial, std::span<
             packets_ += sent;
             if (sent > 1)
                 ++copies_;
-            return sent == 1 ? actual : PathId{};
+            return {sent == 1 ? actual : PathId{}, true};
         }
         if (!retry)
             break;
         select(route, Clock::now());
     }
     ++failed_;
-    return 0;
+    return {};
 }
 
 void Forwarder::report_route(const Route& r, const Address& client) const {
@@ -1008,6 +1036,16 @@ void Forwarder::report_route(const Route& r, const Address& client) const {
 
 void Forwarder::report() const {
     report_flows();
+    std::cout << "transport peer_transport="
+              << (peer_v2()                   ? 2
+                  : peer_capabilities_known() ? 1
+                                              : 0)
+              << " record_payload=" << record_payload();
+    if (cfg_.outer() == Protocol::udp)
+        std::cout << " path_mtu=" << cfg_.path_mtu;
+    if (cfg_.protocol == Protocol::tcp)
+        std::cout << " tcp_window_limit=" << (peer_v2() ? cfg_.tcp_window : TcpWindow::initial);
+    std::cout << '\n';
     rates_.report(std::cout);
     for (const auto mask : domains_)
         std::cout << "risk paths=" << mask << '\n';
@@ -1054,7 +1092,7 @@ void Forwarder::report() const {
                   << " tx_probe_bytes=" << usage.probes
                   << " tx_flow_bytes=" << usage.tx - usage.probes - usage.controls
                   << " tx_punch_bytes=" << usage.controls << " rx_punch_bytes=" << usage.control_rx
-                  << " tx_payload_bytes=" << usage.payload
+                  << " tx_payload_bytes=" << usage.payload << " tx_fragments=" << usage.fragments
                   << " feedback_bytes=" << usage.feedback_bytes
                   << " piggybacks=" << usage.piggybacks << " repair_bytes=" << usage.repair_bytes
                   << " repairs=" << usage.repairs << " probes_saved=" << usage.quiet_skips;

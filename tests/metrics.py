@@ -82,6 +82,47 @@ def examples(command, root):
     check(path["tx_bytes"] == 2**64 - 1 and path["usable"] == 1, "lost precision")
     check(path["loss"] == 0.000012 and "uplink" not in path, "incorrect path fields")
 
+    limits = (
+        b"transport peer_transport=2 record_payload=408 path_mtu=576 "
+        b"tcp_window_limit=64 peer=private-test\n"
+    )
+    modern = (
+        HEADER
+        + limits
+        + PAIR.replace(b"tx_bytes=", b"tx_fragments=7 tx_bytes=")
+        + SUMMARY
+    )
+    updated = json.loads(run(command, data=modern))
+    check(updated["paths"][0]["tx_fragments"] == 7, "missing fragment count")
+    check(
+        updated["transport"]
+        == {
+            "peer_transport": 2,
+            "record_payload": 408,
+            "path_mtu": 576,
+            "tcp_window_limit": 64,
+        },
+        "wrong transport limits",
+    )
+    text = run(command, "--format", "prometheus", data=modern)
+    for metric in (
+        "# TYPE flayer_transport_peer_version gauge",
+        'flayer_transport_record_payload_bytes{role="entry"} 408',
+        'flayer_transport_tcp_window_limit{role="entry"} 64',
+        'flayer_transport_path_mtu_bytes{role="entry"} 576',
+        'flayer_path_tx_fragments_total{role="entry",path_id="1"} 7',
+    ):
+        check(metric in text.splitlines(), "missing transport metric")
+    for bad in (
+        modern.replace(limits, limits * 2),
+        modern.replace(b"path_mtu=576", b"path_mtu=575"),
+        modern.replace(b"peer_transport=2", b"peer_transport=3"),
+        modern.replace(b"tcp_window_limit=64", b"tcp_window_limit=4097"),
+        modern.replace(b"tx_fragments=7", b"tx_fragments=-1"),
+        modern.replace(SUMMARY, PAIR.replace(b"id=1", b"id=2") + SUMMARY),
+    ):
+        run(command, data=bad, code=1)
+
     second = PAIR.replace(b"id=1", b"id=32").replace(
         b"peer_blocked=0", b"peer_blocked=1"
     )
@@ -375,6 +416,7 @@ def native(binary, command, root):
             client.settimeout(3)
             client.connect((LOCAL, lab.app))
             udp_roundtrip(client, target, b"UDP backend sample")
+            udp_roundtrip(client, target, bytes(1500))
             lab.exit.traffic(1)
             (row,) = json.loads(run(command, lab.exit.log))["udp_backends"]
             check(
@@ -387,6 +429,11 @@ def native(binary, command, root):
             periodic["role"] == "entry" and len(periodic["paths"]) == 2, "wrong entry"
         )
         check(periodic["paths"][0]["tx_bytes"] == sample["tx_bytes"], "wrong traffic")
+        check(periodic["transport"]["peer_transport"] == 2, "wrong peer capability")
+        check(
+            sum(p["tx_fragments"] for p in periodic["paths"]) == 2,
+            "wrong fragment count",
+        )
         lab.finish()
         closing = lab.entry.log.read_bytes()
         check(closing.count(HEADER) == 2, "missing signal or shutdown frame")

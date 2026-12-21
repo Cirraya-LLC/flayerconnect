@@ -73,6 +73,8 @@ def smoke(prefix):
                     or not isinstance(info["pool_https"], bool)
                     or not isinstance(info["bpf"], bool)
                     or info["udp_relay_batch"] < 1
+                    or info["transport_version"] != 2
+                    or info["udp_service_max"] != 1500
                 ):
                     raise ValueError("invalid version or feature information")
     print(f"Installed flayer {version} and its resources passed smoke checks.")

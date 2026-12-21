@@ -14,6 +14,9 @@ locally and can switch relays while keeping an application connection open.
 - **Share a tunnel.** Give each port its own sources, paths, rate limits and backup targets.
 - **Update a running network.** Publish signed changes to relay pools without changing the client port.
 
+**New in 0.2.0** · [Adaptive TCP windows and UDP datagrams up to 1500 bytes](docs/transport.md)
+support larger transfers and QUIC applications. [Run the comparison on loopback](docs/transport-bench.md).
+
 ## Build
 
 Use CMake 3.22+, Ninja, C11 and C++23 compilers, standalone Asio, pkg-config
