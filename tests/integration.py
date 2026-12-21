@@ -6,6 +6,7 @@ import heapq
 import itertools
 import os
 import select
+import selectors
 import signal
 import socket
 import subprocess
@@ -654,8 +655,14 @@ def delayed_path(lab):
     slow = threading.Event()
     done = threading.Event()
     errors = []
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+    with (
+        socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock,
+        selectors.DefaultSelector() as readable,
+    ):
         sock.bind((LOCAL, port))
+        # Coalesced select() timeouts can turn the injected RTT into an
+        # outage on macOS. Keep the same deadlines using kqueue or epoll.
+        readable.register(sock, selectors.EVENT_READ)
 
         def forward():
             pending = []
@@ -666,7 +673,7 @@ def delayed_path(lab):
                         _, data, peer = heapq.heappop(pending)
                         sock.sendto(data, peer)
                     wait = min(0.02, pending[0][0] - now) if pending else 0.02
-                    if select.select([sock], [], [], wait)[0]:
+                    if readable.select(wait):
                         data, addr = sock.recvfrom(2048)
                         if addr in destinations:
                             # The maximum added round-trip delay stays below the
