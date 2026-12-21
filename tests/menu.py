@@ -17,6 +17,42 @@ from integration import LOCAL, check
 from panel import Session
 
 
+def worker_interrupt():
+    # Leave stdin open. Only a signal delivered to a non-main thread may
+    # unblock the prompt. Exercise piped read-ahead before the final wait.
+    script = r"""
+import signal
+import threading
+from terminal import terminal_input
+
+def interrupt():
+    signal.pthread_kill(threading.get_ident(), signal.SIGTERM)
+
+with terminal_input.listen():
+    if terminal_input.line(2) != "one" or terminal_input.line(1) != "two":
+        raise SystemExit("lost queued input")
+    try:
+        threading.Timer(0.1, interrupt).start()
+        terminal_input.line()
+    except KeyboardInterrupt:
+        pass
+    else:
+        raise SystemExit("prompt returned without an interrupt")
+"""
+    with subprocess.Popen(
+        [sys.executable, "-B", "-c", script],
+        cwd=Path(__file__).resolve().parents[1] / "panel",
+        stdin=subprocess.PIPE,
+    ) as child:
+        try:
+            child.stdin.write(b"one\r\ntwo\n")
+            child.stdin.flush()
+            check(child.wait(timeout=5) == 0, "worker signal did not end prompt")
+        finally:
+            if child.poll() is None:
+                child.kill()
+
+
 class Menu:
     def __init__(self, stack, binary, *args):
         self.child = subprocess.Popen(
@@ -578,6 +614,7 @@ def interactive(binary, root):
 
 if __name__ == "__main__":
     binary = Path(sys.argv[1]).resolve()
+    worker_interrupt()
     with tempfile.TemporaryDirectory(prefix="flayer-terminal-") as folder:
         base = Path(folder)
         direct(binary, base)

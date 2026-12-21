@@ -2,6 +2,7 @@
 """A line-oriented local console. No browser, HTTP listener or terminal library."""
 
 import argparse
+import contextlib
 import ipaddress
 import os
 import re
@@ -117,13 +118,70 @@ class Cancel(Exception):
     pass
 
 
+class TerminalInput:
+    """Wait for a line or an interrupt, including signals delivered to a worker."""
+
+    def __init__(self):
+        self.pending = bytearray()
+        self.wakeup = None
+
+    @contextlib.contextmanager
+    def listen(self):
+        # A worker may receive SIGTERM while the main thread is blocked in
+        # read(). Wake that thread so Python can raise KeyboardInterrupt and
+        # run the workspace's normal process cleanup without another keypress.
+        with contextlib.ExitStack() as stack:
+            reader, writer = os.pipe()
+            stack.callback(os.close, reader)
+            stack.callback(os.close, writer)
+            os.set_blocking(writer, False)
+            previous = signal.set_wakeup_fd(writer)
+            stack.callback(signal.set_wakeup_fd, previous)
+            for sig in (signal.SIGTERM, signal.SIGHUP):
+                prior = signal.signal(sig, signal.default_int_handler)
+                stack.callback(signal.signal, sig, prior)
+            self.wakeup = reader
+            try:
+                yield
+            finally:
+                self.wakeup = None
+                self.pending.clear()
+
+    def line(self, timeout=None):
+        deadline = None if timeout is None else time.monotonic() + timeout
+        while b"\n" not in self.pending:
+            wait = None if deadline is None else max(0, deadline - time.monotonic())
+            ready = select.select([sys.stdin, self.wakeup], [], [], wait)[0]
+            if not ready:
+                return None
+            if self.wakeup in ready:
+                os.read(self.wakeup, 4096)
+                continue
+            if sys.stdin.isatty():
+                return input()
+            # Keep read-ahead visible to the next prompt and to watch modes.
+            # TextIOWrapper can hide subsequent commands from select().
+            chunk = os.read(sys.stdin.fileno(), 4096)
+            if not chunk:
+                if not self.pending:
+                    raise EOFError
+                break
+            self.pending.extend(chunk)
+        line, _, self.pending = self.pending.partition(b"\n")
+        return line.rstrip(b"\r").decode(sys.stdin.encoding, sys.stdin.errors)
+
+
+terminal_input = TerminalInput()
+
+
 def safe(text):
     return "".join(c if c.isprintable() else "?" for c in str(text))
 
 
 def prompt(label, default=None):
     suffix = f" [{default}]" if default is not None else ""
-    value = input(f"{label}{suffix} > ").strip()
+    print(f"{label}{suffix} > ", end="", flush=True)
+    value = terminal_input.line().strip()
     if value.lower() in {"q", "返回"}:
         raise Cancel
     return value or (str(default) if default is not None else "")
@@ -1068,8 +1126,7 @@ def watch_experiment(console):
                 print(lab["summary"])
                 print(MEASUREMENT_NOTE)
             return
-        if select.select([sys.stdin], [], [], 0.1)[0]:
-            input()
+        if terminal_input.line(0.1) is not None:
             experiment.close()
             print("本机实验已停止。")
             return
@@ -1102,8 +1159,7 @@ def watch_network(console):
             if row.get("errors") or row.get("drops"):
                 print(f"  本轮新增收发错误 {row['errors']}，接收丢弃 {row['drops']}。")
         print("每 2 秒更新，按回车返回。", flush=True)
-        if select.select([sys.stdin], [], [], 2)[0]:
-            input()
+        if terminal_input.line(2) is not None:
             return
 
 
@@ -1115,8 +1171,7 @@ def watch(console, name):
         topology(state)
         traffic(state["current"])
         print("每 2 秒更新，按回车返回。", flush=True)
-        if select.select([sys.stdin], [], [], 2)[0]:
-            input()
+        if terminal_input.line(2) is not None:
             return
 
 
@@ -2134,9 +2189,7 @@ def home(console):
 def main():
     args = options()
     print("FlayerConnect 中文终端   回车采用默认值，q 返回，Ctrl+C 退出。")
-    for sig in (signal.SIGTERM, signal.SIGHUP):
-        signal.signal(sig, signal.default_int_handler)
-    with workspace(args) as console:
+    with terminal_input.listen(), workspace(args) as console:
         if console.sessions:
             home(console)
         else:

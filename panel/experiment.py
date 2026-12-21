@@ -148,6 +148,12 @@ def measure(
     content = os.urandom(SIZE - 4)
     starts, delivered, replies = {}, {}, {}
     buffers = {origin: bytearray(), client: bytearray()}
+    # Keep the application on the same clock as the relays. A coalesced
+    # timeout after the isolated drop can delay the next send long enough to
+    # simulate a full outage instead of a single missing record.
+    readable = stack.enter_context(selectors.DefaultSelector())
+    for stream in buffers:
+        readable.register(stream, selectors.EVENT_READ)
     begin = time.monotonic()
     issued = 0
     while time.monotonic() < begin + PERIOD * STOP + 1.8:
@@ -166,12 +172,9 @@ def measure(
             client.sendall(issued.to_bytes(4, "big") + content)
             issued += 1
             continue
-        for s in select.select(
-            [client, origin],
-            [],
-            [],
-            max(0, min(0.05, due - time.monotonic())) if issued < STOP else 0.05,
-        )[0]:
+        wait = max(0, min(0.05, due - time.monotonic())) if issued < STOP else 0.05
+        for key, _ in readable.select(wait):
+            s = key.fileobj
             if s is origin and not tcp:
                 part, peer = s.recvfrom(2048)
                 check(peer == addr, "UDP 目标映射发生变化")

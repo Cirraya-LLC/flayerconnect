@@ -9,8 +9,9 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 
-from integration import LOCAL, Lab, check, expect_quiet, udp_roundtrip
+from integration import LOCAL, Lab, check, expect_quiet, paced_wait, udp_roundtrip
 from services import backend
 
 
@@ -88,13 +89,20 @@ probe-ms 75
     for i in range(24):
         udp_roundtrip(client, target, os.urandom(1100))
         if i == 7:
-            relay.process.send_signal(signal.SIGUSR1)
-            relay.wait("summary ")
-            early = relay.stats()
-            check(
-                not early["relay_exhausted"] and early["rejected"] >= 12,
-                "injected frames reached relay before cap",
-            )
+            # The direct copy can finish all eight round trips before the
+            # mirror thread drains. Check the relay's own progress, keeping
+            # the application idle until the pre-cap snapshot is complete.
+            deadline = time.monotonic() + 2
+            while True:
+                count = relay.log.read_text().count("summary ")
+                relay.process.send_signal(signal.SIGUSR1)
+                relay.wait("summary ", count + 1)
+                early = relay.stats()
+                check(not early["relay_exhausted"], "relay exhausted before check")
+                if len(injected) == 6 and early["rejected"] >= 12:
+                    break
+                check(time.monotonic() < deadline, "missing pre-cap relay rejections")
+                paced_wait(0.01)
     relay.wait("relay-budget-exhausted")
     for node in (lab.entry, lab.exit):
         node.wait("path-down id=1")
