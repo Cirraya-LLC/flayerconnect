@@ -90,11 +90,46 @@ to the config filename. Preserve these records even after a pin change.
 Returning to a former peer still enforces that pair's latest accepted revision.
 PSK continues to use the original `.permit-state` path.
 
-When changing pins under the same issuer, calculate `device-id` from the
-candidate config, provide a new signed permit, then apply the pin using
-`SIGUSR2`. For a permit-only update to the current pair, use `SIGHUP` or
-[`flayer service reload-permit NAME`](service.md) and verify the acknowledged
-revision and mask. A configuration reload alone retains that pair's permit.
+## Sign the first path permit
+
+`flayer pair` leaves path permits optional. To try them on the local pair
+above, stop both endpoints and run the following once in the original
+private directory. Revision 1 allows path 1 for one hour.
+
+```sh
+(
+  set -e
+  umask 077
+  issuer=$(flayer signer issuer.key)
+  pair_id=$(flayer device-id nodes/entry)
+  test "$pair_id" = "$(flayer device-id nodes/exit)"
+  expires=$(($(date +%s) + 3600))
+  flayer grant issuer.key "$pair_id" 1 "$expires" 1 > path.permit
+  for node in nodes/entry nodes/exit; do
+    cp path.permit "$node/path.permit"
+    printf '\npermit %s path.permit\n' "$issuer" >> "$node/flayer.local.conf"
+    flayer check "$node"
+  done
+)
+```
+
+Start both endpoints again. Adding a `permit` line requires a restart.
+For separate hosts, keep `issuer.key` on the trusted signing machine. Give
+each endpoint only the verified issuer public key and the signed permit
+for its pair. Put `permit ISSUER_PUBLIC_KEY path.permit` in its configuration
+and run `flayer check` before starting it.
+
+- To change the allowed paths for the same pair, atomically replace each
+  permit with a higher signed revision. Use `SIGHUP` for standalone processes
+  or [`flayer service reload-permit NAME`](service.md) for managed nodes.
+  Verify the acknowledged revision and mask.
+- To change pins under the same issuer, calculate `device-id` from the candidate
+  configuration, provide a permit for that pair and reload the configuration
+  as described below. A configuration reload alone retains the current
+  permit when the pair is unchanged.
+- Manage custom configurations with permits or revoked pins as named nodes
+  or services. The console's saved tunnel editor expects a matching pair
+  with only the selected mode's key files.
 
 ## Protected gateways and signed pools
 
@@ -114,12 +149,14 @@ other plans. They never change an existing PSK deployment automatically.
 ## Revoke or replace a peer
 
 1. On the endpoint you still control, replace the `peer-key` line with
-   `peer-key revoked` in a private copy of the configuration. Validate it
-   with `flayer check`, then atomically replace the live file.
-2. Send `SIGUSR2` to that endpoint. Check for `reloaded`. Request a snapshot
-   with `SIGUSR1` and verify `state=revoked`. A rejected reload keeps the
-   previous configuration. If the new policy cannot be applied, stop the
-   endpoint until it can be verified.
+   `peer-key revoked` in a private copy beside the live file. Validate
+   the copy with `flayer check`.
+2. For a [managed node](service.md), run `flayer service reload NAME --from PATH`
+   with that copy to keep the saved configuration in sync. Run
+   `flayer service metrics NAME` and verify that `session_keys.state` is `revoked`.
+   For a standalone `flayer run` process, atomically replace the live file,
+   send `SIGUSR2` and check for `reloaded`. Send `SIGUSR1` and verify
+   `state=revoked`. If you cannot confirm revocation, stop the endpoint.
 3. The local endpoint drops active keys, pending handshakes and application
    flows. It can start in the revoked state even if its device file is
    unavailable. A permit refresh cannot restore a revoked peer.

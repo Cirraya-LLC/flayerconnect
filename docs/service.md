@@ -92,6 +92,9 @@ closes existing connections.
 
 ## Apply a signed path permit
 
+For a new device pair, [sign and install the first permit](device.md#sign-the-first-path-permit)
+before starting both nodes.
+
 Use `reload-permit` on each running `entry` or `exit` with a configured
 `permit`. Replace the referenced permit file atomically with a signed,
 unexpired statement for that endpoint and a **higher revision**. Leave

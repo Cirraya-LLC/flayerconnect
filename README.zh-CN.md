@@ -22,6 +22,7 @@ FlayerConnect 是支持 Linux 和 macOS 的自托管 TCP、UDP 转发工具。�
 
 - **Debian 13** 执行 `sudo apt install g++ cmake ninja-build pkg-config libasio-dev libsodium-dev libssl-dev libcurl4-openssl-dev python3`。
 - **macOS** 安装 Xcode 命令行工具后执行 `brew install cmake ninja pkgconf asio libsodium openssl@3 python`。
+  在同一个终端执行 `export OPENSSL_ROOT_DIR="$(brew --prefix openssl@3)"`，再运行 CMake。
 
 ```sh
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release

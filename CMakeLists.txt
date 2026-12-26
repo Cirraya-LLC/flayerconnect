@@ -246,6 +246,11 @@ if(BUILD_TESTING)
     add_test(NAME device_tunnels COMMAND "${Python3_EXECUTABLE}"
              "${CMAKE_CURRENT_SOURCE_DIR}/tests/device_tunnels.py" "$<TARGET_FILE:flayer>")
     set_tests_properties(device_tunnels PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
+    if(NOT FLAYER_DEVICE_TLS)
+        # Portable CI runs the smoke label. Check each front end rejects device mode.
+        set_tests_properties(device_protect_tcp device_protect_udp device_pool device_tunnels
+                             PROPERTIES LABELS "smoke")
+    endif()
     foreach(scenario IN ITEMS device_config device_pair)
         add_test(NAME ${scenario} COMMAND "${Python3_EXECUTABLE}"
                  "${CMAKE_CURRENT_SOURCE_DIR}/tests/${scenario}.py" "$<TARGET_FILE:flayer>")

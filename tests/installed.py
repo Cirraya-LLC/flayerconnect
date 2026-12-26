@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -38,13 +39,20 @@ def check_devices(binary, home, env):
 
     # Extract data only. Never execute documentation as a shell script.
     manifests = []
+    examples = []
     for page in ("device.md", "device.zh-CN.md"):
         text = (ROOT / "docs" / page).read_text(encoding="utf-8")
         block = text.partition("cat > pair.conf <<'EOF'\n")[2].partition("\nEOF\n")[0]
         if "auth device\n" not in block:
             raise ValueError(f"missing device example in {page}")
         manifests.append(block)
-    if manifests[0] != manifests[1]:
+        permit = text.partition("  issuer=$(flayer signer issuer.key)\n")[2].partition(
+            "\n)\n"
+        )[0]
+        if 'flayer grant issuer.key "$pair_id" 1 "$expires" 1' not in permit:
+            raise ValueError(f"missing first permit in {page}")
+        examples.append(permit)
+    if manifests[0] != manifests[1] or examples[0] != examples[1]:
         raise ValueError("device examples differ between guides")
     (Path(home) / "pair.conf").write_text(manifests[0] + "\n")
     run("pair", "pair.conf", "nodes")
@@ -54,6 +62,18 @@ def check_devices(binary, home, env):
         ids.append(run("device-id", side))
     if ids[0] != ids[1] or len(ids[0]) != 32:
         raise ValueError("installed device pairing failed")
+
+    issuer = run("signer", "issuer.key")
+    expiry = str(int(time.time()) + 3600)
+    grant = run("grant", "issuer.key", ids[0], "1", expiry, "1")
+    for side in ("nodes/entry", "nodes/exit"):
+        node = Path(home) / side
+        (node / "path.permit").write_text(grant + "\n")
+        with (node / "flayer.local.conf").open("a", encoding="utf-8") as config:
+            config.write(f"\npermit {issuer} path.permit\n")
+        run("check", side)
+        if list(node.glob("*.permit-state*")):
+            raise ValueError("validation updated the live permit revision")
 
 
 def smoke(prefix):

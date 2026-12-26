@@ -74,9 +74,39 @@ rekey-seconds 3600
 设备模式在配置文件名后附加 `.permit-state.配对ID`，按配对独立记录已接受版本。保留原有记录，
 即使换回原设备也不能退回旧许可。预共享模式继续使用原来的 `.permit-state`。
 
-同一签发者下更换对端公钥时，先用待更换的配置文件计算 `device-id`，签发并放好新许可，
-再用 `SIGUSR2` 应用新的对端配置。只更新原配对的路径许可时应使用 `SIGHUP`，或
-[`flayer service reload-permit 名称`](service.zh-CN.md) 并核对版本和掩码。普通配置重载不刷新同一配对的许可。
+## 首次签发路径许可
+
+`flayer pair` 默认不配置路径许可。要在上面的本机示例中启用许可，先停止两端，
+在原来的私有工作目录中执行一次以下命令。第 1 版许可只允许路径 1，有效期一小时。
+
+```sh
+(
+  set -e
+  umask 077
+  issuer=$(flayer signer issuer.key)
+  pair_id=$(flayer device-id nodes/entry)
+  test "$pair_id" = "$(flayer device-id nodes/exit)"
+  expires=$(($(date +%s) + 3600))
+  flayer grant issuer.key "$pair_id" 1 "$expires" 1 > path.permit
+  for node in nodes/entry nodes/exit; do
+    cp path.permit "$node/path.permit"
+    printf '\npermit %s path.permit\n' "$issuer" >> "$node/flayer.local.conf"
+    flayer check "$node"
+  done
+)
+```
+
+新增 `permit` 行后需要重新启动两端。分机部署时，将 `issuer.key` 保留在受信的签发机上。
+每个端点只需拿到核对过的签发者公钥和该配对的签名许可。在各自的配置中加入
+`permit 签发者公钥 path.permit`，通过 `flayer check` 检查后再启动。
+
+- 只修改原配对的可用路径时，将两侧的许可文件分别原子替换为更高版本的签名许可。
+  独立进程用 `SIGHUP`，后台服务用
+  [`flayer service reload-permit 名称`](service.zh-CN.md)。核对回执中的版本和掩码。
+- 同一签发者下更换对端公钥时，先从候选配置计算 `device-id`，为新配对签发并放好许可，
+  再按下文的方法重载配置。配对未变时，普通配置重载保留原有许可。
+- 已加入许可或撤销对端的配置请用命名节点或后台服务管理。控制台的已保存隧道编辑器
+  要求两端配对一致，且目录中只保留当前模式使用的密钥文件。
 
 ## 用于保护网关和签名节点池
 
@@ -87,11 +117,12 @@ rekey-seconds 3600
 
 ## 撤销和更换对端
 
-1. 在仍然受控的端点，将私有配置副本中的 `peer-key` 行改为 `peer-key revoked`。
-   用 `flayer check` 检查后，在同一目录原子替换正式文件。
-2. 向该进程发送 `SIGUSR2`，确认输出 `reloaded`。再发 `SIGUSR1`，核对
-   `state=revoked`。如果重载失败，进程会继续使用原配置。无法确认撤销时，
-   请先停用该端点，再排查原因。
+1. 在仍然受控的端点，将同目录私有配置副本中的 `peer-key` 行改为 `peer-key revoked`。
+   用 `flayer check` 检查副本。
+2. [后台服务](service.zh-CN.md)用 `flayer service reload 名称 --from 副本路径` 应用更改，
+   同步更新已保存的配置。执行 `flayer service metrics 名称`，确认 `session_keys.state` 为 `revoked`。
+   独立的 `flayer run` 进程则先原子替换正式文件，发 `SIGUSR2` 后确认输出 `reloaded`，
+   再发 `SIGUSR1` 核对 `state=revoked`。无法确认撤销时，请先停用该端点。
 3. 撤销生效时，本机清除会话密钥、正在进行的握手、连接和映射。
    本机设备文件已经丢失时也能以撤销状态启动。仅刷新路径许可无法恢复已撤销的对端。
 4. 恢复时填入核对过的公钥并再次重载。端点会用新的进程标识重新握手。

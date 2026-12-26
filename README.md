@@ -28,6 +28,7 @@ libsodium 1.0.18+ and OpenSSL 3.0+. The consoles, helper commands and tests also
 
 - **Debian 13** — `sudo apt install g++ cmake ninja-build pkg-config libasio-dev libsodium-dev libssl-dev libcurl4-openssl-dev python3`
 - **macOS** — Install the Xcode command line tools and run `brew install cmake ninja pkgconf asio libsodium openssl@3 python`.
+  In the same shell, run `export OPENSSL_ROOT_DIR="$(brew --prefix openssl@3)"` before configuring CMake.
 
 ```sh
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
