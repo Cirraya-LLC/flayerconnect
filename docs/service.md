@@ -90,6 +90,37 @@ To confirm the reviewed live file, retry
 copy, stop the node and [restore it](#restore-a-stopped-node). Stopping
 closes existing connections.
 
+## Apply a signed path permit
+
+Use `reload-permit` on each running `entry` or `exit` with a configured
+`permit`. Replace the referenced permit file atomically with a signed,
+unexpired statement for that endpoint and a **higher revision**. Leave
+the node configuration unchanged.
+
+```sh
+flayer service reload-permit office
+```
+
+An acknowledgement such as `permit revision=42 mask=0` confirms that the
+endpoint accepted revision 42 and withdrew every path. A nonzero mask sets
+the permitted paths. Local rules, quotas and path health still apply.
+To restore access, publish a newer grant and run the command again.
+An already running node rejects a repeated revision.
+
+Ordinary `service reload` updates configuration. It can succeed while the
+previous permit remains active. Use that command for a `peer-key revoked`
+edit. A permit cannot restore a revoked peer. Finish pending configuration
+changes before applying a permit.
+
+`reload-permit` checks the accepted configuration and requests a fresh
+SIGUSR1 snapshot to confirm the running role. It then asks the manager to
+send SIGHUP, checks the PID and matches a new acknowledgement against the
+signed file and the node's saved revision record. Each reply has the same
+five-second, 1 MiB limit as a configuration reload. The command never
+restores an older permit. A timeout or process change can leave the outcome
+uncertain. Inspect `service status`, the private log and application traffic
+before publishing another revision.
+
 ## Restore a stopped node
 
 When the live file was deleted or damaged, stop the job and restore the

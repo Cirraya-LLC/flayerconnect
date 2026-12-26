@@ -1,3 +1,4 @@
+#include "device.hpp"
 #include "keys.hpp"
 #include "mesh.hpp"
 #include "permit.hpp"
@@ -12,6 +13,7 @@
 #include <algorithm>
 #include <iostream>
 #include <map>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <system_error>
@@ -72,6 +74,7 @@ struct Profile {
     DeploymentServices services;
     std::uint64_t days = 30;
     fs::path ca;
+    bool device{};
 };
 
 Profile parse_profile(const std::string& raw) {
@@ -113,11 +116,17 @@ Profile parse_profile(const std::string& raw) {
         } else if (k == "pool-ca" && args.size() == 1) {
             p.ca = args[0];
             p.common += "pool-ca pool-ca.pem\n";
+        } else if (k == "auth" && args.size() == 1 && args[0] == "device") {
+#ifdef FLAYER_HAVE_DEVICE_TLS
+            p.device = true;
+#else
+            throw Error("auth device requires a build with device TLS support");
+#endif
         } else if (k == "protocol" || k == "pool-interval" || k == "measure-ms")
             p.common += line + "\n";
         else if (k == "cipher" || k == "probe-ms" || k == "idle-probe-ms" || k == "tcp-window" ||
                  k == "path-mtu" || k == "standby" || k == "limit" || k == "weight" ||
-                 k == "capacity" || k == "cost")
+                 k == "capacity" || k == "cost" || k == "rekey-seconds")
             p.endpoints += line + "\n";
         else if (k == "access-bind" || k == "uplink")
             p.services.entry += line + "\n";
@@ -127,8 +136,20 @@ Profile parse_profile(const std::string& raw) {
     for (auto k : {"group", "protocol", "service", "pool-source", "rule"})
         if (!seen.contains(k))
             throw Error(std::string("pool profile requires ") + k);
+    if (seen.contains("rekey-seconds") && !p.device)
+        throw Error("rekey-seconds requires auth device");
     return p;
 }
+
+struct DevicePair {
+    DeviceKeyFile entry, exit;
+
+    DevicePair(const fs::path& root, bool create)
+        : entry(root / "entry.device.key", create), exit(root / "exit.device.key", create) {
+        if (entry.public_key() == exit.public_key())
+            throw Error("pool endpoints require distinct device keys");
+    }
+};
 
 struct Owner {
     fs::path root;
@@ -136,6 +157,7 @@ struct Owner {
     Profile profile;
     PoolTrust trust;
     Secret<32> tunnel, measurement, access;
+    std::optional<DevicePair> devices;
     std::string pem;
     Owner(fs::path dir, const fs::path& file, bool create)
         : root(std::move(dir)), profile_text(read_file(file)),
@@ -146,11 +168,16 @@ struct Owner {
             if (!pem.contains("-----BEGIN CERTIFICATE-----") || pem.contains("PRIVATE KEY"))
                 throw Error("pool-ca expects a public CA certificate");
         }
+        if (profile.device)
+            devices.emplace(root, create);
         if (create) {
             trust.issuer = generate_signer(root / "owner.key");
-            for (auto* k : {&tunnel, &measurement, &access})
+            if (!devices) {
+                randombytes_buf(tunnel.bytes.data(), tunnel.bytes.size());
+                create_private_file(root / "tunnel.key", tunnel.bytes);
+            }
+            for (auto* k : {&measurement, &access})
                 randombytes_buf(k->bytes.data(), k->bytes.size());
-            create_private_file(root / "tunnel.key", tunnel.bytes);
             create_private_file(root / "measure.key", measurement.bytes);
             create_private_file(root / "access.key", access.bytes);
             write_text(root / profile_name, profile_text);
@@ -158,7 +185,8 @@ struct Owner {
                 write_text(root / "pool-ca.pem", pem);
             write_text(root / authority, fingerprints());
         } else {
-            read_key(root / "tunnel.key", tunnel.bytes);
+            if (!devices)
+                read_key(root / "tunnel.key", tunnel.bytes);
             read_key(root / "measure.key", measurement.bytes);
             read_key(root / "access.key", access.bytes);
             const auto recorded = read_file(root / authority);
@@ -168,9 +196,13 @@ struct Owner {
         }
     }
     std::string fingerprints() const {
-        return trust.issuer + "\n" + key_id(tunnel.bytes) + "\n" + key_id(measurement.bytes) +
-               "\n" + key_id(access.bytes) + "\n" + key_id(view(profile_text)) + "\n" +
-               key_id(view(pem)) + "\n";
+        // Retain the exact authority format for pre-existing PSK owners.
+        const auto auth =
+            devices ? "device " + devices->entry.fingerprint() + " " + devices->exit.fingerprint()
+                    : key_id(tunnel.bytes);
+        return trust.issuer + "\n" + auth + "\n" + key_id(measurement.bytes) + "\n" +
+               key_id(access.bytes) + "\n" + key_id(view(profile_text)) + "\n" + key_id(view(pem)) +
+               "\n";
     }
     void provision(const fs::path& version, const PoolUpdate& doc) const {
         const auto& m = *doc.mesh;
@@ -180,6 +212,7 @@ struct Owner {
         // client has a wildcard address and may live on another machine.
         const bool local = m.nodes.at("entry").base.address == m.nodes.at("exit").base.address;
         std::map<Endpoint, Role> services;
+        std::string pair_id;
         for (const auto& [name, node] : m.nodes) {
             const bool client = name == "entry";
             const bool endpoint = client || name == "exit";
@@ -189,9 +222,17 @@ struct Owner {
                        profile.common + "mesh-file initial.pool\npool-trust " + trust.group + " " +
                        trust.issuer + "\nmeasure-key measure.key\n";
             if (endpoint) {
-                cfg += "key-file tunnel.key\n" + profile.endpoints +
-                       (client ? profile.services.entry : profile.services.exit);
-                create_private_file(dest / "tunnel.key", tunnel.bytes);
+                if (devices) {
+                    const auto& own = client ? devices->entry : devices->exit;
+                    const auto& peer = client ? devices->exit : devices->entry;
+                    own.copy_to(dest / "device.key");
+                    cfg += "device-key device.key\npeer-key " + peer.public_key() + "\n";
+                } else {
+                    create_private_file(dest / "tunnel.key", tunnel.bytes);
+                    cfg += "key-file tunnel.key\n";
+                }
+                cfg +=
+                    profile.endpoints + (client ? profile.services.entry : profile.services.exit);
             } else
                 cfg += "self " + name + "\n";
             if (m.roaming && (client || m.ingress.contains(name))) {
@@ -212,6 +253,12 @@ struct Owner {
                 throw Error("expanded node configuration exceeds the pool file limit");
             write_text(dest / "flayer.local.conf", cfg);
             const auto checked = load_config(dest / "flayer.local.conf");
+            if (devices && endpoint) {
+                const auto id = endpoint_id(checked);
+                if (!pair_id.empty() && id != pair_id)
+                    throw Error("generated pool device pair does not match");
+                pair_id = id;
+            }
             if (local && endpoint)
                 checked.visit_services([&](ServiceId, const Endpoint& address) {
                     const auto [it, inserted] = services.try_emplace(address, checked.role);

@@ -12,20 +12,24 @@ FlayerConnect 是支持 Linux 和 macOS 的自托管 TCP、UDP 转发工具。�
 - **多端口共用隧道**。为每个端口分别设置允许来源、线路、限速和备用目标。
 - **在线更新节点池**。发布带签名的入口、中转和出口池变更，客户端继续使用原来的端口。
 
-**0.2.0 新增** · [TCP 自适应窗口与 UDP 分片](docs/transport.zh-CN.md)。两端升级后可转发最长 1500 字节的 UDP 载荷，支持 QUIC 应用。可在本机[复跑吞吐对照](docs/transport-bench.zh-CN.md)。
+**0.3.0 新增** · [设备配对、自动换钥与本地撤销](docs/device.zh-CN.md)。在配对清单、网关保护清单或签名节点池配置中指定 `auth device`，两端各用独立私钥。已有隧道继续使用预共享密钥。
+
+[TCP 自适应窗口与 UDP 分片](docs/transport.zh-CN.md)。两端升级后可转发最长 1500 字节的 UDP 载荷，支持 QUIC 应用。可在本机[复跑吞吐对照](docs/transport-bench.zh-CN.md)。
 
 ## 编译
 
-需要 CMake 3.22+、Ninja、支持 C11 和 C++23 的编译器、独立版 Asio、pkg-config 和 libsodium 1.0.18+。控制台、辅助命令和测试还需要 Python 3.10+。
+需要 CMake 3.22+、Ninja、支持 C11 和 C++23 的编译器、独立版 Asio、pkg-config、libsodium 1.0.18+ 和 OpenSSL 3.0+。控制台、辅助命令和测试还需要 Python 3.10+。
 
-- **Debian 13** 执行 `sudo apt install g++ cmake ninja-build pkg-config libasio-dev libsodium-dev libcurl4-openssl-dev python3`。
-- **macOS** 安装 Xcode 命令行工具后执行 `brew install cmake ninja pkgconf asio libsodium python`。
+- **Debian 13** 执行 `sudo apt install g++ cmake ninja-build pkg-config libasio-dev libsodium-dev libssl-dev libcurl4-openssl-dev python3`。
+- **macOS** 安装 Xcode 命令行工具后执行 `brew install cmake ninja pkgconf asio libsodium openssl@3 python`。
 
 ```sh
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build --parallel 2
 ctest --test-dir build -L smoke --output-on-failure
 ```
+
+只需要预共享密钥隧道时，可在配置命令中加入 `-DFLAYER_DEVICE_TLS=OFF`。独立选路库无需 OpenSSL。
 
 <details>
 <summary>没有 Python 时，只编译原生命令</summary>

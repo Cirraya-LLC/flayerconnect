@@ -162,11 +162,19 @@ void remember(const std::filesystem::path& state, const std::string& line) {
 }
 } // namespace
 
-Permit verify_permit(const PermitFile& source, std::string_view service, Mask known,
-                     std::uint64_t previous, PermitUse use) {
+Permit verify_permit(const Config& config, std::string_view service, std::uint64_t previous,
+                     PermitUse use) {
+    if (!config.permit)
+        throw Error("no permit configured");
+    auto source = *config.permit;
+    // Keep a separate high-water mark per pinned pair. A pin change may
+    // introduce a different revision sequence, but returning to a former
+    // pair must not allow replaying that pair's old grants. PSK is unchanged.
+    if (config.device_mode())
+        source.state += "." + std::string(service);
     const auto key = from_hex<crypto_sign_PUBLICKEYBYTES>(source.issuer);
     const auto line = read_line(source.file);
-    const auto p = decode(line, key, service, known);
+    const auto p = decode(line, key, service, config.mask());
     if (p.revision <= previous)
         throw Error("stale permit revision");
     if (p.expires <= unix_seconds())

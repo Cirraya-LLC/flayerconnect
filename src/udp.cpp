@@ -91,7 +91,7 @@ class UdpForwarder final : public Forwarder {
 public:
     UdpForwarder(Loop& io, const Config& c)
         : Forwarder(io, c), backends_(io, [this] { withdraw(); }) {
-        remap(c);
+        start_services();
     }
 
 private:
@@ -123,7 +123,7 @@ private:
         received_ = {};
     }
 
-    void remap(const Config& next) override {
+    void remap(const Config& next, const InstallPermit& install_permit) override {
         if (entry())
             replace_listeners(
                 listeners_, cfg_, next,
@@ -134,9 +134,10 @@ private:
                     return [this, id](const Udp::endpoint& client, std::span<const Byte> bytes) {
                         read_client(id, client, bytes);
                     };
-                });
+                },
+                install_permit);
         else
-            backends_.configure(next.udp_pools);
+            backends_.configure(next.udp_pools, install_permit);
         // drain_waiting rechecks live flows, authorization, quota and the
         // original deadline. Changing a rate must not discard other services.
         if (cfg_.quotas != next.quotas) {

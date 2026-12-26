@@ -87,6 +87,10 @@ flayer pool status owner/v1/entry
 
 要验证同一条 TCP 连接跨版本继续传输，可运行仓库里的 `python3 tests/publisher.py build/flayer`。它还覆盖 UDP 目标映射、替换同名节点的地址、续期和下线旧节点。
 
+## 为常驻端点使用设备身份
+
+在 `pool init` 读取的项目配置中加入 `auth device`，可选 `rekey-seconds 3600`。发布目录单独保管入口和出口的私钥。各版 `entry` 和 `exit` 目录各有一把 `device.key`，并固定另一端的公钥。先在可信渠道核验[配对 ID](device.zh-CN.md)。用 `pool install` 安装的客户只持有入口私钥。换池和续期沿用这对设备身份。中继目录和公开清单不含端点私钥。发布者能读到两把私钥，因此发布目录要与备份一起保护。签名清单不能替换公钥或撤销设备。
+
 ## 多个业务共用订阅
 
 在第一次执行 `pool init` 前，可以把上例 `site.conf` 的 `service` 和 `rule` 两行替换为下面的设置。
@@ -143,7 +147,7 @@ member 3 2 outB 192.0.2.32:43000 egress-b 0 standby
 | `owner/v1/node-inA` 等 | 对应的中继 | 在本机运行 `flayer run ./node-inA` |
 | `owner/v1/exit` | 业务端 | 在目标旁运行 `flayer run ./exit` |
 | `owner/public/latest.pool` | 更新站点 | 只同步这个文件，使用固定 URL 并原子替换 |
-| `owner` 其余内容 | 发布者 | 私下保存和备份，包含签名私钥和主密钥 |
+| `owner` 其余内容 | 发布者 | 私下保存和备份，包含签名私钥和端点密钥 |
 
 清单列出了节点名称、地址和故障域，签名保护完整性，站点的读权限由管理员自行管理。不要把整个 `owner` 或任意节点私有目录作为站点根目录。需要独立 CA 时，初始化前在配置中加入 `pool-ca ca.pem`，只放公开的 CA 证书。站点应直接返回 HTTP 200，文件不超过 256 KiB，不跟随重定向。让缓存及时重新验证，确保客户端不依赖即将被替换的唯一线路才能访问更新地址。
 

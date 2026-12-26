@@ -71,7 +71,16 @@ MULTIPLE = {
     "kernel-meter",
     "access",
 }
-SINGLE = {"mesh", "buffers", "summary", "pool", "kernel", "xdp", "link-transport"}
+SINGLE = {
+    "mesh",
+    "buffers",
+    "summary",
+    "pool",
+    "kernel",
+    "xdp",
+    "link-transport",
+    "session_keys",
+}
 EVENTS = {
     "path-up",
     "path-down",
@@ -81,6 +90,8 @@ EVENTS = {
     "quota-restored",
     "peer-quota",
     "peer-restarted",
+    "device-session",
+    "device-session-expired",
     "permit-expired",
     "node-up",
     "node-down",

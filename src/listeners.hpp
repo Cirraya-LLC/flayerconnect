@@ -41,7 +41,8 @@ private:
 // Retained listeners are matched by address, even if the file is reordered.
 template <class Listener, class Bind, class Handler>
 void replace_listeners(std::map<ServiceId, std::shared_ptr<Listener>>& live, const Config& current,
-                       const Config& next, Bind bind, Handler handler) {
+                       const Config& next, Bind bind, Handler handler,
+                       const std::function<void()>& install_permit) {
     using Ptr = std::shared_ptr<Listener>;
     std::map<Endpoint, Ptr> unused;
     for (const auto& [id, listener] : live)
@@ -55,6 +56,9 @@ void replace_listeners(std::map<ServiceId, std::shared_ptr<Listener>>& live, con
             throw std::runtime_error("cannot bind service " + std::to_string(id) + ": " + e.what());
         }
     }
+    // A bind failure must not persist a new permit revision. Conversely, a
+    // rejected permit must leave all existing handlers and sockets intact.
+    install_permit();
     for (const auto& [id, listener] : staged)
         listener->start(handler(id));
     for (const auto& [address, listener] : unused)

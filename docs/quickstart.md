@@ -2,6 +2,9 @@
 
 [简体中文](quickstart.zh-CN.md) · [Build FlayerConnect](../README.md)
 
+This example uses the default pre-shared key. For separate endpoint keys
+and automatic rotation, follow the [device pairing walkthrough](device.md).
+
 Run from the checkout with a built `./build/flayer` and a POSIX shell.
 The [native-only build](../README.md#build) skips the Python test dependency.
 The tunnel needs no Python or GUI. All three ports stay on `127.0.0.1`.

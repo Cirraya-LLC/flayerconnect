@@ -25,7 +25,7 @@ cmake --build out/consumer
 ```
 
 The installed CMake package exports `Flayer::route`. A C application can
-use `find_package(FlayerRoute 0.2 CONFIG REQUIRED)` and link that target.
+use `find_package(FlayerRoute 0.3 CONFIG REQUIRED)` and link that target.
 The library uses the platform C++ runtime internally. For a CLI-only build
 set `-DFLAYER_BUILD_SDK=OFF`.
 

@@ -18,7 +18,7 @@ cmake --build out/consumer
 ./out/consumer/route_example
 ```
 
-独立 C 工程使用 `find_package(FlayerRoute 0.2 CONFIG REQUIRED)`，链接 `Flayer::route`。动态库内部使用平台的 C++ 运行库。只构建命令行程序和控制台时可设 `-DFLAYER_BUILD_SDK=OFF`。
+独立 C 工程使用 `find_package(FlayerRoute 0.3 CONFIG REQUIRED)`，链接 `Flayer::route`。动态库内部使用平台的 C++ 运行库。只构建命令行程序和控制台时可设 `-DFLAYER_BUILD_SDK=OFF`。
 
 ## 回放示例
 

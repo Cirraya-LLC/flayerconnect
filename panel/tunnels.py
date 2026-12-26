@@ -28,6 +28,9 @@ DIRECTIVES = {
     "protocol",
     "cipher",
     "key-file",
+    "device-key",
+    "peer-key",
+    "rekey-seconds",
     "ip-pool",
     "pin",
     "standby",
@@ -177,7 +180,7 @@ def loopback_port(host, protocol, taken):
 
 
 def manifest(values, hardware, plaintext):
-    common = {"protocol", "cipher", "paths", "pin", "probe", "idle"}
+    common = {"protocol", "cipher", "auth", "rekey", "paths", "pin", "probe", "idle"}
     if not isinstance(values, dict) or "protocol" not in values:
         raise Problem("请填写隧道两端的端口和地址")
     protocol = values["protocol"]
@@ -197,6 +200,11 @@ def manifest(values, hardware, plaintext):
     cipher = values.get("cipher", DEFAULT_CIPHER)
     if not isinstance(cipher, str) or cipher not in CIPHERS:
         raise Problem("请选择支持的流量保护方式")
+    auth = values.get("auth", "psk")
+    if auth not in ("device", "psk"):
+        raise Problem("请选择设备身份或预共享密钥")
+    if auth == "device" and cipher == "none":
+        raise Problem("设备身份模式要求加密")
     if cipher == "aes-256-gcm" and hardware.get("aes256gcm") != "1":
         raise Problem("本机不支持 AES-256-GCM，请使用默认加密")
     if cipher == "none" and plaintext is not True:
@@ -210,6 +218,13 @@ def manifest(values, hardware, plaintext):
         f"probe-ms {probe}",
         f"idle-probe-ms {idle}",
     ]
+    if auth == "device":
+        lines.append("auth device")
+    if "rekey" in values:
+        rekey = values["rekey"]
+        if auth != "device" or not isinstance(rekey, str):
+            raise Problem("密钥轮换仅适用于设备身份，间隔为 5 到 86400 秒")
+        lines.append(f"rekey-seconds {number(rekey, 5, 86400)}")
     pool, standby = [], []
     taken = {int(s[k]) for s in services for k in ("port", "destination")}
     taken.update(
@@ -278,7 +293,12 @@ def manifest(values, hardware, plaintext):
         lines.append("pin " + pin)
     text = "\n".join(lines) + "\n"
     # Neither generated endpoint may exceed the saved-config read limit.
-    service_rows.check_size(text.encode() + b"role entry\nkey-file tunnel.key\n")
+    keys = (
+        b"device-key device.key\npeer-key " + b"0" * 64 + b"\n"
+        if auth == "device"
+        else b"key-file tunnel.key\n"
+    )
+    service_rows.check_size(text.encode() + b"role entry\n" + keys)
     return text
 
 
@@ -305,7 +325,6 @@ def read_endpoint(root, side):
     private(directory, directory=True)
     config = directory / "flayer.local.conf"
     private(config)
-    private(directory / "tunnel.key")
     parsed = {}
     for key, args in rows(config.read_text(encoding="utf-8")):
         if key not in DIRECTIVES:
@@ -315,14 +334,34 @@ def read_endpoint(root, side):
                 raise Problem("保存的流量包需要位于当前端点目录")
             private(directory / args[1])
         parsed.setdefault(key, []).append(args)
+    if "device-key" in parsed:
+        key, other = "device.key", "tunnel.key"
+        # The native commands check the pin and derive the pair ID. Keep the
+        # pin out of the parsed metadata passed to other console operations.
+        peer = parsed.pop("peer-key", None)
+        if peer == [["revoked"]]:
+            raise Problem("设备配对已撤销，请改用命名节点管理")
+        valid = peer and parsed["device-key"] == [[key]] and "key-file" not in parsed
+    else:
+        key, other = "tunnel.key", "device.key"
+        valid = (
+            parsed.get("key-file") == [[key]]
+            and "peer-key" not in parsed
+            and "rekey-seconds" not in parsed
+        )
     if (
         parsed.get("role") != [[side]]
-        or parsed.get("key-file") != [["tunnel.key"]]
         or not parsed.get("service")
         or not parsed.get("ip-pool")
         or not parsed.get("path")
+        or not valid
+        or os.path.lexists(directory / other)
     ):
         raise Problem("隧道配置有误，请检查端点和配对密钥")
+    try:
+        private(directory / key)
+    except FileNotFoundError as error:
+        raise Problem("端点配置或密钥不可用，请用 flayer check 核对") from error
     return config, parsed
 
 
@@ -393,16 +432,29 @@ class Tunnels:
                 configs[side] = (path, data)
         if not configs:
             raise Problem("找不到入口或出口配置")
-        if len(configs) == 2:
+        modes = {
+            "device" if "device-key" in data else "psk" for _, data in configs.values()
+        }
+        if len(modes) != 1:
+            raise Problem("两端的配对密钥不一致，请核对入口与出口的私有目录")
+        auth = modes.pop()
+        if auth == "device" or len(configs) == 2:
             identities = set()
             for path, _ in configs.values():
+                args = (
+                    ("device-id", path)
+                    if auth == "device"
+                    else ("id", path.with_name("tunnel.key"))
+                )
                 identity = subprocess.run(
-                    [self.sessions.binary, "id", path.with_name("tunnel.key")],
+                    [self.sessions.binary, *args],
                     capture_output=True,
                     check=False,
                     timeout=5,
                 )
-                if identity.returncode or not identity.stdout.strip():
+                if identity.returncode or not re.fullmatch(
+                    rb"[0-9a-f]{32}", identity.stdout.strip()
+                ):
                     raise Problem("无法验证两端的配对密钥")
                 identities.add(identity.stdout.strip())
             if len(identities) != 1:
@@ -419,12 +471,21 @@ class Tunnels:
                 raise Problem("两端的加密方式和应用协议必须一致")
         services = service_rows.read(configs)
         policies = {args[-2] for args in data.get("rule", [])}
+        # A pair negotiates the shorter interval, including a defaulted side.
+        rekey = 0
+        if auth == "device":
+            rekey = min(
+                int(cfg.get("rekey-seconds", [["3600"]])[0][0])
+                for _, cfg in configs.values()
+            )
         return (
             {
                 "name": name,
                 "directory": str(root.absolute()),
                 "sides": roles,
                 "cipher": cipher,
+                "auth": auth,
+                "rekey": rekey,
                 "protocol": protocol,
                 "policy": policies.pop() if len(policies) == 1 else None,
                 "paths": len(data["path"]),

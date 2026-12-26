@@ -14,22 +14,29 @@ locally and can switch relays while keeping an application connection open.
 - **Share a tunnel.** Give each port its own sources, paths, rate limits and backup targets.
 - **Update a running network.** Publish signed changes to relay pools without changing the client port.
 
-**New in 0.2.0** · [Adaptive TCP windows and UDP datagrams up to 1500 bytes](docs/transport.md)
+**New in 0.3.0** · [Device pairing and automatic session keys](docs/device.md).
+Set `auth device` on a pair, protected gateway plan or signed pool profile.
+Each endpoint keeps its own private key. Existing tunnels retain their pre-shared keys.
+
+[Adaptive TCP windows and UDP datagrams up to 1500 bytes](docs/transport.md)
 support larger transfers and QUIC applications. [Run the comparison on loopback](docs/transport-bench.md).
 
 ## Build
 
-Use CMake 3.22+, Ninja, C11 and C++23 compilers, standalone Asio, pkg-config
-and libsodium 1.0.18+. The consoles, helper commands and tests also need Python 3.10+.
+Use CMake 3.22+, Ninja, C11 and C++23 compilers, standalone Asio, pkg-config,
+libsodium 1.0.18+ and OpenSSL 3.0+. The consoles, helper commands and tests also need Python 3.10+.
 
-- **Debian 13** — `sudo apt install g++ cmake ninja-build pkg-config libasio-dev libsodium-dev libcurl4-openssl-dev python3`
-- **macOS** — Install the Xcode command line tools and run `brew install cmake ninja pkgconf asio libsodium python`.
+- **Debian 13** — `sudo apt install g++ cmake ninja-build pkg-config libasio-dev libsodium-dev libssl-dev libcurl4-openssl-dev python3`
+- **macOS** — Install the Xcode command line tools and run `brew install cmake ninja pkgconf asio libsodium openssl@3 python`.
 
 ```sh
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build --parallel 2
 ctest --test-dir build -L smoke --output-on-failure
 ```
+
+For a CLI with pre-shared key tunnels only, add `-DFLAYER_DEVICE_TLS=OFF`.
+The standalone routing library does not use OpenSSL.
 
 <details>
 <summary>Build the native command without Python</summary>

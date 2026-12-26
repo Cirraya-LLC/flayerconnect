@@ -12,9 +12,10 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 
-from integration import LOCAL, check, ports
+from integration import LOCAL, check, expect_quiet, ports, udp_roundtrip
 
 SCRIPT = Path(__file__).resolve().parents[1] / "tools/service.py"
 NAME = "test-1"
@@ -95,6 +96,9 @@ class Manager:
         self.fail_reload_status = False
         self.restart_on_file = None
         self.signals = 0
+        self.hangups = 0
+        self.hangup_reply = None
+        self.restart_on_hangup = False
 
     def __enter__(self):
         # A relative Unix socket name also works with very long macOS temp paths.
@@ -216,10 +220,25 @@ class Manager:
             self.enabled = cmd == "enable"
         elif cmd == "kill":
             name = args[-2].removeprefix("--signal=")
-            check(name in ("SIGUSR1", "SIGUSR2"), "unknown signal")
+            check(name in ("SIGUSR1", "SIGUSR2", "SIGHUP"), "unknown signal")
             opts = ["--kill-whom=main", "--signal=" + name] if self.linux else [name]
             check(args[1:-1] == opts, "signal target")
             self.signals += int(name == "SIGUSR2")
+            if name == "SIGHUP":
+                self.hangups += 1
+                if self.fail == name:
+                    self.fail = None
+                    return 1, "private-test"
+                if self.restart_on_hangup:
+                    self.restart_on_hangup = False
+                    self.stop()
+                    self.start()
+                    return 0, ""
+                if self.hangup_reply is not None:
+                    with self.log.open("ab") as log:
+                        log.write(self.hangup_reply)
+                    self.hangup_reply = None
+                    return 0, ""
             if self.concurrent:
                 self.cfg.write_text(self.concurrent)
                 self.concurrent = None
@@ -455,6 +474,7 @@ def test(f):
         invoke("check", "", code=2)
         invoke("install", NAME, "", code=2)
         invoke("reload", NAME, "--from", "", code=2)
+        invoke("reload-permit", NAME, "--from", f.cfg, code=2)
         invoke("install", "../private-test", f.cfg, code=2)
         invoke("--binary", f.binary, "check", f.cfg, code=2)
         invoke("status", "x\nprivate-test", code=2)
@@ -501,6 +521,8 @@ def test(f):
         f.inspect("stopped", auto=True)
         invoke("start", NAME)
         pid = f.child.pid
+        invoke("reload-permit", NAME, code=1)
+        check(not f.hangups, "sent SIGHUP to a direct forwarder")
         invoke("start", NAME)
         f.inspect("running", auto=True)
         invoke("disable", NAME)
@@ -654,7 +676,183 @@ def test(f):
         check(f.cfg.read_text() == initial, "removed user input")
 
 
+def test_permit(f, role, device):
+    def native(*args):
+        result = subprocess.run(
+            [f.binary, *args], capture_output=True, text=True, timeout=8, check=False
+        )
+        check(result.returncode == 0, "native permit fixture setup")
+        return result.stdout.strip()
+
+    app, origin, left, right = ports(socket.SOCK_DGRAM, 4)
+    plan, bundle = f.home / "plan", f.home / "pair"
+    auth = "auth device\n" if device else ""
+    plan.write_text(
+        f"protocol udp\n{auth}probe-ms 75\nservice {LOCAL}:{app} {LOCAL}:{origin}\n"
+        f"path 1 local {LOCAL}:{left} {LOCAL}:{right}\nrule {LOCAL}/32 best 1\n"
+    )
+    native("pair", plan, bundle)
+    node = bundle / role
+    other = bundle / ("exit" if role == "entry" else "entry")
+    f.cfg = node / "flayer.local.conf"
+    service = native("device-id", node) if device else native("id", node / "tunnel.key")
+    signer = f.home / "issuer"
+    issuer = native("signer", signer)
+    grant = node / "permit"
+    state = Path(str(f.cfg) + ".permit-state" + ("." + service if device else ""))
+
+    def publish(revision, paths):
+        expiry = int(time.time()) + 180
+        statement = native("grant", signer, service, str(revision), str(expiry), paths)
+        candidate = node / "next"
+        candidate.write_text(statement + "\n")
+        candidate.chmod(0o644)  # A signed statement is public.
+        candidate.replace(grant)
+        return statement
+
+    peer_log = f.home / "peer.log"
+    peer_log.touch(mode=0o600)
+
+    def wait_paths(event, count):
+        # The receiving endpoint can confirm its own probe before its peer.
+        # Wait for both directions, including the remote loss detection.
+        until = time.monotonic() + 8
+        while any(path.read_text().count(event) < count for path in (f.log, peer_log)):
+            check(time.monotonic() < until, f"missing {event} at {role} or peer")
+            time.sleep(0.03)
+
+    def reload_permit(ack=None):
+        output = f.cli("reload-permit", NAME, code=0 if ack else 1)
+        if ack:
+            check(
+                output.splitlines() == [f"permit {ack}", "service reload-permit OK"],
+                "missing or incorrect permit acknowledgement",
+            )
+        else:
+            check(not output, "leaked a rejected permit acknowledgement")
+
+    f.cli("install", NAME, node)
+    f.cli("start", NAME)
+    reload_permit()
+    check(not f.hangups, "signalled an endpoint without a permit")
+    f.cli("uninstall", NAME)
+    initial = publish(1, "1")
+    config = f.cfg.read_text() + f"  permit\t{issuer} permit  # signed grant\n"
+    f.cfg.write_text(config)
+    f.cli("check", node)
+    f.cli("install", NAME, node)
+    reload_permit()
+    check(not f.hangups, "signalled a stopped endpoint")
+    if role == "entry":
+        # An independent edit during startup can leave a different role
+        # running even after the operator puts the accepted file back.
+        f.edit_on_start = f"role forward\nmap udp {LOCAL}:{app} {LOCAL}:{origin}\n"
+        f.cli("start", NAME, code=1)
+        f.cfg.write_text(config)
+        f.inspect("running")
+        reload_permit()
+        check(not f.hangups, "signalled a different live role")
+        f.cli("stop", NAME)
+    with (
+        socket.socket(type=socket.SOCK_DGRAM) as backend,
+        socket.socket(type=socket.SOCK_DGRAM) as client,
+        peer_log.open("wb") as output,
+        subprocess.Popen(
+            [f.binary, "run", other],
+            stdin=subprocess.DEVNULL,
+            stdout=output,
+            stderr=subprocess.STDOUT,
+        ) as peer,
+    ):
+        try:
+            backend.bind((LOCAL, origin))
+            backend.settimeout(4)
+            client.connect((LOCAL, app))
+            client.settimeout(4)
+            f.cli("start", NAME)
+            pid = f.child.pid
+            wait_paths("path-up id=1 ", 1)
+            udp_roundtrip(client, backend, b"authorized")
+            reload_permit()  # The running process rejects its current revision.
+            check(
+                f.hangups == 1
+                and "reload-rejected stale permit revision" in f.log.read_text(),
+                "stale permit not rejected by running node",
+            )
+            grant.write_text("invalid private-test\n")
+            reload_permit()
+            denied = publish(2, "none")
+            f.cfg.write_text(config + "# pending\n")
+            reload_permit()
+            check(f.hangups == 1, "signalled an unvalidated change")
+            f.cfg.write_text(config)
+            f.cli("reload", NAME)
+            check(
+                f.hangups == 1 and state.read_text() == initial,
+                "config applied new grant",
+            )
+            udp_roundtrip(client, backend, b"only-config-reloaded")
+
+            f.fail = "SIGHUP"
+            reload_permit()
+            # A stale line, incorrect mask or a fabricated acknowledgement alone
+            # cannot establish that this statement was installed.
+            for mask in (1, 0):
+                f.hangup_reply = f"permit revision=2 mask={mask}\n".encode()
+                reload_permit()
+                check(f.hangup_reply is None, "missing simulated signal")
+            check(state.read_text() == initial, "service command advanced permit floor")
+            reload_permit("revision=2 mask=0")
+            check(state.read_text() == denied, "wrong persisted permit")
+            client.send(b"denied")
+            expect_quiet(backend)
+            wait_paths("path-down id=1\n", 1)
+            publish(3, "1")
+            reload_permit("revision=3 mask=1")
+            wait_paths("path-up id=1 ", 2)
+            udp_roundtrip(client, backend, b"allowed-again")
+            check(f.child.pid == pid and f.cfg.read_text() == config, "replaced node")
+            if device:
+                pin = next(
+                    row for row in config.splitlines() if row.startswith("peer-key ")
+                )
+                f.cfg.write_text(config.replace(pin, "peer-key revoked"))
+                f.cli("reload", NAME)
+                count = f.hangups
+                publish(4, "1")
+                reload_permit()
+                check(f.hangups == count, "signalled a revoked peer")
+                client.send(b"revoked")
+                expect_quiet(backend)
+                f.cfg.write_text(config)
+                f.cli("reload", NAME)
+
+            # A replacement can load a valid permit at startup and emit exactly
+            # the expected line. The PID change must still fail confirmation.
+            latest = publish(5, "none")
+            f.restart_on_hangup = True
+            reload_permit()
+            check(
+                f.child.pid != pid and state.read_text() == latest,
+                "replacement did not load the new permit",
+            )
+            check(
+                (f.root / (NAME + ".accepted")).read_text() == config, "changed backup"
+            )
+            f.cli("uninstall", NAME)
+        finally:
+            peer.terminate()
+            try:
+                peer.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                peer.kill()
+                raise
+
+
 def run(binary, platforms):
+    device = json.loads(subprocess.check_output([binary, "version", "--json"]))[
+        "device_tls"
+    ]
     for platform in platforms:
         check(platform in ("linux", "darwin"), "unknown manager fixture")
         with (
@@ -662,6 +860,12 @@ def run(binary, platforms):
             Manager(Path(tmp).resolve(), platform, binary) as fixture,
         ):
             test(fixture)
+        for role in ("entry", "exit"):
+            with (
+                tempfile.TemporaryDirectory(prefix="flayer permit ") as tmp,
+                Manager(Path(tmp).resolve(), platform, binary) as fixture,
+            ):
+                test_permit(fixture, role, device and role == "entry")
         print(platform, "user manager fixture and loopback OK")
 
 

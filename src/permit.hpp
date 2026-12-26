@@ -17,6 +17,6 @@ std::string sign_permit(const std::filesystem::path& key, std::string_view servi
                         std::string_view revision, std::string_view expires,
                         std::string_view paths);
 enum class PermitUse : std::uint8_t { check, install };
-Permit verify_permit(const PermitFile& source, std::string_view service, Mask known,
-                     std::uint64_t previous, PermitUse use);
+Permit verify_permit(const Config&, std::string_view service, std::uint64_t previous,
+                     PermitUse use);
 } // namespace flayer

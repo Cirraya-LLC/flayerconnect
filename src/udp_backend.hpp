@@ -28,7 +28,7 @@ class UdpBackends {
 public:
     UdpBackends(Loop& io, std::function<void()> withdraw)
         : timer_(io), withdraw_(std::move(withdraw)) {}
-    void configure(const UdpPools& pools);
+    void configure(const UdpPools& pools, const std::function<void()>& before_apply = {});
     // A fixed service has a default binding. A pool with no healthy
     // candidate returns nullopt, so it cannot fall back to that service.
     std::optional<UdpBinding> select(const UdpPoolKey& key) const;

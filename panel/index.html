@@ -131,6 +131,27 @@
                 >
               </div>
               <p class="note" id="t-policy-note" aria-live="polite"></p>
+              <div class="split" id="t-key-options" hidden>
+                <label
+                  >密钥管理<select id="t-auth">
+                    <option value="psk">预共享密钥</option>
+                    <option value="device">设备身份 · TLS 1.3</option>
+                  </select></label
+                >
+                <label id="t-rekey-field" hidden
+                  >轮换间隔（秒）<input
+                    type="number"
+                    min="5"
+                    max="86400"
+                    id="t-rekey"
+                    value="3600"
+                    required
+                    disabled
+                /></label>
+              </div>
+              <p class="note" id="t-key-note" hidden>
+                两端各用自己的私钥。部署时只交付对应端的目录。
+              </p>
               <p class="note" id="t-protection">加密范围为入口到出口。应用两侧沿用原协议。</p>
               <div class="t-paths">
                 <label for="t-path-list">候选线路（入口 IP → 出口 IP）</label>

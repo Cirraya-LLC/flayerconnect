@@ -1,5 +1,6 @@
 #include "addresses.hpp"
 #include "console.hpp"
+#include "device.hpp"
 #include "dns.hpp"
 #include "doctor.hpp"
 #include "drill.hpp"
@@ -25,16 +26,23 @@
 #include <string_view>
 
 namespace {
+#ifdef FLAYER_HAVE_DEVICE_TLS
+constexpr bool device_tls = true;
+#else
+constexpr bool device_tls = false;
+#endif
 constexpr auto usage =
     "flayer menu   中文终端向导。直接在终端运行 flayer 也可打开\n"
     "flayer gui    本机图形控制台。添加 --demo 可体验双线路故障切换\n\n"
     "Usage: flayer menu|gui [--demo | --sessions DIR | --bundle DIR | NAME=CONFIG ...] [--edit]\n"
     "       flayer keygen KEY | id KEY | check CONFIG | run CONFIG\n"
+    "       flayer device-keygen PATH | device-public PATH | device-id CONFIG\n"
     "       flayer --version | version [--json]\n"
     "       flayer doctor [--json] [CONFIG]\n"
     "       flayer metrics [--format json|prometheus] [LOG|-]\n"
     "       flayer service check CONFIG | install NAME CONFIG [--autostart] [--no-restart]\n"
-    "       flayer service start|stop|restart|reload|restore|status|enable|disable|uninstall NAME\n"
+    "       flayer service start|stop|restart|reload|reload-permit|restore|status NAME\n"
+    "       flayer service enable|disable|uninstall NAME\n"
     "       flayer service logs NAME [--lines N] | metrics NAME [--format json|prometheus]\n"
     "       flayer forward tcp|udp|both LISTEN TARGET [SOURCE_CIDRS]\n"
     "              IP:PORT or IP:FIRST-LAST, brackets around IPv6 addresses\n"
@@ -54,6 +62,7 @@ constexpr auto usage =
     "       flayer pool fetch GROUP PUBLIC_KEY HTTPS_URL OUTPUT [CA_FILE]\n"
     "       flayer pair MANIFEST NEW_DIRECTORY\n"
     "       flayer protect MANIFEST NEW_DIRECTORY\n"
+    "              MANIFEST or pool PROFILE may include auth device and rekey-seconds 5..86400\n"
     "       flayer hardware | kernel\n"
     "       flayer ips | net [--sample-ms MILLISECONDS]\n"
     "       flayer --cpu N COMMAND ... (Linux)\n"
@@ -107,6 +116,7 @@ int main(int argc, char** argv) {
         if (action == "version" && argc == 3 && std::string_view(argv[2]) == "--json") {
             std::cout << "{\"schema_version\":1,\"version\":\"" FLAYER_VERSION "\",\"pool_https\":"
                       << std::boolalpha << pool_https_supported()
+                      << ",\"device_tls\":" << device_tls
 #ifdef FLAYER_HAVE_BPF
                       << ",\"bpf\":true"
 #else
@@ -162,7 +172,7 @@ int main(int argc, char** argv) {
                       << " avx2=" << cpu.has_avx2 << " avx512f=" << cpu.has_avx512
                       << " neon=" << cpu.has_neon
                       << " aes256gcm=" << crypto_aead_aes256gcm_is_available()
-                      << " pool_https=" << pool_https_supported()
+                      << " pool_https=" << pool_https_supported() << " device_tls=" << device_tls
 #ifdef FLAYER_HAVE_BPF
                       << " bpf=1"
 #else
@@ -206,7 +216,8 @@ int main(int argc, char** argv) {
                 return 0;
             }
             auto policy = cfg.policy_for(ip, id);
-            if (policy && !(policy->allowed &= cfg.eligible()))
+            const auto allowed = cfg.device_mode() ? validate_config(cfg) : cfg.eligible();
+            if (policy && !(policy->allowed &= allowed))
                 policy.reset();
             std::cout << "carrier=" << cfg.carrier_for(ip) << " service=" << id;
             if (!policy) {
@@ -236,6 +247,21 @@ int main(int argc, char** argv) {
             std::cout << generate_signer(argv[2]) << '\n';
             return 0;
         }
+        if (action == "device-keygen") {
+            std::cout << generate_device_key(argv[2]) << '\n';
+            return 0;
+        }
+        if (action == "device-public") {
+            std::cout << device_public(argv[2]) << '\n';
+            return 0;
+        }
+        if (action == "device-id") {
+            const auto cfg = load_config(argv[2]);
+            if (!cfg.device_mode())
+                throw std::runtime_error("device-id requires a device endpoint");
+            std::cout << endpoint_id(cfg) << '\n';
+            return 0;
+        }
         if (action == "id") {
             std::cout << Codec(argv[2], Protocol::udp, Role::entry).service_id() << '\n';
             return 0;
@@ -255,6 +281,9 @@ int main(int argc, char** argv) {
                 std::cout << "cipher=" << cipher_name(cfg.cipher)
                           << (cfg.cipher == Cipher::none ? " WARNING: authenticated plaintext" : "")
                           << '\n';
+            if (cfg.device_mode())
+                std::cout << "peer-key=" << (cfg.device_revoked() ? "revoked" : "pinned")
+                          << " rekey-seconds=" << cfg.rekey_seconds << '\n';
         };
         if (action == "check") {
             validate_config(cfg);

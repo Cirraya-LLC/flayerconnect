@@ -84,6 +84,8 @@ const actions = localLabels({
   "node-down": "组网节点已过期",
   "permit-expired": "路径许可已过期",
   "peer-restarted": "已与重启的对端重新配对",
+  "device-session": "已启用新会话密钥",
+  "device-session-expired": "会话密钥已过期，等待重新配对",
   "quota-paused": "流量包暂停线路",
   "quota-restored": "流量包恢复，重新探测",
   "peer-quota": "对端更新了可用线路",
@@ -873,6 +875,7 @@ function traffic(n) {
           tr("线路"),
           tr("探测"),
           tr("登记"),
+          tr("握手发送"),
           tr("业务封装"),
           tr("载荷"),
           tr("累计发送"),
@@ -883,6 +886,7 @@ function traffic(n) {
           p.id,
           bytes(p.tx_probe_bytes),
           bytes(p.tx_punch_bytes),
+          bytes(p.tx_handshake_bytes ?? 0),
           bytes(p.tx_flow_bytes),
           bytes(p.tx_payload_bytes),
           bytes(p.tx_bytes),
@@ -1235,8 +1239,20 @@ function paint() {
     const up = active ? tr`　已运行 ${duration(n.uptime)}` : "";
     const transport =
       n.transport && n.protocol !== n.transport ? tr("　外层 ") + n.transport.toUpperCase() : "";
+    const keys = n.session_keys;
+    let identity = "";
+    if (active && keys?.mode === "device") {
+      const status = {
+        pending: tr("等待设备配对"),
+        active: tr`设备身份 · 已轮换 ${format(keys.rotations)} 次`,
+        rotating: tr("正在轮换会话密钥"),
+        revoked: tr("设备配对已撤销"),
+      };
+      identity =
+        "　" + badge(status[keys.state], ["pending", "revoked"].includes(keys.state) ? "warn" : "");
+    }
     byId("process-line").innerHTML =
-      `<span>${esc(label(n))}${esc(transport)}${n.cipher ? "　" + badge(cipherLabels[n.cipher], n.cipher === "none" ? "warn" : "") : ""}</span><span>
+      `<span>${esc(label(n))}${esc(transport)}${n.cipher ? "　" + badge(cipherLabels[n.cipher], n.cipher === "none" ? "warn" : "") : ""}${identity}</span><span>
       ${badge(statusText[n.status], active ? "good" : "warn")}${up}</span>`;
   }
   hidden("quick", !plain);

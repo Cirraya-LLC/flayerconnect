@@ -1,8 +1,11 @@
 #include "config.hpp"
 #include "addresses.hpp"
+#include "device.hpp"
+#include "doctor.hpp"
 #include "health_snapshot.hpp"
 #include "keys.hpp"
 #include "mesh.hpp"
+#include "permit.hpp"
 #include "tcp_window.hpp"
 
 #include <algorithm>
@@ -586,6 +589,14 @@ Config read_config(std::istream& input, const std::filesystem::path& root) {
                 c.target_source = parse_ip(args[0]);
             else if (key == "key-file")
                 c.key = args[0];
+            else if (key == "device-key")
+                c.device_key = args[0];
+            else if (key == "peer-key") {
+                c.peer_key = args[0];
+                if (c.peer_key != "revoked")
+                    parse_device_peer(c.peer_key);
+            } else if (key == "rekey-seconds")
+                c.rekey_seconds = number(args[0], 5, 86400);
             else if (key == "cipher")
                 c.cipher = parse_cipher(args[0]);
             else if (key == "listen")
@@ -688,6 +699,16 @@ Config read_config(std::istream& input, const std::filesystem::path& root) {
     if (fields.contains("cipher") && c.role != Role::entry && c.role != Role::exit)
         throw Error("cipher applies only to tunnel endpoints");
     const bool tunnel = c.role == Role::entry || c.role == Role::exit;
+    if (c.device_mode() || !c.peer_key.empty() || fields.contains("rekey-seconds")) {
+#ifndef FLAYER_HAVE_DEVICE_TLS
+        throw Error("device mode requires a build with device TLS support");
+#endif
+        if (!tunnel || !c.device_mode() || c.peer_key.empty() || !c.key.empty())
+            throw Error("device mode requires entry or exit with device-key and peer-key "
+                        "instead of key-file");
+        if (c.cipher == Cipher::none)
+            throw Error("device mode requires an encrypted cipher");
+    }
     if (fields.contains("tcp-window") && (!tunnel || c.protocol != Protocol::tcp))
         throw Error("tcp-window requires a TCP service on a tunnel endpoint");
     if (c.target_source && c.role != Role::exit)
@@ -861,8 +882,9 @@ Config read_config(std::istream& input, const std::filesystem::path& root) {
         return c;
     }
     if (fields.contains("listen") || fields.contains("left") || fields.contains("right") ||
-        c.services.empty() || c.links.empty() || c.key.empty())
-        throw Error("endpoint requires a specific service address and port, key-file and paths");
+        c.services.empty() || c.links.empty() || (c.key.empty() && !c.device_mode()))
+        throw Error("endpoint requires a specific service address and port, paths and either "
+                    "key-file or device-key with peer-key");
     if (c.services.contains(0) && c.services.size() != 1)
         throw Error("use either one unnumbered service or consistently numbered services");
     const bool entry = c.role == Role::entry;
@@ -942,6 +964,8 @@ Config load_config(const std::filesystem::path& source) {
     }
     if (!c.key.empty() && c.key.is_relative())
         c.key = path.parent_path() / c.key;
+    if (c.device_mode() && c.device_key.is_relative())
+        c.device_key = path.parent_path() / c.device_key;
     if (!c.access_key.empty()) {
         Secret<32> access;
         read_key(c.access_key, access.bytes);
@@ -967,14 +991,15 @@ Config load_config(const std::filesystem::path& source) {
     }
     if (c.role == Role::rendezvous || !c.punches.empty()) {
         Secret<32> main_key;
-        read_key(c.key, main_key.bytes);
+        if (!c.device_mode())
+            read_key(c.key, main_key.bytes);
         for (auto& [id, options] : c.punches) {
             if (options.key.is_relative())
                 options.key = path.parent_path() / options.key;
             Secret<32> registration;
             read_key(options.key, registration.bytes);
-            if (sodium_memcmp(registration.bytes.data(), main_key.bytes.data(),
-                              main_key.bytes.size()) == 0)
+            if (!c.device_mode() && sodium_memcmp(registration.bytes.data(), main_key.bytes.data(),
+                                                  main_key.bytes.size()) == 0)
                 throw Error("punch requires a separate rendezvous key");
             options.key_id = key_id(registration.bytes);
         }
@@ -987,5 +1012,17 @@ Config load_config(const std::filesystem::path& source) {
             throw Error("permit and local state must use separate files");
     }
     return c;
+}
+
+Mask validate_config(const Config& cfg) {
+    if (cfg.device_revoked())
+        return 0;
+    auto allowed = cfg.eligible();
+    if (cfg.role == Role::entry || cfg.role == Role::exit) {
+        const auto id = endpoint_id(cfg);
+        if (cfg.permit)
+            allowed &= verify_permit(cfg, id, 0, PermitUse::check).allowed;
+    }
+    return allowed;
 }
 } // namespace flayer

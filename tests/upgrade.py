@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from device_sessions import mismatch, network, rotate
 from integration import LOCAL, Lab, check, stream
 from pool import scenario as exercise_pool
 from services import backend
@@ -104,6 +105,36 @@ def signed_pool(previous, candidate, protocol, previous_side):
             lab.cleanup(failed)
 
 
+def device_upgrade(previous, candidate):
+    """Verify the boundary between a PSK-only release and device-mode peers."""
+    for role in ("entry", "exit"):
+        mismatch(candidate, role, "psk", previous=previous)
+        print("udp device rejected PSK baseline", role, "passed")
+    # Earlier fixed relays handle opaque records. Keep the same application
+    # session through a rekey on a single surviving old relay, then replace it.
+    for protocol in ("tcp", "udp"):
+        with network(
+            candidate,
+            protocol,
+            protocol,
+            via="relays",
+            short="entry",
+            programs={"a": previous, "b": previous},
+        ) as (lab, target):
+            for node in (lab.entry, lab.exit):
+                result = subprocess.run(
+                    [previous, "check", node.path],
+                    capture_output=True,
+                    timeout=5,
+                    check=False,
+                )
+                check(
+                    result.returncode == 1, "PSK-only baseline accepted device config"
+                )
+            rotate(lab, target)
+        print(protocol, "device rekey and relay upgrade passed")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("baseline", type=Path)
@@ -112,6 +143,11 @@ def main():
         "--signed-pool",
         action="store_true",
         help="also exercise signed subscriptions, mixed relays and stored state",
+    )
+    parser.add_argument(
+        "--device",
+        action="store_true",
+        help="check a PSK-only baseline against device endpoints and through older relays",
     )
     args = parser.parse_args()
     previous = args.baseline.resolve(strict=True)
@@ -128,6 +164,8 @@ def main():
             scenario(previous, candidate, protocol, side)
             if args.signed_pool:
                 signed_pool(previous, candidate, protocol, side)
+    if args.device:
+        device_upgrade(previous, candidate)
 
 
 if __name__ == "__main__":

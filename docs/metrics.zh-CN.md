@@ -108,6 +108,25 @@ flayer_backend_active{role="exit",service_id="7",slot="2"} 1
 flayer_rate_send_bytes_per_second{role="exit",service_id="7"} 65536
 ```
 
+## 端点会话密钥
+
+格式版本 1 可选的 `session_keys` 对象只包含固定状态名称和数值，不含公钥、私钥或文件路径。
+旧快照缺少它仍能解析。对运行中的端点发 `SIGUSR1`，或对已注册服务执行 `flayer service metrics 名称`。
+
+| JSON | 含义 |
+| --- | --- |
+| `mode`、`state` | `psk` 仅有 `static`。`device` 的状态为等待配对 `pending`、已配对 `active`、轮换中 `rotating` 或已撤销 `revoked`。线路是否可用需单独查看 |
+| `generation`、`rotations` | 当前进程安装密钥的次数、同一对端实例下的轮换次数。对端重启可能只增加前者。PSK 均为零 |
+| `rekey_seconds` | 等待时为本机配置，配对后取双方较短的周期。PSK 和已撤销状态不输出 |
+| `expirations` | 轮换宽限期结束后当前密钥失效的次数 |
+| `handshake_retries`、`handshake_failures` | 重新发送整组握手记录的次数、超时或握手失败次数。未按路径副本数重复计算 |
+| `paths[].tx_handshake_bytes`、`paths[].rx_handshake_bytes` | 每条线路的握手收发字节，含重试和封装，已计入对应收发总量 |
+
+Prometheus 的 `flayer_session_keys_device` 在设备模式为 1，预共享模式为 0。
+`flayer_session_keys_state` 用 0、1、2、3、4 分别表示 static、pending、active、rotating、revoked。
+代数和周期为当前值。计数器以 `_total` 结尾，进程重启归零，如 `flayer_path_tx_handshake_bytes_total`
+和 `flayer_path_rx_handshake_bytes_total`。详见[会话密钥的生命周期](device.zh-CN.md)。
+
 ## 输入和错误处理
 
 - 每份报告以 `snapshot version=1 role=…` 开始，以带换行符的 `summary` 行结束。

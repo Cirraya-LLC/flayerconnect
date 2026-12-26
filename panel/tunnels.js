@@ -114,6 +114,12 @@ function tunnelEditor() {
     put("t-first-detail", first.join("\n"));
     put("t-policy-note", policyNotes[t("policy").value]);
     const clear = t("cipher").value === "none";
+    const device = t("auth").value === "device";
+    t("cipher").querySelector('[value="none"]').disabled = device;
+    t("auth").querySelector('[value="device"]').disabled = clear;
+    t("rekey").disabled = !device;
+    hidden("t-rekey-field", !device);
+    hidden("t-key-note", !device);
     t("protection").classList.toggle("warn", clear);
     put(
       "t-protection",
@@ -301,6 +307,7 @@ function tunnelEditor() {
   };
   t("side").onchange = details;
   t("cipher").onchange = details;
+  t("auth").onchange = details;
   t("policy").onchange = details;
   t("target").oninput = details;
   t("listen").oninput = details;
@@ -310,6 +317,7 @@ function tunnelEditor() {
     put(
       "stored-summary",
       tr`${info.protocol.toUpperCase()}　${cipherLabels[info.cipher]}　${info.paths} 条线路` +
+        (info.auth === "device" ? tr`　设备身份 · 每 ${info.rekey} 秒轮换` : tr("　预共享密钥")) +
         (modes[info.policy] ? "　" + modes[info.policy] : ""),
     );
     byId("stored-location").value = info.directory;
@@ -382,7 +390,8 @@ function tunnelEditor() {
     task(async () => {
       const { sources, allowed, probe, idle } = options;
       const values = { probe, idle, paths: paths.map((p) => ({ ...p })) };
-      for (const key of ["protocol", "cipher", "pin"]) values[key] = t(key).value;
+      for (const key of ["protocol", "cipher", "auth", "pin"]) values[key] = t(key).value;
+      if (values.auth === "device") values.rekey = t("rekey").value;
       const first = { ...firstSettings, sources, allowed };
       for (const key of basic) first[key] = t(key).value.trim();
       if (t("numbered").checked || services.extras.length)
@@ -468,6 +477,7 @@ function tunnelEditor() {
       t("port").focus();
     },
     paint() {
+      hidden("t-key-options", model.hardware.device_tls !== "1");
       const aes = t("cipher").querySelector('[value="aes-256-gcm"]');
       aes.disabled = model.hardware.aes256gcm !== "1";
       aes.textContent = aes.disabled ? tr("AES-256-GCM（本机不支持）") : "AES-256-GCM";

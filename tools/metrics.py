@@ -37,6 +37,7 @@ RATE = "service send_kib_s source_kib_s waits dropped dropped_bytes source_overf
 BACKEND = "slot state cooldown_ms pending active connected failures timeouts skipped"
 UDP_BACKEND = "slot eligible active opened withdrawn"
 STATES = {"unknown": 0, "ready": 1, "cooldown": 2, "retry": 3, "probing": 4}
+KEY_STATES = {"static": 0, "pending": 1, "active": 2, "rotating": 3, "revoked": 4}
 FLAGS = {
     "idle_probe",
     "relay_exhausted",
@@ -55,6 +56,9 @@ GAUGES = (
     FLAGS
     | DECIMALS
     | {
+        "generation",
+        "rekey_seconds",
+        "device",
         "maps",
         "tcp",
         "udp",
@@ -145,6 +149,38 @@ def fields(row, schema, listeners=None, *, optional=()):
     return values
 
 
+def key_metrics(line):
+    # Only these fixed labels and counters are public. Never export identity
+    # material, paths on disk or arbitrary text from process output.
+    labels = {}
+    for token in line.split()[1:]:
+        name, _, text = token.partition("=")
+        if name in ("mode", "state"):
+            if name in labels:
+                raise Invalid
+            labels[name] = text
+    state = labels.get("state")
+    if state not in KEY_STATES or labels.get("mode") != (
+        "psk" if state == "static" else "device"
+    ):
+        raise Invalid
+    required = "generation rotations"
+    if state != "static":
+        required += " expirations handshake_retries handshake_failures"
+        if state != "revoked":
+            required += " rekey_seconds"
+    counters = fields(line, required)
+    generation = counters["generation"]
+    if (
+        (state == "static" and generation)
+        or (state in ("active", "rotating") and not generation)
+        or counters["rotations"] > max(0, generation - 1)
+        or not 5 <= counters.get("rekey_seconds", 5) <= 86400
+    ):
+        raise Invalid
+    return {**labels, **counters}
+
+
 def service_metrics(report, details):
     role = report["role"]
     direct = role == "forward"
@@ -154,6 +190,11 @@ def service_metrics(report, details):
     details.seek(0)
     for raw in details:
         line = raw.decode("ascii", errors="replace")
+        if line.startswith("session_keys "):
+            if role not in ("entry", "exit") or "session_keys" in report:
+                raise Invalid
+            report["session_keys"] = key_metrics(line)
+            continue
         if line.startswith("transport "):
             if role not in ("entry", "exit") or "transport" in report:
                 raise Invalid
@@ -266,11 +307,14 @@ def decode(header, rows, summary, details):
         if not health.startswith("health ") or not traffic.startswith("traffic "):
             raise Invalid
         path = fields(health, HEALTH)
-        usage = fields(traffic, TRAFFIC, optional=("tx_fragments",))
-        if paths and ("tx_fragments" in usage) != (
-            "tx_fragments" in next(iter(paths.values()))
-        ):
+        extra = ("tx_fragments", "tx_handshake_bytes", "rx_handshake_bytes")
+        usage = fields(traffic, TRAFFIC, optional=extra)
+        if ("tx_handshake_bytes" in usage) != ("rx_handshake_bytes" in usage):
             raise Invalid
+        if paths:
+            first = next(iter(paths.values()))
+            if any((key in usage) != (key in first) for key in extra):
+                raise Invalid
         slot = path["id"]
         if slot != usage["id"] or not 1 <= slot <= MAX_PATHS or slot in paths:
             raise Invalid
@@ -314,6 +358,7 @@ def read_report(stream, size=None):
                 b"health",
                 b"traffic",
                 b"transport ",
+                b"session_keys ",
                 b"summary",
                 b"backend",
                 b"udp-backend",
@@ -332,7 +377,7 @@ def read_report(stream, size=None):
                 if len(rows) >= 2 * MAX_PATHS:
                     raise Invalid
                 rows.append(line)
-            elif tag in ("rate", "backend", "udp-backend", "transport"):
+            elif tag in ("rate", "backend", "udp-backend", "transport", "session_keys"):
                 # Retain at most the input window as bytes. Parse service rows
                 # only for the final committed report, never for a torn tail.
                 details.write(raw)
@@ -368,8 +413,13 @@ def prometheus(report):
         "listener_index": "listener_index",
         "slot": "slot",
     }
+    keys = report.get("session_keys", {}).copy()
+    if keys:
+        keys["device"] = int(keys.pop("mode") == "device")
+        keys["state"] = KEY_STATES[keys["state"]]
     for prefix, rows in (
         ("", [report["summary"]]),
+        ("session_keys_", [keys] if keys else []),
         ("transport_", [report["transport"]] if "transport" in report else []),
         ("path_", report["paths"]),
         ("backend_", report.get("backends")),

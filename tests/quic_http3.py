@@ -4,10 +4,10 @@ Requires aioquic. The endpoint certificate is ephemeral, is trusted only by
 this client and has a subjectAltName for the test origin.
 """
 
+import argparse
 import asyncio
 import datetime
 import os
-import sys
 import tempfile
 
 from aioquic.asyncio import QuicConnectionProtocol, connect, serve
@@ -19,6 +19,7 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
+from device_tools import DeviceLab
 from integration import LOCAL, Lab, check
 
 
@@ -104,6 +105,9 @@ class Http(QuicConnectionProtocol):
 
 async def exchange(lab, size):
     server_cfg, client_cfg = endpoints(size)
+    device = isinstance(lab, DeviceLab)
+    if device:
+        server_cfg.idle_timeout = client_cfg.idle_timeout = 18
     server = await serve(
         LOCAL, lab.origin, configuration=server_cfg, create_protocol=Http
     )
@@ -113,16 +117,21 @@ async def exchange(lab, size):
         ) as client:
             await client.exercise()
             # Keep both HTTP/3 requests on the very same QUIC connection.
+            if device:
+                await asyncio.to_thread(lab.checkpoint)
             await asyncio.to_thread(lab.a.stop, crash=True)
             await asyncio.to_thread(lab.entry.wait, "path-down id=1")
+            if device:
+                await asyncio.to_thread(lab.wait_rotation)
             await client.exercise()
     finally:
         server.close()
 
 
-def scenario(binary, mtu, size):
+def scenario(binary, mtu, size, device=False):
     with tempfile.TemporaryDirectory() as root:
-        lab = Lab(root, "udp", binary)
+        lab_type = DeviceLab if device else Lab
+        lab = lab_type(root, "udp", binary)
         try:
             options = f"path-mtu {mtu}"
             lab.start(
@@ -145,11 +154,20 @@ def scenario(binary, mtu, size):
                 )
             print(
                 f"HTTP/3 echoed both requests intact, path-mtu={mtu}, QUIC datagram size={size}"
+                + (", device keys rotated" if device else "")
             )
         finally:
             lab.cleanup(False)
 
 
 if __name__ == "__main__":
-    scenario(sys.argv[1], 1280, 1200)
-    scenario(sys.argv[1], 576, 1452)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary")
+    parser.add_argument(
+        "--device",
+        action="store_true",
+        help="rotate pinned device sessions between requests",
+    )
+    args = parser.parse_args()
+    scenario(args.binary, 1280, 1200, args.device)
+    scenario(args.binary, 576, 1452, args.device)

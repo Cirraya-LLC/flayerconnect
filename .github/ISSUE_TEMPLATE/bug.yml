@@ -4,7 +4,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        For sensitive reports, follow the [security policy](https://github.com/Cirraya/flayerconnect/blob/main/SECURITY.md).
+        For sensitive reports, follow the [security policy](https://github.com/Cirraya-LLC/flayerconnect/blob/main/SECURITY.md).
         Omit private addresses, console URLs, keys, captures and raw logs.
         English and Simplified Chinese are welcome.
   - type: input

@@ -11,9 +11,9 @@
 
 namespace flayer {
 Forwarder::Forwarder(Loop& io, const Config& cfg)
-    : io_(io), cfg_(cfg), quotas_(cfg.quotas),
-      codec_(cfg.key, cfg.protocol, cfg.role, cfg.numbered(), cfg.cipher), timer_(io) {
-    enabled_ = cfg_.eligible();
+    : io_(io), cfg_(cfg), quotas_(cfg.quotas), keys_(std::make_unique<SessionKeys>(cfg, local_)),
+      timer_(io), key_timer_(io) {
+    enabled_ = cfg_.device_revoked() ? 0 : cfg_.eligible();
     rates_.configure(cfg_, Clock::now());
     const auto assigned = cfg_.ip_pool ? assigned_paths(cfg_.links) : cfg_.mask();
     for (auto& l : cfg_.links) {
@@ -58,8 +58,8 @@ Forwarder::Forwarder(Loop& io, const Config& cfg)
     next_interfaces_ = Clock::now() + Millis{1000};
     for (const auto& [id, address] : cfg_.services)
         ports_.try_emplace(id);
-    if (cfg_.permit)
-        apply_permit(read_permit());
+    if (cfg_.device_mode() && !cfg_.device_revoked())
+        schedule_keys(Clock::now() + Millis{2});
     timer_.expires_after(Millis{1});
     timer_.async_wait([this](Error ec) {
         if (!ec)
@@ -190,6 +190,13 @@ void Forwarder::refresh_addresses(Time now) {
     }
 }
 
+void Forwarder::start_services() {
+    remap(cfg_, [this] {
+        if (cfg_.permit && !cfg_.device_revoked())
+            apply_permit(read_permit());
+    });
+}
+
 void Forwarder::reconfigure(Config&& next) {
     if (cfg_.tcp_window != next.tcp_window || cfg_.path_mtu != next.path_mtu)
         throw std::runtime_error("tcp-window and path-mtu require a restart");
@@ -199,11 +206,11 @@ void Forwarder::reconfigure(Config&& next) {
         cfg_.ip_pool.has_value() != next.ip_pool.has_value() || cfg_.punches != next.punches ||
         cfg_.mesh_file != next.mesh_file || cfg_.numbered() != next.numbered() ||
         cfg_.interval != next.interval || cfg_.key != next.key || cfg_.permit != next.permit ||
+        cfg_.device_key != next.device_key || cfg_.rekey_seconds != next.rekey_seconds ||
         cfg_.mask() != next.mask())
         throw std::runtime_error("tunnel identity, probe-ms and path IDs require a restart");
-    if (Codec(next.key, next.protocol, next.role, next.numbered(), next.cipher).service_id() !=
-        codec_.service_id())
-        throw std::runtime_error("service key changed");
+    const auto fresh = random_epoch();
+    auto replacement = keys_->replacement(next, fresh);
     std::vector<Transport::Rebind> rebind(links_.size());
     std::optional<Mask> assigned;
     // Index-based timers, health and budget history belong to the original
@@ -234,14 +241,27 @@ void Forwarder::reconfigure(Config&& next) {
         std::iter_swap(next.links.begin() + static_cast<std::ptrdiff_t>(i), match);
     }
     Quotas quotas(next.quotas);
+    std::optional<Permit> grant;
     flush_usage();
-    remap(next);
+    remap(next, [&] {
+        if (replacement && next.permit && !next.device_revoked())
+            grant = verify_permit(next, replacement->service_id(), 0, PermitUse::install);
+    });
+    const bool reset = bool(replacement);
+    if (reset) {
+        apply(0);
+        clear_peer();
+        local_ = fresh;
+        keys_ = std::move(replacement);
+        schedule_keys(keys_->next_event());
+        permit_ = grant;
+    }
     quotas_ = std::move(quotas);
     for (std::size_t i = 0; i < paths_.size(); ++i) {
         const auto& link = next.links[i];
         if (rebind[i])
             rebind[i]();
-        change_link(i, link, rebind[i] ? next.eligible() : enabled_);
+        change_link(i, link, rebind[i] && !reset ? next.eligible() : enabled_);
         paths_[i].domain = link.path.domain;
         paths_[i].domains = link.path.domains;
         paths_[i].chain = link.path.chain;
@@ -264,10 +284,10 @@ void Forwarder::reconfigure(Config&& next) {
     cfg_ = std::move(next);
     rates_.configure(cfg_, Clock::now());
     refresh_quotas();
-    if (cfg_.ip_pool) {
-        const auto grant =
+    if (cfg_.ip_pool || reset) {
+        const auto allowed =
             permit_ ? (unix_seconds() < permit_->expires ? permit_->allowed : Mask{}) : cfg_.mask();
-        apply(cfg_.eligible() & grant);
+        apply(cfg_.eligible() & allowed);
     }
     std::erase_if(ports_, [this](const auto& port) { return !cfg_.services.contains(port.first); });
     for (const auto& [id, address] : cfg_.services)
@@ -279,6 +299,8 @@ void Forwarder::reconfigure(Config&& next) {
 }
 
 void Forwarder::apply(Mask enabled) {
+    if (cfg_.device_revoked())
+        enabled = 0;
     const Mask changed = enabled_ ^ enabled;
     if (changed)
         clear_early();
@@ -298,8 +320,10 @@ void Forwarder::apply(Mask enabled) {
 Permit Forwarder::read_permit() const {
     if (!cfg_.permit)
         throw std::runtime_error("no permit configured");
-    return verify_permit(*cfg_.permit, codec_.service_id(), cfg_.mask(),
-                         permit_ ? permit_->revision : 0, PermitUse::install);
+    if (cfg_.device_revoked())
+        throw std::runtime_error("device peer revoked");
+    return verify_permit(cfg_, keys_->service_id(), permit_ ? permit_->revision : 0,
+                         PermitUse::install);
 }
 
 void Forwarder::apply_permit(Permit next) {
@@ -517,11 +541,14 @@ bool Forwarder::room(std::size_t i, std::size_t size) {
 
 bool Forwarder::transmit(std::size_t i, const Frame& frame, std::span<const Byte> data, bool repair,
                          Priority priority) {
+    const auto* codec = keys_->sender();
+    if (!codec)
+        return false;
     const auto size = wire_bytes(overhead + data.size()) + links_[i]->extra();
     if (!room(i, size) || !claim(i, size, 0))
         return false;
     auto packet = buffers_.acquire(size - links_[i]->extra());
-    codec_.seal_into(paths_[i].id, frame, data, packet, cfg_.outer() == Protocol::tcp);
+    codec->seal_into(paths_[i].id, frame, data, packet, cfg_.outer() == Protocol::tcp);
     if (!links_[i]->send(std::move(packet), priority)) {
         if (auto* q = quotas_[paths_[i].id])
             q->refund(size);
@@ -551,6 +578,99 @@ bool Forwarder::transmit(std::size_t i, const Frame& frame, std::span<const Byte
     return true;
 }
 
+void Forwarder::clear_peer() {
+    clear_early();
+    forget_peer();
+    remote_.reset();
+    probe_peer_ = {};
+    peer_flags_ = notice_seen_ = notice_sent_ = 0;
+    peer_paused_ = 0;
+    pinned_through_ = ping_;
+    economical_ = busy_ = confirmed_ = standard_ = 0;
+    for (std::size_t i = 0; i < paths_.size(); ++i)
+        down(i);
+    next_probe_ = {};
+    warmup_probes_ = 4;
+}
+
+void Forwarder::installed(std::size_t i, const Epoch& prior) {
+    if (prior != Epoch{} && prior != keys_->peer()) {
+        clear_peer();
+        std::cout << "peer-restarted\n";
+    }
+    warmup_probes_ = 4;
+    next_probe_ = {};
+    std::cout << "device-session generation=" << keys_->generation() << '\n';
+    // On the exit this is also confirmation of the client's TLS Finished.
+    transmit(i, Frame{Kind::ping, local_, {}, 0, ping_, {}, {}});
+}
+
+void Forwarder::send_flight(Time now) {
+    const auto records = keys_->outgoing(now);
+    if (records.empty())
+        return;
+    const bool stream = cfg_.outer() == Protocol::tcp;
+    for (std::size_t i = 0; i < links_.size(); ++i) {
+        if (peer_paused_ & bit(paths_[i].id))
+            continue;
+        for (const auto& record : records) {
+            const auto bytes = wire_bytes(record.size());
+            const auto size = bytes + links_[i]->extra();
+            if (!room(i, size) || !claim(i, size, 0))
+                break;
+            auto packet = buffers_.acquire(bytes);
+            packet.resize(bytes);
+            if (stream) {
+                packet[0] = static_cast<Byte>(record.size() >> 8);
+                packet[1] = static_cast<Byte>(record.size());
+            }
+            std::ranges::copy(record, packet.data() + (stream ? 2 : 0));
+            if (!links_[i]->send(std::move(packet), Priority::interactive)) {
+                if (auto* quota = quotas_[paths_[i].id])
+                    quota->refund(size);
+                break;
+            }
+            usage_[i].tx += size;
+            usage_[i].handshake_tx += size;
+        }
+    }
+}
+
+void Forwarder::schedule_keys(Time due) {
+    if (key_wake_ == due)
+        return;
+    key_wake_ = due;
+    key_timer_.expires_at(due);
+    if (due == Time::max())
+        return;
+    key_timer_.async_wait([this, due](Error ec) {
+        if (!ec && key_wake_ == due) {
+            key_wake_ = Time::max();
+            key_tick();
+        }
+    });
+}
+
+void Forwarder::key_tick() {
+    check_expiry();
+    const auto now = Clock::now();
+    if (keys_->expired(now)) {
+        // A TCP path may still have encrypted records queued for the
+        // expired session. Drop those writes before allowing a new one.
+        const auto allowed = enabled_;
+        if (cfg_.outer() == Protocol::tcp)
+            apply(0);
+        local_ = random_epoch();
+        keys_->expire(local_);
+        clear_peer();
+        apply(allowed);
+        std::cout << "device-session-expired\n";
+    }
+    keys_->poll(now);
+    send_flight(now);
+    schedule_keys(keys_->next_event());
+}
+
 void Forwarder::heartbeat() {
     check_expiry();
     const auto now = Clock::now();
@@ -567,8 +687,8 @@ void Forwarder::heartbeat() {
     }
     // An open shell or an idle UDP mapping need not keep sending probes
     // at the busy rate. Never sleep through queued traffic or a handshake.
-    const bool idle = cfg_.idle_interval > cfg_.interval && !warmup_probes_ && !suspect_ &&
-                      (!has_flows() || (now >= quiet_after_ && can_idle()));
+    const bool idle = keys_->sender() && cfg_.idle_interval > cfg_.interval && !warmup_probes_ &&
+                      !suspect_ && (!has_flows() || (now >= quiet_after_ && can_idle()));
     if (idle_ != idle) {
         idle_ = idle;
         std::cout << "probe-mode " << (idle ? "idle" : "active")
@@ -669,6 +789,8 @@ void Forwarder::probe(Time now) {
             !room(i, wire_bytes(overhead) + links_[i]->extra()))
             continue;
         links_[i]->maintain(now);
+        if (!keys_->sender())
+            continue;
         auto& u = usage_[i];
         const auto b = bit(paths_[i].id);
         if (cfg_.outer() == Protocol::tcp && Kernel::active())
@@ -698,7 +820,7 @@ void Forwarder::probe(Time now) {
     }
 }
 
-bool Forwarder::incoming(std::size_t i, std::span<const Byte> packet) {
+Reception Forwarder::incoming(std::size_t i, std::span<const Byte> packet) {
     check_expiry();
     auto& path = paths_[i];
     const auto size = wire_bytes(packet.size()) + links_[i]->extra();
@@ -706,12 +828,35 @@ bool Forwarder::incoming(std::size_t i, std::span<const Byte> packet) {
     if (!cfg_.links[i].available || !(enabled_ & ~paused_ & ~unavailable_devices_ & bit(path.id)) ||
         !claim(i, 0, size)) {
         ++rejected_;
-        return false;
+        return Reception::rejected;
     }
-    auto f = codec_.open(path.id, packet);
+    const auto generation = keys_->generation();
+    const auto prior = keys_->peer();
+    const auto now = Clock::now();
+    if (cfg_.device_mode() && SessionKeys::control(packet)) {
+        usage_[i].handshake_rx += size;
+        if (!keys_->accept(packet, now)) {
+            schedule_keys(keys_->next_event());
+            ++invalid_;
+            return Reception::rejected;
+        }
+        if (keys_->generation() != generation)
+            installed(i, prior);
+        send_flight(now);
+        schedule_keys(keys_->next_event());
+        return Reception::authenticated;
+    }
+    auto f = keys_->open(path.id, packet, now);
     if (!f) {
         ++invalid_;
-        return false;
+        // A surviving peer can send a probe on the previous key before it
+        // learns that we restarted. Wait briefly for a handshake without
+        // refreshing transport liveness or a UDP rendezvous lease.
+        return cfg_.device_mode() && !keys_->sender() ? Reception::before_key : Reception::rejected;
+    }
+    if (keys_->generation() != generation) {
+        installed(i, prior);
+        schedule_keys(keys_->next_event());
     }
     const bool changed = remote_ && *remote_ != f->source;
     if (f->kind == Kind::ping) {
@@ -719,38 +864,37 @@ bool Forwarder::incoming(std::size_t i, std::span<const Byte> packet) {
             wake_probes();
         // An old ping can be replayed. Never replace a peer on this evidence.
         if (changed)
-            return true;
+            return Reception::authenticated;
         // Only the peer's own authenticated ping advertises capabilities.
         // A pong echoes our flags, including when sent by an older endpoint.
         const bool learned = remote_ && !peer_capabilities_known();
         probe_peer_ = f->source;
         peer_flags_ = f->serial & (pause_support | transport_support);
         transmit(i, Frame{Kind::pong, local_, f->source, 0, f->serial, {}, {}});
-        if (learned && any_live())
+        if (learned && remote_ && any_live())
             path_ready(*remote_);
-        return true;
+        return Reception::authenticated;
     }
     if (f->destination != local_) {
         ++rejected_;
-        return true;
+        return Reception::authenticated;
     }
     if (f->kind == Kind::pause) {
         if (!remote_ || changed || f->serial <= notice_seen_ || (f->policy.allowed & ~cfg_.mask()))
-            return true;
+            return Reception::authenticated;
         notice_seen_ = f->serial;
         peer_pause(f->policy.allowed, Clock::now());
-        return true;
+        return Reception::authenticated;
     }
     if (f->kind == Kind::pong) {
         if (usage_[i].exhausted || (peer_paused_ & bit(path.id)))
-            return true;
+            return Reception::authenticated;
         // Only a response to a probe issued after all paths went down can
         // replace the paired epoch. The local epoch and probe sequence stay
         // unique for the life of this process, including across peer restarts.
         if (changed && (f->serial <= pinned_through_ || any_live()))
-            return true;
+            return Reception::authenticated;
         const bool live = path.live;
-        const auto now = Clock::now();
         if (health_[i].reply(path, now, f->serial)) {
             if ((overdue_ & bit(path.id)) && !health_[i].overdue(path, now))
                 overdue_ &= ~bit(path.id);
@@ -777,22 +921,22 @@ bool Forwarder::incoming(std::size_t i, std::span<const Byte> packet) {
                 path_ready(*remote_);
             }
         }
-        return true;
+        return Reception::authenticated;
     }
     // A process restart changes the epoch. Old application frames must never
     // create a new target connection after either endpoint has restarted.
     if (changed || (f->policy.allowed & ~cfg_.mask())) {
         ++rejected_;
-        return true;
+        return Reception::authenticated;
     }
     // Only UDP payloads at the exit may wait for the first return path.
     // The datagram handler accounts for their serials before queuing them.
     if (!remote_ && (entry() || cfg_.protocol != Protocol::udp || f->kind == Kind::receipt)) {
         ++rejected_;
-        return true;
+        return Reception::authenticated;
     }
     receive(std::move(*f), path.id);
-    return true;
+    return Reception::authenticated;
 }
 
 bool Forwarder::select(Route& flow, Time now, Trigger trigger) {
@@ -1036,6 +1180,7 @@ void Forwarder::report_route(const Route& r, const Address& client) const {
 
 void Forwarder::report() const {
     report_flows();
+    keys_->report(std::cout);
     std::cout << "transport peer_transport="
               << (peer_v2()                   ? 2
                   : peer_capabilities_known() ? 1
@@ -1089,8 +1234,10 @@ void Forwarder::report() const {
                   << " rx_bytes=" << usage.rx << " exhausted=" << usage.exhausted
                   << " quota_blocked=" << bool(paused_ & bit(path.id))
                   << " peer_blocked=" << bool(peer_paused_ & bit(path.id))
-                  << " tx_probe_bytes=" << usage.probes
-                  << " tx_flow_bytes=" << usage.tx - usage.probes - usage.controls
+                  << " tx_probe_bytes=" << usage.probes << " tx_flow_bytes="
+                  << usage.tx - usage.probes - usage.controls - usage.handshake_tx
+                  << " tx_handshake_bytes=" << usage.handshake_tx
+                  << " rx_handshake_bytes=" << usage.handshake_rx
                   << " tx_punch_bytes=" << usage.controls << " rx_punch_bytes=" << usage.control_rx
                   << " tx_payload_bytes=" << usage.payload << " tx_fragments=" << usage.fragments
                   << " feedback_bytes=" << usage.feedback_bytes

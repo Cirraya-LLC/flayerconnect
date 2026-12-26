@@ -123,6 +123,51 @@ def examples(command, root):
     ):
         run(command, data=bad, code=1)
 
+    keys = (
+        b"session_keys mode=device state=rotating generation=4 rotations=2 expirations=1 "
+        b"rekey_seconds=45 handshake_retries=3 handshake_failures=1 peer=private-test\n"
+    )
+    handshake = b"tx_handshake_bytes=1400 rx_handshake_bytes=1550 "
+    sample = (
+        HEADER + keys + PAIR.replace(b"tx_bytes=", handshake + b"tx_bytes=") + SUMMARY
+    )
+    session = json.loads(run(command, data=sample))["session_keys"]
+    check(
+        session
+        == {
+            "mode": "device",
+            "state": "rotating",
+            "generation": 4,
+            "rotations": 2,
+            "expirations": 1,
+            "rekey_seconds": 45,
+            "handshake_retries": 3,
+            "handshake_failures": 1,
+        },
+        "wrong device session or private field exported",
+    )
+    text = run(command, "--format", "prometheus", data=sample)
+    for metric in (
+        "# TYPE flayer_session_keys_state gauge",
+        'flayer_session_keys_device{role="entry"} 1',
+        'flayer_session_keys_state{role="entry"} 3',
+        'flayer_session_keys_rekey_seconds{role="entry"} 45',
+        'flayer_session_keys_rotations_total{role="entry"} 2',
+        'flayer_session_keys_expirations_total{role="entry"} 1',
+        'flayer_path_tx_handshake_bytes_total{role="entry",path_id="1"} 1400',
+    ):
+        check(metric in text.splitlines(), "missing session key metric")
+    for bad in (
+        sample.replace(keys, keys * 2),
+        sample.replace(b"rotating", b"other"),
+        sample.replace(b"device", b"psk"),
+        sample.replace(b"rotations=2", b"rotations=4"),
+        sample.replace(b"generation=4", b"generation=4 generation=1"),
+        sample.replace(b"rekey_seconds=45", b"rekey_seconds=4"),
+        sample.replace(b"rx_handshake_bytes=1550", b""),
+    ):
+        run(command, data=bad, code=1)
+
     second = PAIR.replace(b"id=1", b"id=32").replace(
         b"peer_blocked=0", b"peer_blocked=1"
     )
@@ -430,6 +475,12 @@ def native(binary, command, root):
         )
         check(periodic["paths"][0]["tx_bytes"] == sample["tx_bytes"], "wrong traffic")
         check(periodic["transport"]["peer_transport"] == 2, "wrong peer capability")
+        check(
+            periodic["session_keys"]
+            == {"mode": "psk", "state": "static", "generation": 0, "rotations": 0}
+            and all(not p["tx_handshake_bytes"] for p in periodic["paths"]),
+            "PSK session unexpectedly used automatic exchange",
+        )
         check(
             sum(p["tx_fragments"] for p in periodic["paths"]) == 2,
             "wrong fragment count",

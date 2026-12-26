@@ -1,6 +1,7 @@
 """Drive the terminal menu through pipes, a PTY, and real loopback sockets."""
 
 import contextlib
+import json
 import os
 import select
 import signal
@@ -302,6 +303,62 @@ def demo(binary):
         ui.wait("8 次往返校验通过")
         ui.wait("后端连接 1 条")
         ui.finish()
+
+
+def device_tunnel(binary, root):
+    info = json.loads(subprocess.check_output([binary, "version", "--json"]))
+    if not info["device_tls"]:
+        return
+    with contextlib.ExitStack() as stack:
+        app, target = ports()
+        ui = Menu(stack, binary, "--sessions", root)
+        ui.wait("选择 [8]")
+        ui.send(8, app, target, "", 1, 3, "4", "91", "", "", "配对测试", "")
+        ui.wait("请输入 5 到 86400 之间的整数")
+        ui.wait("设备身份 · TLS 1.3")
+        ui.wait("已通过探测")
+        ui.send(3)
+        ui.wait("设备身份  已配对")
+        ui.wait("每 91 秒轮换")
+        ui.send(0, 0, "y")
+        ui.finish()
+        folder = root / "tunnels" / "配对测试"
+        for side in ("entry", "exit"):
+            config = (folder / side / "flayer.local.conf").read_text()
+            check(
+                "device-key device.key" in config and "rekey-seconds 91" in config,
+                "device menu",
+            )
+            check(
+                not (folder / side / "tunnel.key").exists(),
+                "device generated static key",
+            )
+
+
+def device_protection(binary, root):
+    if not json.loads(subprocess.check_output([binary, "version", "--json"]))[
+        "device_tls"
+    ]:
+        return
+    with contextlib.ExitStack() as stack:
+        bundle = root / "device-gateways"
+        ui = Menu(stack, binary, "--sessions", root)
+        ui.send(5, "n", 18080, "", 8080, 4, 79, 4, 1, 3, 24101, bundle, "y", "n", 0)
+        ui.wait("设备身份 · TLS 1.3")
+        ui.wait("可选项为")
+        ui.wait("已创建")
+        ui.finish()
+        configs = list(bundle.glob("*/flayer.local.conf"))
+        check(len(configs) == 6, "device gateway set incomplete")
+        for path in configs:
+            config = path.read_text()
+            check(
+                "rekey-seconds 79" in config and "device-key " in config, "gateway keys"
+            )
+            check(
+                "cipher none" not in config and "key-file " not in config,
+                "gateway fallback",
+            )
 
 
 def tunnels(binary, root):
@@ -625,5 +682,7 @@ if __name__ == "__main__":
         print("gateway failure and live edits OK")
         wizard(binary, base)
         tunnels(binary, base)
+        device_tunnel(binary, base / "devices")
+        device_protection(binary, base / "devices")
         interactive(binary, base)
         print("wizard and terminal startup OK")

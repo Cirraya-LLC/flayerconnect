@@ -9,23 +9,74 @@ formats. Single-host `role forward` sends the original application protocol.
 
 ## Trust and compatibility
 
-Both endpoints hold the same 32 raw key bytes `K`. A fixed relay can forward
-records without this key. Anyone who knows `K` can create records for either
-direction and recover recorded ciphertext. There is no forward secrecy. Peer
-addresses, sizes and timing remain observable. Applications must protect
-their own connections to the entry and from the exit to the target.
+Both endpoints use the same 32-byte record key `K` at a given generation.
+Fixed relays can forward records without that key. Anyone with `K` can
+produce records in either direction and read captures from that generation.
+Addresses, sizes and timing are visible. Applications must protect their
+own connections to the entry and from the exit to the target.
+
+- With `key-file`, `K` is a long-lived pre-shared secret. This mode has no
+  forward secrecy. The permit ID is lowercase hex BLAKE2b-128 over `K`.
+- With [device pairing](device.md), `K` comes from a fresh TLS 1.3 exporter.
+  The permit ID is lowercase hex BLAKE2b-128 over `FLPAIR01` followed by the
+  raw entry and exit public keys in that order. Rotation keeps this ID.
 
 The entry applies source rules. The exit trusts the authenticated policy and
-looks up a locally configured target by service number. The record contains
-no client identity or arbitrary target address. The local key fingerprint
-(`service_id()`, lowercase hex of BLAKE2b-128 over `K`) is separate from
-this service number.
+looks up a locally configured target by service number. This number is
+independent of the permit ID. Records carry no application user identity or
+arbitrary target address. Configure complementary roles and matching key
+mode, cipher, application and transport protocols, service numbering and path
+IDs. A peer must support each enabled mode and frame kind. The codec never
+retries a different cipher or key mode.
 
-Configure matching keys, cipher, application protocol, service numbering and
-path IDs in advance. Use complementary roles. The codec never negotiates or
-retries another suite. Changing the key, cipher or numbering scheme requires
-restarting the endpoints. A peer must understand each enabled mode and frame
-kind, even when both use the same record version.
+## Device handshake in 0.3
+
+The [session state machine](../src/session_keys.cpp) uses a separate control
+record inside the same TCP length prefix or UDP datagram as a data record.
+In device mode the first eight bytes `FLY3KEX1` are reserved for control.
+The control header is 68 bytes. Integers spanning multiple bytes are big-endian.
+
+| Offset | Size | Meaning |
+| ---: | ---: | --- |
+| 0 | 8 | ASCII `FLY3KEX1` |
+| 8 | 1 | 1 entry hello, 2 exit response, 3 entry finish, 4 unpaired exit request |
+| 9 | 4 | Application and transport (1 UDP, 2 TCP), cipher number (1–3), numbered services (0 or 1) |
+| 13 | 4 | Sender's configured rotation interval, 5–86400 seconds |
+| 17 | 1 | Zero-based fragment index |
+| 18 | 2 | Length of this complete TLS flight, at most 8192 bytes |
+| 20 | 16 | Round ID, an eight-byte entry counter and eight random bytes. Zero for a request |
+| 36 | 16 | Nonzero sender process epoch |
+| 52 | 16 | Receiver epoch. Zero for hello and request |
+
+Append up to 320 bytes at offset `320 * index` in the flight and a detached
+64-byte Ed25519 signature. Sign the header, fragment and intended receiver's
+raw 32-byte public key. Omit this public key on the wire. All fragments
+except the last carry 320 bytes. A request has index and length zero and
+carries only its header and signature. Check length, settings, role, epochs
+and signature before reassembly. Only one exchange is pending per pair.
+A whole flight can be retransmitted over any eligible path. Duplicate
+fragments do not advance TLS. One exchange times out after ten seconds.
+
+[OpenSSL](../src/device_tls.cpp) runs a full TLS 1.3 handshake using X25519
+and mutual authentication with pinned Ed25519 public keys. The self-signed
+certificates carry the keys. Local pins determine trust, independently of
+system CA roots and host names. Tickets, early data and resumption are
+disabled. Use [RFC 8446 section 7.5](https://www.rfc-editor.org/rfc/rfc8446.html#section-7.5)
+with label `EXPERIMENTAL-FlayerConnect-v3`, length 32 and the following concatenation.
+
+```text
+settings[4] || entry_public[32] || exit_public[32] ||
+entry_epoch[16] || exit_epoch[16] || round_id[16] || u32be(minimum_interval)
+```
+
+Here `settings` is bytes 9–12 of the header. The exit installs the result
+after validating the client's final message, then sends an encrypted probe.
+The entry activates its candidate only on a valid record from the matching
+exit epoch. Subsequent data records keep the framing below. On a rotation
+with the same peer epoch, the previous key is receive-only for at most three
+seconds, bounded by its original expiry. A change of peer epoch resets
+application sessions. If rekeying fails, the active key expires 30 seconds
+after its scheduled rotation. No new flow may use an expired key.
 
 ## Framing
 

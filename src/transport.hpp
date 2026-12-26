@@ -43,9 +43,11 @@ private:
     std::uint64_t hits_ = 0, misses_ = 0;
 };
 
+enum class Reception : std::uint8_t { authenticated, before_key, rejected };
+
 struct Receiver {
     PacketPool& buffers;
-    std::function<bool(std::span<const Byte>)> incoming;
+    std::function<Reception(std::span<const Byte>)> incoming;
     std::function<void()> down;
     std::function<void()> start_probes;
     std::function<bool(std::size_t)> control_room;

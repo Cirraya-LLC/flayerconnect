@@ -6,6 +6,10 @@ def english(source):
 
 
 ENGLISH = {
+    "请选择设备身份或预共享密钥": "Choose device identity or a pre-shared key.",
+    "设备身份模式要求加密": "Device identity requires encryption.",
+    "密钥轮换仅适用于设备身份，间隔为 5 到 86400 秒": "Key rotation requires device identity and an interval of 5 to 86400 seconds.",
+    "设备配对已撤销，请改用命名节点管理": "The device pairing was revoked. Manage it as a named node.",
     # Route changes and diagnostics
     "业务确认超时": "delivery acknowledgment timed out",
     "收到对端的换路补发": "peer retransmitted on another path",

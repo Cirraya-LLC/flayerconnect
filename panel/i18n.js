@@ -65,6 +65,21 @@ function setupLanguage(redraw) {
 }
 
 const english = {
+  密钥管理: "Key management",
+  预共享密钥: "Pre-shared key",
+  "　预共享密钥": "　Pre-shared key",
+  "设备身份 · TLS 1.3": "Device identity · TLS 1.3",
+  "轮换间隔（秒）": "Rotation interval (seconds)",
+  "两端各用自己的私钥。部署时只交付对应端的目录。":
+    "Each endpoint has its own private key. Deploy only the corresponding directory to each endpoint.",
+  "　设备身份 · 每 {0} 秒轮换": "　Device identity · rotate every {0}s",
+  已启用新会话密钥: "New session key in use",
+  "会话密钥已过期，等待重新配对": "Session key expired. Waiting to reconnect.",
+  等待设备配对: "Waiting for device pairing",
+  "设备身份 · 已轮换 {0} 次": "Device identity · rotations {0}",
+  正在轮换会话密钥: "Rotating session key",
+  设备配对已撤销: "Device pairing revoked",
+  握手发送: "Handshake TX",
   // Window, forms and dialogs
   "FlayerConnect 配置": "FlayerConnect Settings",
   "正在连接本机控制台…": "Connecting to the local console…",

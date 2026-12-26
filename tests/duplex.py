@@ -10,6 +10,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from device_tools import DeviceLab
 from integration import LOCAL, Lab, check, expect_quiet, paced_wait
 
 BLOCK = 8192
@@ -18,7 +19,7 @@ CUTS = 6
 MODES = ("best", "duplicate", "adaptive", "stripe", "economy")
 
 
-def send(sock, tag, phase):
+def send(sock, tag, phase, device=False):
     digest = hashlib.sha256()
     for i in range(BLOCKS):
         # Synchronize the start of each 4 MiB phase, then keep writing while
@@ -28,7 +29,7 @@ def send(sock, tag, phase):
         data = (i.to_bytes(4, "big") + tag) * (BLOCK // 8)
         sock.sendall(data)
         digest.update(data)
-        paced_wait(0.00075)
+        paced_wait(0.002 if device else 0.00075)
     sock.shutdown(socket.SHUT_WR)
     return digest.digest()
 
@@ -44,6 +45,7 @@ def receive(sock):
 
 
 def exercise(lab, listener, mode, replace, metered):
+    device = isinstance(lab, DeviceLab)
     listener.bind((LOCAL, lab.origin))
     listener.listen(1)
     listener.settimeout(8)
@@ -74,13 +76,19 @@ def exercise(lab, listener, mode, replace, metered):
     ):
         origin.settimeout(8)
         sent = [
-            pool.submit(send, client, b"up  ", phase),
-            pool.submit(send, origin, b"down", phase),
+            pool.submit(send, client, b"up  ", phase, device),
+            pool.submit(send, origin, b"down", phase, device),
         ]
         received = [pool.submit(receive, origin), pool.submit(receive, client)]
         relays = [lab.a, lab.b]
         for step in range(CUTS):
             phase.wait()
+            # Both writers have sent 4 MiB at step 1. The last barrier still
+            # holds back 12 MiB in each direction until rekeying is confirmed.
+            if device and step == 1:
+                lab.checkpoint()
+            if device and step == CUTS - 2:
+                lab.wait_rotation()
             index, cycle = step % 2, step // 2
             time.sleep(0.09)
             if metered:
@@ -128,6 +136,7 @@ def exercise(lab, listener, mode, replace, metered):
     )
     print(
         f"{mode}: 32 MiB each way on one TCP session, both SHA-256 digests matched after {CUTS} {event}"
+        + (" and device key rotation" if device else "")
     )
 
 
@@ -135,6 +144,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("--mode", choices=MODES)
+    parser.add_argument(
+        "--device",
+        action="store_true",
+        help="rotate pinned device sessions during transfer",
+    )
     scenarios = parser.add_mutually_exclusive_group()
     scenarios.add_argument(
         "--quota",
@@ -152,7 +166,8 @@ def main():
             tempfile.TemporaryDirectory(prefix="flayer-duplex-") as root,
             socket.socket() as listener,
         ):
-            lab = Lab(root, "tcp", args.binary, extra=CUTS if args.replace else 0)
+            lab_type = DeviceLab if args.device else Lab
+            lab = lab_type(root, "tcp", args.binary, extra=CUTS if args.replace else 0)
             failed = True
             try:
                 exercise(lab, listener, mode, args.replace, args.quota)

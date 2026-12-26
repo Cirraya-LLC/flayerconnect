@@ -2,7 +2,7 @@
 
 Use a Git checkout with Python 3.10 or newer. The [build instructions](../README.md)
 cover the compiler and library dependencies. The commands below use version
-`0.2.0` as an example.
+`0.3.0` as an example.
 
 ## Prepare the candidate
 
@@ -17,7 +17,7 @@ cover the compiler and library dependencies. The commands below use version
 git status --short
 git rev-parse HEAD
 python3 tests/source_dist.py
-python3 tools/source_dist.py --expect-version 0.2.0 --output out/dist
+python3 tools/source_dist.py --expect-version 0.3.0 --output out/dist
 ```
 
 The packager reads the committed tree at `HEAD`. Staged edits, other working
@@ -39,8 +39,8 @@ can also recalculate the checksum. The following commands run from the repositor
 root on Linux. On macOS use `shasum -a 256 -c` in place of `sha256sum -c`.
 
 ```sh
-(cd out/dist && sha256sum -c flayerconnect-0.2.0.tar.gz.sha256)
-gzip -dc out/dist/flayerconnect-0.2.0.tar.gz | git get-tar-commit-id
+(cd out/dist && sha256sum -c flayerconnect-0.3.0.tar.gz.sha256)
+gzip -dc out/dist/flayerconnect-0.3.0.tar.gz | git get-tar-commit-id
 ```
 
 Check the displayed commit against the candidate. Extract the reviewed archive
@@ -48,8 +48,8 @@ into a temporary directory, then build, run the tests and verify the installatio
 
 ```sh
 work=$(mktemp -d)
-tar -xzf out/dist/flayerconnect-0.2.0.tar.gz -C "$work"
-src="$work/flayerconnect-0.2.0"
+tar -xzf out/dist/flayerconnect-0.3.0.tar.gz -C "$work"
+src="$work/flayerconnect-0.3.0"
 cmake -S "$src" -B "$work/build" -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build "$work/build" --parallel 2
 ctest --test-dir "$work/build" --parallel 1 --output-on-failure --no-tests=error
@@ -58,11 +58,20 @@ python3 "$src/tests/installed.py" "$work/install"
 ```
 
 The last command checks the version, console commands, installed assets and
-license files from an empty working directory. It starts no network listeners.
+license files from an empty working directory. It also checks the installed
+device tools and the English and Chinese pairing examples on a device-enabled
+build. It starts no network listeners.
 
 For transport changes, also run the [HTTP/3 interoperability test](transport.md#udp-services-and-http3)
 and record the [benchmark configuration and results](transport-bench.md). Run
 throughput tests separately from other tests that exercise loopback.
+
+For device builds, check both enabled and disabled configurations. Run the
+[device expiry, rotation and duplex checks](device.md#upgrade-and-verify) on
+the installed executable. Record OpenSSL versions and distinguish host
+loopback from physical links. Test a separate build with
+`-DFLAYER_DEVICE_TLS=OFF` to verify PSK compatibility and rejection of device
+profiles. Keep private deployment directories outside the source tree.
 
 ## Check upgrades and rollback
 
@@ -73,9 +82,14 @@ The test prints both SHA-256 digests and rejects identical binaries.
 
 ```sh
 python3 "$src/tests/upgrade.py" "$baseline" "$work/install/bin/flayer" --signed-pool
+# With a 0.2 PSK baseline and a device-enabled 0.3 candidate, append --device above.
 # When the baseline is 0.1, also check capability changes across a live peer restart.
 python3 "$src/tests/transport_limits.py" "$work/install/bin/flayer" --baseline "$baseline"
 ```
+
+A 0.2 baseline exercises PSK compatibility. Enable device mode only after
+upgrading both endpoints and updating any permits. A rollback from device
+mode requires restoring a matching PSK configuration at both ends.
 
 The test runs on loopback with disposable keys and a temporary quota file.
 It pairs the earlier entry with the candidate exit, then swaps their roles,
@@ -84,6 +98,12 @@ to plaintext or switching to numbered services in place. It replaces one
 relay with the candidate and stops the
 other relay. The same TCP connection or UDP mapping must keep working.
 Both builds must agree on the usage and read a limit updated by the candidate.
+
+For a PSK-only baseline, `--device` adds four tests. With the older build on
+either end, the UDP tunnel must stay unpaired. The baseline checker must
+reject device-mode entry and exit configurations. With both endpoints upgraded,
+older fixed relays must forward a complete rekey over TCP and UDP. Each
+application session must survive a relay failure and live relay replacement.
 
 The `--signed-pool` option adds four mixed-version subscription runs.
 They exercise a rejected rollback, a tampered feed, a temporary outage,

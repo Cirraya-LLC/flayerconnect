@@ -2,6 +2,8 @@
 
 [English](quickstart.md) · [编译 FlayerConnect](../README.zh-CN.md)
 
+本例使用默认的预共享密钥。两端各用独立私钥并自动轮换会话密钥时，按[设备配对步骤](device.zh-CN.md)操作。
+
 在项目根目录操作，准备好 `./build/flayer` 和 POSIX Shell 即可。运行隧道无需 Python
 或图形界面。没有 Python 时可按[原生编译说明](../README.zh-CN.md#编译)跳过测试依赖。三个端口都只使用本机回环地址 `127.0.0.1`。
 

@@ -2,7 +2,24 @@
 
 ## Unreleased
 
-The development version is 0.2.0. No release date has been set.
+The development version is 0.3.0. No release date has been set.
+
+### Device identity and key management in 0.3.0
+
+- [Device mode](docs/device.md) pairs two independently keyed endpoints.
+  Use `device-keygen`, `device-public` and `device-id`, or set `auth device`
+  in a `pair`, `protect` or `pool init` plan. Both endpoints must support it.
+  A full TLS 1.3 exchange derives a fresh traffic key at startup and on
+  rotation. Existing pre-shared key (PSK) configurations remain the default.
+- Revoke a peer locally with `peer-key revoked` and `SIGUSR2`. Replacing a
+  pin also drops existing flows. A scheduled rekey retains application
+  sockets. If it cannot finish within the grace period, the endpoints stop
+  using the expired key and require new flows.
+- The consoles can provision a device pair. Snapshots and [metrics](docs/metrics.md)
+  expose key state, successful rotations, expiry, retries and handshake bytes.
+- The default CLI build requires OpenSSL 3.0+. Use `-DFLAYER_DEVICE_TLS=OFF`
+  for a PSK-only CLI. The routing C API is unchanged. Update CMake consumers
+  with an explicit minor version to `find_package(FlayerRoute 0.3 CONFIG REQUIRED)`.
 
 ### Transport changes in 0.2.0
 

@@ -31,6 +31,17 @@ need additional privileges have dedicated opt-in checks described in the
 Linux guide. For a sanitizer build, use a new build directory with
 `-DCMAKE_BUILD_TYPE=Debug -DFLAYER_SANITIZE=ON`.
 
+## Choose how endpoints authenticate
+
+A standard pair shares a pre-shared key. To use [independent device keys](device.md),
+build with OpenSSL 3.0+ and verify `device_tls=1` in `flayer hardware`.
+Add `auth device` to the input for `flayer pair`, `flayer protect` or
+`flayer pool init`. Set `rekey-seconds` to a value from 5 to 86400 if the
+one-hour default does not fit. Each endpoint pins its peer. Validate the
+pair with `flayer device-id` on both directories before deployment.
+Existing PSK tunnels keep their original wire format. Device tunnels
+require both ends to upgrade and never fall back to a PSK.
+
 ## Configure the transport
 
 Upgraded endpoints enable adaptive TCP windows and UDP payloads up to 1500

@@ -125,12 +125,24 @@ Epoch random_epoch() {
 Codec::Codec(const std::filesystem::path& path, Protocol protocol, Role role, bool numbered,
              Cipher cipher)
     : protocol_(protocol), role_(role), numbered_(numbered), cipher_(cipher) {
+    read_key(path, key_.bytes);
+    initialize();
+}
+
+Codec::Codec(const Secret<32>& key, Protocol protocol, Role role, bool numbered, Cipher cipher)
+    : protocol_(protocol), role_(role), numbered_(numbered), cipher_(cipher) {
+    key_.bytes = key.bytes;
+    initialize();
+}
+
+void Codec::initialize() {
+    const auto role = role_;
+    const auto cipher = cipher_;
     if (role != Role::entry && role != Role::exit)
         throw Error("only tunnel endpoints can open a service key");
     if (cipher == Cipher::aes256gcm && !crypto_aead_aes256gcm_is_available())
         throw Error(
             "aes-256-gcm is unavailable on this host; select xchacha20-poly1305 on both endpoints");
-    read_key(path, key_.bytes);
     // The original XChaCha20 format remains byte-compatible. Opt-in modes
     // use different keys for each suite, service version, protocol, direction
     // and path. This also binds context for secretbox, which has no AD input.
@@ -139,7 +151,7 @@ Codec::Codec(const std::filesystem::path& path, Protocol protocol, Role role, bo
     keys_ = std::make_unique<DirectionKeys>();
     const auto derive = [&](Secret<32>& output, Role sender, PathId id) {
         std::uint64_t index = static_cast<Byte>(cipher);
-        for (const auto b : context(protocol, sender, id, numbered))
+        for (const auto b : context(protocol_, sender, id, numbered_))
             index = (index << 8) | b;
         if (crypto_kdf_derive_from_key(output.bytes.data(), output.bytes.size(), index, "FLCIPH01",
                                        key_.bytes.data()) != 0)
@@ -254,7 +266,10 @@ std::optional<Frame> Codec::open(PathId id, std::span<const Byte> packet) const 
     std::span<const Byte> bytes =
         cipher_ == Cipher::none ? body : std::span<const Byte>(plain.data(), body.size());
     Frame f;
-    f.kind = static_cast<Kind>(get<Byte>(bytes));
+    const auto kind = get<Byte>(bytes);
+    if (kind < static_cast<Byte>(Kind::ping) || kind > static_cast<Byte>(Kind::fragment))
+        return {};
+    f.kind = static_cast<Kind>(kind);
     for (auto* epoch : {&f.source, &f.destination}) {
         std::copy_n(bytes.begin(), epoch->size(), epoch->begin());
         bytes = bytes.subspan(epoch->size());
@@ -265,7 +280,10 @@ std::optional<Frame> Codec::open(PathId id, std::span<const Byte> packet) const 
         f.flow &= flow_mask;
     }
     f.serial = get<std::uint64_t>(bytes);
-    f.policy.mode = static_cast<Mode>(get<Byte>(bytes));
+    const auto mode = get<Byte>(bytes);
+    if (mode < static_cast<Byte>(Mode::best) || mode > static_cast<Byte>(Mode::cost))
+        return {};
+    f.policy.mode = static_cast<Mode>(mode);
     f.policy.allowed = get<Mask>(bytes);
     if (!valid(f, protocol_, id, numbered_, bytes))
         return {};

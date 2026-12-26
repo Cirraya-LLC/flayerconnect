@@ -91,6 +91,8 @@ EVENT = {
     "relay-budget-exhausted": "中继额度已用尽",
     "permit-expired": "许可已过期",
     "peer-restarted": "已和重启的对端配对",
+    "device-session": "已启用新会话密钥",
+    "device-session-expired": "会话密钥已过期，等待重新配对",
     "mesh-updated": "组网已更新",
     "pool-refresh": "开始检查订阅",
     "pool-updated": "订阅已更新",
@@ -362,6 +364,25 @@ def hop_name(n, value):
     return "业务端" if value == "exit" else safe(value)
 
 
+def session_key_info(n):
+    keys = n.get("session_keys", {})
+    if keys.get("mode") == "device":
+        status = {
+            "pending": "等待配对",
+            "active": "已配对",
+            "rotating": "正在轮换",
+            "revoked": "已撤销",
+        }
+        print(
+            f"设备身份  {status[keys['state']]}  代次 {keys['generation']}  已轮换 {keys['rotations']} 次"
+            + (
+                f"  每 {keys['rekey_seconds']} 秒轮换"
+                if "rekey_seconds" in keys
+                else ""
+            )
+        )
+
+
 def segment_info(n):
     if p := n.get("pool"):
         pool_info(p)
@@ -407,6 +428,7 @@ def topology(state):
     if not n["stamp"]:
         print("正在等待首次采样，请按回车刷新。")
         return
+    session_key_info(n)
     if p := n.get("pool"):
         pool_info(p)
     if n["protocol"] and n["transport"] != n["protocol"]:
@@ -768,7 +790,7 @@ def traffic(n):
                     f"  抖动 {p['jitter_ms']:.2f} ms  发送队列 {amount(p['queue_bytes'])}"
                 )
         print(
-            f"  探测 {amount(p['tx_probe_bytes'])}  登记 {amount(p['tx_punch_bytes'])}  业务封装 {amount(p['tx_flow_bytes'])}  载荷 {amount(p['tx_payload_bytes'])}"
+            f"  探测 {amount(p['tx_probe_bytes'])}  登记 {amount(p['tx_punch_bytes'])}  握手发送 {amount(p.get('tx_handshake_bytes', 0))}  业务封装 {amount(p['tx_flow_bytes'])}  载荷 {amount(p['tx_payload_bytes'])}"
         )
         if p.get("feedback_bytes") or p.get("repairs") or p.get("probes_saved"):
             print(
@@ -1343,12 +1365,13 @@ def run_tool(binary, *args):
     return result.stdout.strip()
 
 
-def choose_cipher(binary):
+def choose_cipher(binary, *, encrypted=False):
     report = run_tool(binary, "hardware").split()
     choices = {"1": DEFAULT_CIPHER, "2": "xsalsa20-poly1305"}
     if "aes256gcm=1" in report:
         choices["3"] = "aes-256-gcm"
-    choices["4"] = "none"
+    if not encrypted:
+        choices["4"] = "none"
     print("仅保护入口与出口之间的连接。两端需使用相同算法。")
     label = "   ".join(k + " " + CIPHERS[c] for k, c in choices.items())
     return choices[choice(label, choices, "1")]
@@ -1503,6 +1526,8 @@ def saved_tunnel(console):
     print(
         f"{name}   {info['protocol'].upper()}   {CIPHERS[info['cipher']]}   {info['paths']} 条线路"
     )
+    if info.get("auth") == "device":
+        print(f"设备身份 · TLS 1.3   每 {info['rekey']} 秒轮换")
     if info.get("policy") in MODE:
         print("选路策略  " + MODE[info["policy"]])
     print("私有目录  " + safe(info["directory"]))
@@ -1755,14 +1780,27 @@ def new_tunnel(console):
         )
     protocol = {"1": "tcp", "2": "udp"}[choice("1 TCP    2 UDP", list("12"), "1")]
     values["protocol"] = protocol
-    remote = choice("1 本机两端试用    2 两台机器部署", list("12"), "1") == "2"
+    if console.hardware.get("device_tls") == "1":
+        print("预共享密钥    1 本机两端试用    2 两台机器部署")
+        where = choice(
+            "设备身份      3 本机两端试用    4 两台机器部署", list("1234"), "1"
+        )
+        if where in ("3", "4"):
+            values["auth"] = "device"
+            values["rekey"] = integer("会话密钥轮换间隔，秒", 5, 86400, 3600)
+            print("两端各用自己的私钥。部署时只交付对应端的目录。")
+    else:
+        where = choice("1 本机两端试用    2 两台机器部署", list("12"), "1")
+    remote = where in ("2", "4")
     custom = yes(
         "设置加密方式和探测间隔？"
         if multiple
         else "设置加密方式、策略、来源和探测间隔？"
     )
     if custom:
-        values["cipher"] = choose_cipher(console.binary)
+        values["cipher"] = choose_cipher(
+            console.binary, encrypted=values.get("auth") == "device"
+        )
         if not multiple:
             values["policy"] = choose_policy(
                 "best", "adaptive", "duplicate", "stripe", "economy"
@@ -1798,6 +1836,8 @@ def new_tunnel(console):
     print(
         f"{name}   {protocol.upper()}   {CIPHERS[values['cipher']]}   {len(values['paths'])} 条线路"
     )
+    if values.get("auth") == "device":
+        print(f"设备身份 · TLS 1.3   每 {values['rekey']} 秒轮换")
     for row in services:
         show_service(row)
     print("隧道的范围是入口到出口。应用到入口、出口到目标沿用原协议。")
@@ -1832,6 +1872,29 @@ def new_tunnel(console):
         activate_tunnel(console, info, key, clear)
 
 
+def profile_protocol(binary, *, numbered):
+    tls = "device_tls=1" in run_tool(binary, "hardware").split()
+    if numbered:
+        options = {"1": "tcp", "2": "udp"}
+        label = "应用协议  1 TCP   2 UDP"
+        device = {"3": "tcp", "4": "udp"}
+        extra = "   3 TCP 设备身份   4 UDP 设备身份"
+    else:
+        options = {"tcp": "tcp", "udp": "udp"}
+        label = "业务协议 tcp / udp"
+        device = {"tcp-device": "tcp", "udp-device": "udp"}
+        extra = "，设备身份用 tcp-device / udp-device"
+    if tls:
+        options.update(device)
+        label += extra
+    selected = choice(label, options, next(iter(options)))
+    if selected not in device:
+        return options[selected], []
+    period = integer("会话密钥轮换间隔，秒", 5, 86400, 3600)
+    print("设备身份 · TLS 1.3。每端各用自己的私钥，只部署对应子目录。")
+    return options[selected], ["auth device", f"rekey-seconds {period}"]
+
+
 def protected_wizard(binary):
     print("\n创建两条独立的加密线路。客户端连接本机端口，两端常驻进程保留业务会话。")
     print("只在本机体验可直接用故障演示。此处将生成包含密钥的私有目录。")
@@ -1841,8 +1904,8 @@ def protected_wizard(binary):
     listen = integer("客户端连接的本地端口", 1, 65535)
     target = address("业务侧的目标 IP")
     dest = integer("业务侧的目标端口", 1, 65535)
-    proto = {"1": "tcp", "2": "udp"}[choice("应用协议  1 TCP   2 UDP", ("1", "2"), "1")]
-    cipher = choose_cipher(binary)
+    proto, credentials = profile_protocol(binary, numbered=True)
+    cipher = choose_cipher(binary, encrypted=bool(credentials))
     if cipher == "none" and not yes("两层流量都会明文传输，仍要关闭加密？"):
         return
     policy = choose_policy(
@@ -1853,6 +1916,7 @@ def protected_wizard(binary):
         f"access-ip {access}",
         f"origin-ip {origin}",
         f"protocol {proto}",
+        *credentials,
         f"cipher {cipher}",
         f"service 1 {LOCAL}:{listen} {endpoint(target, dest)}",
         f"rule 1 {LOCAL}/32 {mode} all",
@@ -1974,9 +2038,10 @@ def pool_label(label, default):
         print("请用 1 到 40 个英文字母、数字、短横线或下划线。")
 
 
-def initial_profile():
+def initial_profile(binary):
     group = pool_label("池名称", "home")
-    protocol = choice("业务协议 tcp / udp", ("tcp", "udp"), "tcp")
+    protocol, credentials = profile_protocol(binary, numbered=False)
+    authentication = "".join(line + "\n" for line in credentials)
     local = integer("客户应用要连的本地端口", 1, 65535, 10801)
     remote = address("从业务端访问的目标 IP")
     port = integer("目标端口", 1, 65535)
@@ -1988,7 +2053,7 @@ def initial_profile():
             break
         print("请使用 HTTPS 地址，不要包含登录信息。")
     return (
-        f"group {group}\nprotocol {protocol}\n"
+        f"group {group}\nprotocol {protocol}\n{authentication}"
         f"service {LOCAL}:{local} {endpoint(remote, port)}\n"
         f"rule {LOCAL}/32 {mode} all\nidle-probe-ms 10000\npool-source {feed}\n"
     )
@@ -2034,7 +2099,7 @@ def create_pool(binary):
     with tempfile.TemporaryDirectory(prefix="flayer-pool-") as work:
         if simple:
             profile = Path(work) / "profile"
-            profile.write_text(initial_profile(), encoding="utf-8")
+            profile.write_text(initial_profile(binary), encoding="utf-8")
             mesh = Path(work) / "graph"
             mesh.write_text(initial_mesh(), encoding="utf-8")
             print(safe_lines(mesh.read_text(encoding="utf-8")))

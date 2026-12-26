@@ -120,12 +120,14 @@ struct ServiceRate {
 struct Config {
     Role role{};
     KernelMode kernel = KernelMode::off;
-    Mask kernel_headers = 0;
     KernelMode xdp = KernelMode::off;
-    std::string xdp_device;
     Protocol protocol{};
     Cipher cipher = Cipher::xchacha20;
     std::optional<Protocol> transport;
+    PathId pinned_ip = 0;
+    Mask kernel_headers = 0;
+    Mask relay_paths = 0;
+    std::string xdp_device;
     // Endpoint-local transmit limits. The reliable-stream window is in
     // records. The path MTU includes outer IP and UDP headers.
     static constexpr std::size_t min_path_mtu = 576;
@@ -133,9 +135,7 @@ struct Config {
     std::size_t path_mtu = 1280;
     std::optional<Address> target_source;
     std::optional<Mask> ip_pool;
-    PathId pinned_ip = 0;
     std::map<PathId, PunchConfig> punches;
-    Mask relay_paths = 0;
     std::optional<std::uint64_t> relay_limit;
     Protocol outer() const { return transport.value_or(protocol); }
     std::filesystem::path mesh_file, identity;
@@ -149,6 +149,7 @@ struct Config {
     std::string self;
     std::shared_ptr<const Mesh> mesh;
     Mask standby_mask = 0;
+    unsigned rekey_seconds = 3600;
     DirectConfig direct;
     // Service 0 is reserved for the original, unnumbered single-port format.
     std::map<ServiceId, Endpoint> services;
@@ -172,6 +173,10 @@ struct Config {
     }
     bool overlaps_service(const Endpoint& base, unsigned slots) const;
     std::filesystem::path key;
+    std::filesystem::path device_key;
+    std::string peer_key;
+    bool device_mode() const { return !device_key.empty(); }
+    bool device_revoked() const { return device_mode() && peer_key == "revoked"; }
     std::optional<PermitFile> permit;
     Millis interval{250};
     Millis idle_interval{};

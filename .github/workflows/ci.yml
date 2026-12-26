@@ -48,7 +48,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends \
             g++ cmake ninja-build pkg-config libasio-dev libsodium-dev \
-            libcurl4-openssl-dev openssl clang-18 libbpf-dev iproute2
+            libcurl4-openssl-dev openssl libssl-dev clang-18 libbpf-dev iproute2
 
       - name: Install macOS dependencies
         if: runner.os == 'macOS'
@@ -60,6 +60,7 @@ jobs:
           echo "CMAKE_PREFIX_PATH=$(brew --prefix)" >> "$GITHUB_ENV"
           echo "PKG_CONFIG_PATH=$(brew --prefix curl)/lib/pkgconfig:$(brew --prefix)/lib/pkgconfig" >> "$GITHUB_ENV"
           echo "$(brew --prefix openssl@3)/bin" >> "$GITHUB_PATH"
+          echo "OPENSSL_ROOT_DIR=$(brew --prefix openssl@3)" >> "$GITHUB_ENV"
 
       - name: Verify source distribution and extract a clean tree
         run: |
@@ -87,7 +88,7 @@ jobs:
         run: |
           cmake -S "$RUNNER_TEMP/source" -B build -G Ninja \
             -DPython3_EXECUTABLE="$(command -v python3)" -DCMAKE_BUILD_TYPE=Debug \
-            -DFLAYER_SANITIZE=ON -DFLAYER_HTTPS=OFF -DFLAYER_BPF=OFF -DFLAYER_BATCH_UDP=OFF
+            -DFLAYER_SANITIZE=ON -DFLAYER_DEVICE_TLS=OFF -DFLAYER_HTTPS=OFF -DFLAYER_BPF=OFF -DFLAYER_BATCH_UDP=OFF
 
       - name: Build
         run: cmake --build build --parallel 2
@@ -122,6 +123,8 @@ jobs:
           "$RUNNER_TEMP/quic-env/bin/python" -m pip install --only-binary=:all: aioquic==1.10.0
           "$RUNNER_TEMP/quic-env/bin/python" -B "$RUNNER_TEMP/source/tests/quic_http3.py" \
             "$RUNNER_TEMP/install/bin/flayer"
+          "$RUNNER_TEMP/quic-env/bin/python" -B "$RUNNER_TEMP/source/tests/quic_http3.py" \
+            "$RUNNER_TEMP/install/bin/flayer" --device
 
       - name: Link the installed library from a standalone C project
         if: matrix.profile == 'release'

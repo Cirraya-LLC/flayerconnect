@@ -30,7 +30,7 @@ def sample(ui, name, condition):
     raise AssertionError(f"no expected sample for {name}")
 
 
-def wizard(root, app, service, src, dst, gate):
+def wizard(root, app, service, src, dst, gate, *, device=False):
     with ExitStack() as stack:
         menu = Menu(stack, BINARY, "--sessions", root / "saved")
         menu.send(
@@ -38,7 +38,7 @@ def wizard(root, app, service, src, dst, gate):
             3,
             1,
             "office",
-            "tcp",
+            *(("tcp-device", 73) if device else ("tcp",)),
             app,
             "",
             service,
@@ -328,6 +328,17 @@ def run():
         target.listen(1)
         service = target.getsockname()[1]
         app, src, dst, gate, source = reserve(5, 2, [service])
+        if "device_tls=1" in subprocess.check_output([BINARY, "hardware"], text=True):
+            key_root = root / "devices"
+            key_root.mkdir()
+            wizard(key_root, app, service, src, dst, gate, device=True)
+            for side in ("entry", "exit"):
+                node = key_root / "owner" / "v1" / side
+                cfg = (node / "flayer.local.conf").read_text()
+                check(
+                    "rekey-seconds 73" in cfg and "device-key " in cfg, "device profile"
+                )
+                check(not (node / "tunnel.key").exists(), "pool wizard generated PSK")
         wizard(root, app, service, src, dst, gate)
         late_registration(root)
         bundle(root, app, target)

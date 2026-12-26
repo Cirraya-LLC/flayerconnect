@@ -458,6 +458,22 @@ async function verify(demo, root) {
       await checkWidth(1280);
       await capture("tunnel");
       assert.equal(await page.inputValue("#t-cipher"), "xchacha20-poly1305");
+      const deviceKeys = await page.isVisible("#t-key-options");
+      if (deviceKeys) {
+        assert.equal(await page.inputValue("#t-auth"), "psk");
+        await page.selectOption("#t-auth", "device");
+        assert(await page.isEnabled("#t-rekey"));
+        assert(await page.isDisabled('#t-cipher option[value="none"]'));
+        await page.fill("#t-rekey", "4");
+        assert(!(await page.locator("#t-rekey").evaluate((el) => el.validity.valid)));
+        await page.fill("#t-rekey", "5");
+        await language("en");
+        await englishView();
+        assert.match(await page.innerText("#t-key-options"), /Rotation interval/);
+        await language("zh-CN");
+        await page.selectOption("#t-auth", "psk");
+        assert(await page.isDisabled("#t-rekey"));
+      }
       for (const width of widths) await checkWidth(width);
       await capture("tunnel-mobile");
       assert.match(await page.innerText("#t-selected"), /权重 1/);
@@ -591,6 +607,10 @@ async function verify(demo, root) {
         assert(!(await page.locator("#t-numbered").isChecked()));
         await page.locator("#t-numbered").check();
         await page.selectOption("#t-cipher", "xchacha20-poly1305");
+        if (deviceKeys) {
+          await page.selectOption("#t-auth", "device");
+          await page.fill("#t-rekey", "5");
+        }
         await page.keyboard.press("Control+Enter");
         await page.waitForSelector("#ip-options");
         await page.waitForFunction(() =>
@@ -712,6 +732,7 @@ async function verify(demo, root) {
         await click("打开…");
         await page.waitForSelector("#stored-role");
         assert.match(await page.innerText("#stored-summary"), /自动智能/);
+        if (deviceKeys) assert.match(await page.innerText("#stored-summary"), /每 5 秒轮换/);
         await page.selectOption("#stored-side", "entry");
         await page.locator("#stored-start").click();
         await page.waitForSelector("#ip-options");

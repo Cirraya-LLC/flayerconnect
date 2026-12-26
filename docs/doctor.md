@@ -37,7 +37,8 @@ reduced redundancy while at least one local path is still available.
 | Code | What to check |
 | --- | --- |
 | `config_file`, `config_invalid` | Supply a regular file or bundle. Run `flayer check CONFIG` privately for detailed parser errors. |
-| `endpoint_credentials` | On error, verify the private 32-byte key, permissions and any signed permit, including expiration and saved revision. |
+| `endpoint_credentials` | Check the PSK or the local device file and peer pin. Check file permissions and the signed permit's expiry, pairing ID and saved revision. |
+| `peer_revoked` | The configured peer is revoked. `check` accepts this intentional state. `doctor` reports that the endpoint cannot forward. Restoring a verified pin needs a fresh handshake. |
 | `no_eligible_paths` | Inspect pool membership, a pin, permit, planned mesh routes and the union of entry rules. A signed revocation can pass `flayer check` and intentionally leave no usable path. |
 | `local_address_missing`, `no_local_paths` | Compare required local listeners, target source and path bindings with `flayer ips`. Remote peers and exit targets need no local address. |
 | `partial_paths`, `rule_paths_unavailable` | Some eligible paths lack their address or device, or a rule has no local candidate while another rule still does. |

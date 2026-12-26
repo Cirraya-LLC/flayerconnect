@@ -3,7 +3,6 @@
 #include "mesh.hpp"
 #include "permit.hpp"
 #include "pool.hpp"
-#include "wire.hpp"
 
 #include <sodium.h>
 #include <sys/resource.h>
@@ -13,18 +12,6 @@
 #include <iostream>
 
 namespace flayer {
-Mask validate_config(const Config& cfg) {
-    auto allowed = cfg.eligible();
-    if (cfg.role == Role::entry || cfg.role == Role::exit) {
-        Codec codec(cfg.key, cfg.protocol, cfg.role, cfg.numbered(), cfg.cipher);
-        if (cfg.permit)
-            allowed &=
-                verify_permit(*cfg.permit, codec.service_id(), cfg.mask(), 0, PermitUse::check)
-                    .allowed;
-    }
-    return allowed;
-}
-
 namespace {
 constexpr std::string_view usage = "Usage: flayer doctor [--json] [CONFIG]";
 #ifdef FLAYER_HAVE_BPF
@@ -138,7 +125,8 @@ void capabilities(Report& out, const Config* cfg) {
                 {"warning", "pool_https_unavailable",
                  "Use a local pool source or rebuild with libcurl for HTTPS updates."});
         std::error_code ec;
-        if (cfg && !cfg->pool->ca.empty() && !std::filesystem::is_regular_file(cfg->pool->ca, ec))
+        if (cfg && cfg->pool && !cfg->pool->ca.empty() &&
+            !std::filesystem::is_regular_file(cfg->pool->ca, ec))
             out.checks.push_back({"warning", "pool_ca_missing",
                                   "Provide the local CA file configured for HTTPS pool updates."});
     }
@@ -287,8 +275,16 @@ void inspect(Report& out, const std::filesystem::path& file) {
             allowed = validate_config(*cfg);
         } catch (const std::exception&) {
             out.checks.push_back({"error", "endpoint_credentials",
-                                  "Check the private 32-byte key (mode 0600) and any permit "
-                                  "signature, revision and expiry."});
+                                  cfg->device_mode()
+                                      ? "Check the private device key (mode 0600), pinned peer key "
+                                        "and any permit signature, revision and expiry."
+                                      : "Check the private 32-byte key (mode 0600) and any permit "
+                                        "signature, revision and expiry."});
+            return;
+        }
+        if (cfg->device_revoked()) {
+            out.checks.push_back(
+                {"error", "peer_revoked", "The peer is revoked. No device traffic is authorized."});
             return;
         }
         if (cfg->role == Role::entry || cfg->role == Role::exit)

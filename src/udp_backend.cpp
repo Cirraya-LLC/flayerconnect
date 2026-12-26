@@ -36,8 +36,8 @@ void UdpBinding::closed() {
     }
 }
 
-void UdpBackends::configure(const UdpPools& pools) {
-    if (pools.empty() && pools_.empty())
+void UdpBackends::configure(const UdpPools& pools, const std::function<void()>& before_apply) {
+    if (pools.empty() && pools_.empty() && !before_apply)
         return;
     decltype(pools_) staged;
     decltype(files_) files;
@@ -77,6 +77,8 @@ void UdpBackends::configure(const UdpPools& pools) {
                 if (std::filesystem::equivalent(path, old, ec))
                     throw std::runtime_error("use one path per udp-pool health file");
             }
+    if (before_apply)
+        before_apply();
     pools_.swap(staged);
     files_.swap(files);
     timer_.cancel();

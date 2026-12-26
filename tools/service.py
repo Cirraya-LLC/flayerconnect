@@ -537,8 +537,14 @@ def acknowledgement(log, action) -> bytes | None:
                         "startup failed, inspect the private log and port bindings"
                     )
                 raise Problem("node failed, check service status and the private log")
-            if action == "reload" and row.startswith(b"reload-rejected "):
+            if action in ("reload", "reload-permit") and row.startswith(
+                b"reload-rejected "
+            ):
                 return None  # Verify the rejecting process before rolling back.
+            if action == "reload-permit":
+                if row.startswith(b"permit revision="):
+                    return row
+                continue
             if action == "metrics":
                 sample.extend(row + b"\n")
                 if not row.startswith(b"summary "):
@@ -561,7 +567,12 @@ def request(manager, status, action="start"):
                 or manager.status() != status
             ):
                 raise Problem("expected the same running service, check status")
-            manager.signal("SIGUSR2" if action == "reload" else "SIGUSR1")
+            signals = {
+                "reload": "SIGUSR2",
+                "reload-permit": "SIGHUP",
+                "metrics": "SIGUSR1",
+            }
+            manager.signal(signals[action])
         reply = acknowledgement(log, action)
         now = manager.status()
         if (
@@ -571,6 +582,10 @@ def request(manager, status, action="start"):
         ):
             raise Problem("process changed, check service status")
         if reply is None:
+            if action == "reload-permit":
+                raise Rejected(
+                    "running node rejected permit, check revision and expiry"
+                )
             raise Rejected("running node rejected reload")
         return reply
 
@@ -709,6 +724,71 @@ def reload_job(manager, job, status, accepted, source):
     record_accepted(job, accepted, previous, data)
 
 
+def permit_line(path):
+    # Signed public statements may be readable by others. Match the native
+    # reader's bounds and never block on or follow a substituted file.
+    with os.fdopen(
+        os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW), "rb"
+    ) as f:
+        if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+            raise Problem("expected a regular permit file")
+        line = f.read(320)
+    if not 0 < len(line) < 320:
+        raise Problem("invalid permit file size")
+    return line.removesuffix(b"\n")
+
+
+def reload_permit(manager, job, status, accepted):
+    if status.state != "running" or not status.pid:
+        raise Problem("start the service before reloading a permit")
+    data = validate(job.binary, job.config)
+    if read_private(accepted) != data:
+        raise Problem("apply or restore pending configuration changes first")
+    # The native check handles syntax, signatures and revision floors. Only
+    # inspect the directives needed to route and confirm this operation.
+    fields = {}
+    for line in data.split(b"\n"):
+        parts = line.partition(b"#")[0].split()
+        if parts and parts[0] in (b"role", b"permit", b"peer-key"):
+            fields[parts[0]] = parts[1:]
+    if fields.get(b"role") not in ([b"entry"], [b"exit"]) or b"permit" not in fields:
+        raise Problem("expected an entry or exit with a signed path permit")
+    if fields.get(b"peer-key") == [b"revoked"]:
+        raise Problem("device peer revoked, review the node configuration")
+
+    # SIGHUP has a different meaning for a direct forwarder. Confirm the
+    # live role even if a manager restarted it after an out-of-band edit.
+    sample = request(manager, status, "metrics")
+    roles = [row for row in sample.split(b"\n") if row.startswith(b"snapshot ")]
+    if roles != [b"snapshot version=1 role=" + fields[b"role"][0]]:
+        raise Problem("running role differs from configuration, check service status")
+    source = job.config.parent / os.fsdecode(fields[b"permit"][1])
+    statement = permit_line(source)
+    parts = statement.split(b" ")
+    if (
+        len(parts) != 6
+        or not re.fullmatch(rb"[0-9a-f]{32}", parts[1])
+        or not parts[2].isdigit()
+        or not parts[4].isdigit()
+    ):
+        raise Problem("unexpected permit statement, check the signed file")
+    state = str(job.config) + ".permit-state"
+    if b"peer-key" in fields:
+        state += "." + parts[1].decode("ascii")
+    reply = request(manager, status, "reload-permit")
+    # Match the exact signed statement installed by the node. Do not
+    # overwrite the permit, its revision floor or either configuration.
+    if (
+        reply != b"permit revision=" + parts[2] + b" mask=" + parts[4]
+        or read_private(Path(state)) != statement
+        or permit_line(source) != statement
+        or read_private(job.config) != data
+        or read_private(accepted) != data
+    ):
+        raise Problem("permit reload unconfirmed, check status and the private log")
+    print(reply.decode("ascii"))
+
+
 def report(manager, job, status, as_json):
     fields = {
         "schema_version": 1,
@@ -768,6 +848,8 @@ def operate(manager, args):
         validate(job.binary, job.config)
     elif cmd == "reload":
         reload_job(manager, job, status, accepted, args.source)
+    elif cmd == "reload-permit":
+        reload_permit(manager, job, status, accepted)
     elif cmd == "restore":
         restore_job(manager, job, status, accepted)
     elif cmd == "metrics":
@@ -818,6 +900,7 @@ def arguments():
         "stop": "stop now and retain the login setting",
         "restart": "validate then stop and start, closing current connections",
         "reload": "validate and apply supported changes to the running node",
+        "reload-permit": "apply a newer signed path permit to a running entry or exit",
         "restore": "recover a stopped node's last accepted configuration",
         "enable": "request startup at user login",
         "disable": "remove login startup without stopping the node",

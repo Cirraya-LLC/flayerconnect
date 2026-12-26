@@ -6,7 +6,7 @@ the current `main` branch. There are no maintained release branches yet.
 ## Report a concern privately
 
 If private reporting is available, choose **Report a vulnerability** on
-[GitHub Security](https://github.com/Cirraya/flayerconnect/security).
+[GitHub Security](https://github.com/Cirraya-LLC/flayerconnect/security).
 If the button is absent, open a public issue containing only a request
 for a private contact method. Wait for the maintainer to establish a private
 channel before sending details. GitHub describes the [reporting process](https://docs.github.com/en/code-security/security-advisories/guidance-on-reporting-and-writing-information-about-vulnerabilities/privately-reporting-a-security-vulnerability).
@@ -30,6 +30,12 @@ Check all shared output manually, including screenshots.
   Endpoints share a long-lived secret. Its compromise can expose past records.
   Timing, sizes and network addresses remain observable. Use application TLS
   when you need protection all the way to the service.
+- In [device mode](docs/device.md), verify both public keys independently.
+  Use a different private key for each endpoint and pairing. Protect any
+  provisioning host that can access both. If a device is lost, revoke it on
+  every peer, replace its key and check the new pin before restoring traffic.
+  Refreshing a session key leaves the pinned identities unchanged. A signed
+  pool update changes paths only. This integration has no independent audit.
 - Direct mappings preserve the application's original protocol. The optional
   tunnel setting `cipher none` authenticates readable payloads. Keep
   confidentiality requirements explicit when configuring either mode.

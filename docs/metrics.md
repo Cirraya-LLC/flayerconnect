@@ -122,6 +122,29 @@ flayer_backend_active{role="exit",service_id="7",slot="2"} 1
 flayer_rate_send_bytes_per_second{role="exit",service_id="7"} 65536
 ```
 
+## Endpoint session keys
+
+The optional `session_keys` object in schema version 1 contains fixed state
+names and numbers. It excludes public keys, private keys and files. Older
+snapshots without this object still parse. Use `SIGUSR1` on the endpoint,
+or run `flayer service metrics NAME` for a registered node.
+
+| JSON | Meaning |
+| --- | --- |
+| `mode`, `state` | `psk` uses `static`. A `device` is `pending`, `active`, `rotating` or `revoked`. Check path usability separately. |
+| `generation`, `rotations` | Keys installed by this process and same-peer rotations. A peer restart can increase generation without a rotation. Both are zero for PSK. |
+| `rekey_seconds` | Configured while pending, then the shorter negotiated interval. Omitted for PSK and revoked peers. |
+| `expirations` | Times the active key expired after the rekey grace period. |
+| `handshake_retries`, `handshake_failures` | Repeated flights and timed-out or failed exchanges. These count events before per-path copies. |
+| `paths[].tx_handshake_bytes`, `paths[].rx_handshake_bytes` | Per-path control traffic, including retransmissions and framing. Already included in path byte totals. |
+
+Prometheus uses `flayer_session_keys_device` (1 for device, 0 for PSK)
+and `flayer_session_keys_state` (0 static, 1 pending, 2 active, 3 rotating,
+4 revoked). The other session fields have the same prefix. Generation and
+interval are gauges. Counters end in `_total`, including
+`flayer_path_tx_handshake_bytes_total` and `flayer_path_rx_handshake_bytes_total`.
+Counters reset on process restart. See the [key lifecycle](device.md).
+
 ## Input and failure handling
 
 - Each report starts with `snapshot version=1 role=…` and ends with a

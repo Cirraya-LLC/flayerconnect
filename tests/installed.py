@@ -22,6 +22,40 @@ def compare_files(destination, files):
             raise ValueError(f"installed file differs from source {target}")
 
 
+def check_devices(binary, home, env):
+    def run(*args):
+        return subprocess.check_output(
+            [binary, *args], cwd=home, env=env, text=True, timeout=10
+        ).strip()
+
+    public = run("device-keygen", "one.key")
+    if len(public) != 64 or run("device-public", "one.key") != public:
+        raise ValueError("installed device tools disagree")
+    if "reload-permit" not in run("service", "--help"):
+        raise ValueError("installed service helper lacks permit reload")
+    if not json.loads(run("version", "--json"))["device_tls"]:
+        return
+
+    # Extract data only. Never execute documentation as a shell script.
+    manifests = []
+    for page in ("device.md", "device.zh-CN.md"):
+        text = (ROOT / "docs" / page).read_text(encoding="utf-8")
+        block = text.partition("cat > pair.conf <<'EOF'\n")[2].partition("\nEOF\n")[0]
+        if "auth device\n" not in block:
+            raise ValueError(f"missing device example in {page}")
+        manifests.append(block)
+    if manifests[0] != manifests[1]:
+        raise ValueError("device examples differ between guides")
+    (Path(home) / "pair.conf").write_text(manifests[0] + "\n")
+    run("pair", "pair.conf", "nodes")
+    ids = []
+    for side in ("nodes/entry", "nodes/exit"):
+        run("check", side)
+        ids.append(run("device-id", side))
+    if ids[0] != ids[1] or len(ids[0]) != 32:
+        raise ValueError("installed device pairing failed")
+
+
 def smoke(prefix):
     version = project_version((ROOT / "CMakeLists.txt").read_text(encoding="utf-8"))
     licenses = [path for path in (ROOT / "licenses").rglob("*") if path.is_file()]
@@ -71,12 +105,14 @@ def smoke(prefix):
                     info["schema_version"] != 1
                     or info["version"] != version
                     or not isinstance(info["pool_https"], bool)
+                    or not isinstance(info["device_tls"], bool)
                     or not isinstance(info["bpf"], bool)
                     or info["udp_relay_batch"] < 1
                     or info["transport_version"] != 2
                     or info["udp_service_max"] != 1500
                 ):
                     raise ValueError("invalid version or feature information")
+        check_devices(prefix / "bin/flayer", home, env)
     print(f"Installed flayer {version} and its resources passed smoke checks.")
 
 

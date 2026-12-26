@@ -5,7 +5,7 @@
 #include <deque>
 
 namespace flayer {
-enum class Priority { normal, interactive, bulk };
+enum class Priority : Byte { normal, interactive, bulk };
 
 // The asynchronous writer keeps front() until completion. Priority changes
 // affect only the choice of the next frame.

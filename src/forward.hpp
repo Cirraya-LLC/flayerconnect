@@ -4,6 +4,7 @@
 #include "demand.hpp"
 #include "permit.hpp"
 #include "rate.hpp"
+#include "session_keys.hpp"
 #include "transport.hpp"
 
 #include <asio/steady_timer.hpp>
@@ -50,7 +51,9 @@ protected:
     virtual void tick(Time) = 0;
     virtual bool has_flows() const = 0;
     virtual bool can_idle() const = 0;
-    virtual void remap(const Config&) = 0;
+    void start_services();
+    using InstallPermit = std::function<void()>;
+    virtual void remap(const Config&, const InstallPermit&) = 0;
     virtual void forget_peer() = 0;
     virtual void report_flows() const = 0;
     void report_route(const Route&, const Address&) const;
@@ -62,7 +65,9 @@ protected:
     bool select(Route& flow, Time now, Trigger trigger = Trigger::automatic);
     bool allowed(const Policy& policy) {
         check_expiry();
-        return (policy.allowed & enabled_) != 0;
+        // Preserve the bounded first-start queue. After expiry or a change
+        // of trust, no application work may wait for the next identity.
+        return (policy.allowed & enabled_) != 0 && (!keys_->generation() || keys_->sender());
     }
     bool eligible(PathId id) const {
         return (bit(id) & enabled_ & ~paused_ & ~peer_paused_) && paths_[table_.index(id)].live &&
@@ -133,9 +138,14 @@ private:
     void peer_pause(Mask paused, Time now);
     bool claim(std::size_t i, std::size_t tx, std::size_t rx);
     void heartbeat();
+    void schedule_keys(Time);
+    void key_tick();
+    void send_flight(Time);
+    void installed(std::size_t, const Epoch& prior);
+    void clear_peer();
     void probe(Time now);
     void wake_probes();
-    bool incoming(std::size_t index, std::span<const Byte> packet);
+    Reception incoming(std::size_t index, std::span<const Byte> packet);
     void down(std::size_t index);
     bool transmit(std::size_t index, const Frame& frame, std::span<const Byte> data = {},
                   bool repair = false, Priority priority = Priority::normal);
@@ -143,7 +153,7 @@ private:
     std::size_t wire_bytes(std::size_t size) const;
     struct Usage {
         std::uint64_t tx = 0, rx = 0, probes = 0, payload = 0, controls = 0, control_rx = 0;
-        std::uint64_t header_tx{}, header_rx{}, cookie{};
+        std::uint64_t header_tx{}, header_rx{}, cookie{}, handshake_tx{}, handshake_rx{};
         unsigned retransmits{}, timeouts{};
         std::uint64_t feedback_bytes{}, piggybacks{}, repair_bytes{}, repairs{}, quiet_skips{};
         std::uint64_t fragments{};
@@ -168,10 +178,10 @@ private:
     std::uint64_t peer_flags_ = 0;
     std::uint64_t notice_sent_ = 0, notice_seen_ = 0;
     unsigned notices_ = 0;
-    Codec codec_;
+    Epoch local_ = random_epoch();
+    std::unique_ptr<SessionKeys> keys_;
     std::optional<Permit> permit_;
     Mask enabled_ = 0;
-    Epoch local_ = random_epoch();
     std::optional<Epoch> remote_;
     std::uint64_t pinned_through_ = 0;
     Time next_wake_{};
@@ -188,7 +198,8 @@ private:
     std::map<ServiceId, PortUsage> ports_;
     std::uint64_t opened_ = 0, delivered_ = 0;
     std::vector<std::unique_ptr<Transport>> links_;
-    asio::steady_timer timer_;
+    asio::steady_timer timer_, key_timer_;
+    Time key_wake_ = Time::max();
     unsigned warmup_probes_ = 4;
     Time next_probe_{};
     Millis idle_delay_{};

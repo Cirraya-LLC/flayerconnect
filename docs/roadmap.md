@@ -14,6 +14,7 @@ configuration expiry and local traffic budgets still apply.
 | Run one service | [Local encrypted tunnel](quickstart.md) | The endpoints must remain available. |
 | Forward multiple ports | [Direct mappings](usage.md#forward-a-port-on-one-machine) | One-to-one mappings, up to 256 ports per rule. Direct mode adds no encryption. |
 | Share encrypted paths | [Numbered services and reverse TCP paths](ports.md) · [Payload limits](rates.md) | One application protocol per pair. Limits apply on the sending endpoint. |
+| Rotate traffic keys | [Device pairing and local revocation](device.md) | Two upgraded endpoints, one locally pinned peer each. No central device registry or revocation feed. |
 | Tune tunnel transport | [TCP windows, path MTU and QUIC](transport.md) · [Reproducible benchmark](transport-bench.md) | UDP payloads up to 1500 bytes with upgraded endpoints. The MTU budget is configured locally. |
 | Choose backup targets | [TCP](backend.md) · [UDP](udp-backend.md) | New TCP connections or fresh UDP mappings. Application state stays with its owner. |
 | Run a node in the background | [User services](service.md) | Requires a user session manager. Recovery starts a new process. |
@@ -41,6 +42,13 @@ configuration expiry and local traffic budgets still apply.
 4. **Stabilize integrations.** Test the C interface and snapshot schemas
    against external consumers, document compatibility changes and publish
    migration examples. Expand English coverage of the operational guides.
+
+## Next milestone
+
+The proposed 0.4 milestone adds an opt-in layer-three network with TUN
+interfaces and virtual addresses. The 0.3 CLI still forwards configured
+services. Address assignment, route isolation and platform permissions
+need their own design and tests before enabling network-wide forwarding.
 
 ## Longer-term work
 

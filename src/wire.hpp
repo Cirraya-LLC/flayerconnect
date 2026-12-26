@@ -92,6 +92,7 @@ class Codec {
 public:
     Codec(const std::filesystem::path& file, Protocol protocol, Role role, bool numbered = false,
           Cipher cipher = Cipher::xchacha20);
+    Codec(const Secret<32>& key, Protocol protocol, Role role, bool numbered, Cipher cipher);
     std::string service_id() const;
     Codec(const Codec&) = delete;
     Codec& operator=(const Codec&) = delete;
@@ -103,6 +104,7 @@ public:
     std::optional<Frame> open(PathId path, std::span<const Byte> packet) const;
 
 private:
+    void initialize();
     struct DirectionKeys {
         std::array<Secret<32>, max_paths> transmit, receive;
     };

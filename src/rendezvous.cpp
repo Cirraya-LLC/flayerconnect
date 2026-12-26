@@ -530,7 +530,8 @@ void PunchClient::receive(std::span<const Byte> packet) {
     if (packet.size() != Record{}.size()) {
         if (relayed() && peer_ && packet.size() >= overhead + relay_wrapper && packet[0] == id_ &&
             packet[1] == 1u - side_ && received_.verify(packet) &&
-            receiver_.incoming(packet.subspan(header_size, packet.size() - relay_wrapper)))
+            receiver_.incoming(packet.subspan(header_size, packet.size() - relay_wrapper)) ==
+                Reception::authenticated)
             authenticated();
         return;
     }

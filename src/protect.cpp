@@ -1,9 +1,18 @@
 #include "protect.hpp"
+#include "device.hpp"
 #include "wire.hpp"
 
+#if defined(__linux__)
+#include <fcntl.h>
+#include <linux/fs.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
 #include <sys/stat.h>
 
 #include <charconv>
+#include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <set>
 #include <sstream>
@@ -24,6 +33,7 @@ struct Gateway {
 struct Plan {
     std::optional<Address> access, origin;
     std::string protocol, settings, paths, cipher, pool;
+    bool device = false;
     DeploymentServices services;
     Lines addresses;
     std::vector<Gateway> gateways;
@@ -80,11 +90,11 @@ std::string expand_ids(const std::string& key, const std::vector<std::string>& a
         throw Error("ID range must be ascending and cover at most 256 services");
     std::string suffix, result;
     for (std::size_t i = 1; i < args.size(); ++i)
-        suffix += " " + args[i];
+        suffix.append(" ").append(args[i]);
     if (suffix.size() > 4096)
         throw Error("service range directive too long");
     for (auto id = first; id <= last; ++id)
-        result += key + " " + std::to_string(id) + suffix + "\n";
+        result.append(key).append(" ").append(std::to_string(id)).append(suffix).append("\n");
     return result;
 }
 
@@ -119,7 +129,13 @@ void parse_line(Plan& p, const std::string& line, Deployment layout) {
         add_reverse_path(p.addresses, v);
     else if (paired && key == "ip-pool" && p.pool.empty() && v.size() == 1)
         p.pool = "ip-pool " + v[0] + "\n";
-    else if (paired && (key == "pin" || key == "transport" || key == "path-mtu"))
+    else if (key == "auth" && !p.device && v.size() == 1 && v[0] == "device") {
+#ifdef FLAYER_HAVE_DEVICE_TLS
+        p.device = true;
+#else
+        throw Error("auth device requires a build with device TLS support");
+#endif
+    } else if (paired && (key == "pin" || key == "transport" || key == "path-mtu"))
         p.paths += line + "\n";
     else if (!paired && key == "access-ip" && v.size() == 1 && !p.access)
         p.access = parse_ip(v[0]);
@@ -129,7 +145,8 @@ void parse_line(Plan& p, const std::string& line, Deployment layout) {
         p.protocol = v[0];
     else if (key == "cipher" && v.size() == 1 && p.cipher.empty())
         p.cipher = "cipher " + std::string(cipher_name(parse_cipher(v[0]))) + "\n";
-    else if (key == "probe-ms" || key == "idle-probe-ms" || key == "tcp-window")
+    else if (key == "probe-ms" || key == "idle-probe-ms" || key == "tcp-window" ||
+             key == "rekey-seconds")
         p.settings += line + "\n";
     else if (key == "standby" || key == "weight" || key == "limit" || key == "capacity" ||
              key == "cost")
@@ -152,14 +169,44 @@ struct Pair {
     Lines files;
 };
 
-std::vector<Pair> compile_pair(const Plan& p) {
+void make_folder(const fs::path& dir) {
+    if (::mkdir(dir.c_str(), 0700) != 0)
+        throw std::system_error(errno, std::generic_category(),
+                                "create private deployment directory");
+}
+
+// Device keys live only in the private staging tree. Each side gets its own
+// private key and only the peer's public key, even in a multi-gateway plan.
+struct Credentials {
+    fs::path stage;
+    std::set<std::string> issued{};
+
+    std::string generate_peer_pin(const std::string& peer) {
+        const auto directory = stage / peer;
+        make_folder(directory);
+        const auto pub = generate_device_key(directory / "device.key");
+        if (!issued.insert(pub).second)
+            throw Error("duplicate device identity in deployment");
+        return "device-key device.key\npeer-key " + pub + "\n";
+    }
+
+    Lines pair(const std::string& entry, const std::string& exit) {
+        if (stage.empty())
+            return {"key-file tunnel.key\n", "key-file tunnel.key\n"};
+        return {generate_peer_pin(exit), generate_peer_pin(entry)};
+    }
+};
+
+Pair compile_pair(const Plan& p, Credentials& keys) {
     if (p.protocol.empty() || p.addresses.first.empty())
         throw Error("pair requires protocol and at least one path");
-    const auto common = "protocol " + p.protocol + "\nkey-file tunnel.key\n" +
-                        (p.cipher.empty() ? "cipher xchacha20-poly1305\n" : p.cipher) +
+    const auto auth = keys.pair("entry", "exit");
+    const auto protocol = "protocol " + p.protocol + "\n";
+    const auto common = (p.cipher.empty() ? "cipher xchacha20-poly1305\n" : p.cipher) +
                         (p.pool.empty() ? "ip-pool all\n" : p.pool) + p.settings + p.paths;
-    Lines result{"role entry\n" + common + p.services.entry + p.addresses.first,
-                 "role exit\n" + common + p.services.exit + p.addresses.second};
+    Lines result{
+        "role entry\n" + protocol + auth.first + common + p.services.entry + p.addresses.first,
+        "role exit\n" + protocol + auth.second + common + p.services.exit + p.addresses.second};
     std::istringstream inbound(result.first), outbound(result.second);
     const auto entry = read_config(inbound);
     const auto exit = read_config(outbound);
@@ -187,21 +234,21 @@ std::vector<Pair> compile_pair(const Plan& p) {
                 throw Error("target points back to a local listener");
         });
     }
-    std::vector<Pair> out;
-    out.push_back({"entry", "exit", std::move(result)});
-    return out;
+    return {"entry", "exit", std::move(result)};
 }
 
 // The persistent anchors speak the inner protocol. Each branch carries a
 // single framed TCP connection through a completely independent gateway pair.
-std::vector<Pair> compile(const Plan& p) {
+std::vector<Pair> compile_protect(const Plan& p, Credentials& keys) {
     if (!p.access || !p.origin || p.protocol.empty() || p.gateways.size() < 2)
         throw Error("protect requires access-ip, origin-ip, protocol and at least two gateways");
-    const std::string header = "protocol " + p.protocol + "\ntransport tcp\nkey-file tunnel.key\n" +
-                               p.cipher + p.settings + p.paths;
-    std::string access = "role entry\n" + header + p.services.entry;
-    std::string origin = "role exit\n" + header + p.services.exit;
-    const std::string outer = "protocol tcp\nkey-file tunnel.key\n" + p.cipher + p.settings;
+    const auto anchors = keys.pair("access", "origin");
+    const auto header = "protocol " + p.protocol + "\ntransport tcp\n";
+    const auto settings = p.cipher + p.settings;
+    std::string access =
+        "role entry\n" + header + anchors.first + settings + p.paths + p.services.entry;
+    std::string origin =
+        "role exit\n" + header + anchors.second + settings + p.paths + p.services.exit;
     std::set<Endpoint> listeners;
     std::set<std::string> domains;
     std::vector<Pair> out;
@@ -215,20 +262,31 @@ std::vector<Pair> compile(const Plan& p) {
         add_listener(g.egress);
         add_listener({*p.origin, static_cast<unsigned short>(g.port)});
         const auto id = std::to_string(g.id);
+        const auto branch = keys.pair("in-" + id, "out-" + id);
         const auto front = endpoint(g.ingress.address, g.ingress.port);
         const auto back = endpoint(g.egress.address, g.egress.port);
         const auto end = endpoint(*p.origin, g.port);
         const auto path = "path " + id + " " + g.domain + " ";
-        access += path + endpoint(*p.access, 0) + " " + front + " " + g.cost + "\n";
-        origin += path + end + " " + endpoint(g.egress.address, 0) + " " + g.cost + "\n";
+        const auto tail = " " + g.cost + "\n";
+        access.append(path).append(endpoint(*p.access, 0)).append(" ").append(front).append(tail);
+        origin.append(path)
+            .append(end)
+            .append(" ")
+            .append(endpoint(g.egress.address, 0))
+            .append(tail);
         const auto prefix = p.access->is_v4() ? "/32" : "/128";
-        const auto ingress = "role entry\n" + outer + "service " + front + "\nrule " +
-                             p.access->to_string() + prefix + " best 1\npath 1 " + g.domain + " " +
-                             endpoint(g.ingress.address, 0) + " " + back + "\n";
-        const auto egress = "role exit\n" + outer + "service " + end + "\ntarget-source " +
-                            g.egress.address.to_string() + "\npath 1 " + g.domain + " " + back +
-                            " " + endpoint(g.ingress.address, 0) + "\n";
-        out.push_back({"in-" + id, "out-" + id, {ingress, egress}});
+        const auto source = endpoint(g.ingress.address, 0);
+        std::ostringstream ingress, egress;
+        ingress << "role entry\nprotocol tcp\n"
+                << branch.first << settings << "service " << front << "\nrule "
+                << p.access->to_string() << prefix << " best 1\npath 1 " << g.domain << " "
+                << source << " " << back << "\n";
+        egress << "role exit\nprotocol tcp\n"
+               << branch.second << settings << "service " << end << "\ntarget-source "
+               << g.egress.address.to_string() << "\npath 1 " << g.domain << " " << back << " "
+               << source << "\n";
+        out.push_back(
+            {"in-" + id, "out-" + id, {std::move(ingress).str(), std::move(egress).str()}});
     }
     if (domains.size() < 2)
         throw Error("protect needs two different failure domains");
@@ -254,17 +312,65 @@ std::vector<Pair> compile(const Plan& p) {
     return out;
 }
 
-void make_folder(const fs::path& dir) {
-    if (::mkdir(dir.c_str(), 0700) != 0)
-        throw std::system_error(errno, std::generic_category(),
-                                "create private deployment directory");
+std::vector<Pair> compile(Deployment layout, const Plan& plan, const fs::path& stage = {}) {
+    const bool staging_devices = !stage.empty();
+    if (plan.device != staging_devices)
+        throw Error("device credentials require a private staging directory");
+    Credentials keys{stage};
+    if (layout == Deployment::pair)
+        return {compile_pair(plan, keys)};
+    return compile_protect(plan, keys);
+}
+
+void write_config(const fs::path& dir, const std::string& config) {
+    create_private_file(dir / "flayer.local.conf",
+                        {reinterpret_cast<const Byte*>(config.data()), config.size()});
 }
 
 void write_node(const fs::path& dir, const std::string& config, const Secret<32>& key) {
     make_folder(dir);
     create_private_file(dir / "tunnel.key", key.bytes);
-    create_private_file(dir / "flayer.local.conf",
-                        {reinterpret_cast<const Byte*>(config.data()), config.size()});
+    write_config(dir, config);
+}
+
+// Publish every pair at once. A plain rename could replace a directory
+// another process created between checking the destination and publishing.
+void publish_devices(const fs::path& from, const fs::path& to) {
+#if defined(__APPLE__)
+    const auto result = ::renamex_np(from.c_str(), to.c_str(), RENAME_EXCL);
+#elif defined(__linux__) && defined(SYS_renameat2)
+    const auto result =
+        ::syscall(SYS_renameat2, AT_FDCWD, from.c_str(), AT_FDCWD, to.c_str(), RENAME_NOREPLACE);
+#else
+    (void)from;
+    (void)to;
+    errno = ENOTSUP;
+    const auto result = -1;
+#endif
+    if (result != 0)
+        throw std::system_error(errno, std::generic_category(), "publish device deployment");
+}
+
+void deploy_devices(Deployment layout, const Plan& plan, const fs::path& destination) {
+    const auto dest = destination.has_filename() ? destination : destination.parent_path();
+    auto temp = (dest.parent_path() / ".flayer-pair.XXXXXX").string();
+    if (!::mkdtemp(temp.data()))
+        throw std::system_error(errno, std::generic_category(), "stage device deployment");
+    try {
+        for (const auto& pair : compile(layout, plan, temp)) {
+            const auto entry = fs::path(temp) / pair.entry;
+            const auto exit = fs::path(temp) / pair.exit;
+            write_config(entry, pair.files.first);
+            write_config(exit, pair.files.second);
+            if (endpoint_id(load_config(entry)) != endpoint_id(load_config(exit)))
+                throw Error("generated device pair does not match");
+        }
+        publish_devices(temp, dest);
+    } catch (...) {
+        std::error_code ignored;
+        fs::remove_all(temp, ignored);
+        throw;
+    }
 }
 } // namespace
 
@@ -306,7 +412,9 @@ void deploy(Deployment layout, const fs::path& manifest, const fs::path& destina
     }
     if (in.bad())
         throw Error("reading deployment manifest failed");
-    const auto pairs = layout == Deployment::pair ? compile_pair(plan) : compile(plan);
+    if (plan.device)
+        return deploy_devices(layout, plan, destination);
+    const auto pairs = compile(layout, plan);
     make_folder(destination);
     try {
         for (const auto& pair : pairs) {

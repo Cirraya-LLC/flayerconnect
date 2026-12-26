@@ -1,7 +1,7 @@
 #include "drill.hpp"
+#include "doctor.hpp"
 #include "mesh.hpp"
 #include "permit.hpp"
-#include "wire.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -43,11 +43,7 @@ void drill(const Config& cfg, const Address& source, ServiceId service, std::ost
         throw std::runtime_error("drill expects an entry");
     if (service && !cfg.services.contains(service))
         throw std::runtime_error("unknown service ID");
-    Codec codec(cfg.key, cfg.protocol, cfg.role, cfg.numbered(), cfg.cipher);
-    Mask grant = cfg.eligible();
-    if (cfg.permit)
-        grant &=
-            verify_permit(*cfg.permit, codec.service_id(), cfg.mask(), 0, PermitUse::check).allowed;
+    const Mask grant = validate_config(cfg);
     if (cfg.pool && cfg.mesh->expires <= unix_seconds())
         throw std::runtime_error("pool expired");
     std::vector<Path> paths;

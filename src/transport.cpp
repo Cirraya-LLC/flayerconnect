@@ -152,7 +152,7 @@ private:
                     if (punch_ && from_ == peer_)
                         punch_->receive(packet);
                     else if (size <= max_wire(Protocol::udp) && punch_ && punch_->peer() == from_) {
-                        if (receiver_.incoming(packet))
+                        if (receiver_.incoming(packet) == Reception::authenticated)
                             punch_->authenticated();
                     } else if (size <= max_wire(Protocol::udp) && !punch_ && from_ == peer_)
                         receiver_.incoming(packet);
@@ -356,17 +356,22 @@ private:
             if (size < overhead || size > max_wire(Protocol::tcp))
                 return close(p);
             p->input.resize(size);
-            asio::async_read(p->socket, asio::buffer(p->input),
-                             [this, p](Error error, std::size_t) {
-                                 if (pipe_ != p)
-                                     return;
-                                 if (error || !receiver_.incoming(p->input))
-                                     return close(p);
-                                 if (pipe_ != p)
-                                     return;
-                                 p->last_received = Clock::now();
-                                 read(p);
-                             });
+            asio::async_read(
+                p->socket, asio::buffer(p->input), [this, p](Error error, std::size_t) {
+                    if (pipe_ != p)
+                        return;
+                    if (error)
+                        return close(p);
+                    const auto result = receiver_.incoming(p->input);
+                    if (pipe_ != p)
+                        return;
+                    const auto now = Clock::now();
+                    if (result == Reception::authenticated)
+                        p->last_received = now;
+                    else if (result == Reception::rejected || now - p->last_received >= timeout_)
+                        return close(p);
+                    read(p);
+                });
         });
     }
     void write(const Ptr& p) {

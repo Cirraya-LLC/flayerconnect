@@ -111,7 +111,7 @@ class TcpForwarder final : public Forwarder {
     };
 
 public:
-    TcpForwarder(Loop& io, const Config& c) : Forwarder(io, c) { remap(c); }
+    TcpForwarder(Loop& io, const Config& c) : Forwarder(io, c) { start_services(); }
 
 private:
     std::size_t ceiling() const { return peer_v2() ? cfg_.tcp_window : TcpWindow::initial; }
@@ -185,7 +185,7 @@ private:
                 acknowledge(f);
     }
 
-    void remap(const Config& next) override {
+    void remap(const Config& next, const InstallPermit& install_permit) override {
         if (entry()) {
             replace_listeners(
                 listeners_, cfg_, next,
@@ -194,7 +194,8 @@ private:
                     return [this, id](Tcp::socket client, const Address& source) {
                         accept(id, std::move(client), source);
                     };
-                });
+                },
+                install_permit);
         } else {
             std::map<ServiceId, BackendPool> pools;
             for (const auto& [id, primary] : next.services) {
@@ -203,6 +204,7 @@ private:
                                   next.backups_for(id), next.connect_timeout, next.backend_cooldown,
                                   next.target_source);
             }
+            install_permit();
             backends_.swap(pools);
         }
         for (auto it = flows_.begin(); it != flows_.end();) {

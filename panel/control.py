@@ -62,6 +62,7 @@ class Console:
                 "aes256gcm",
                 "bpf",
                 "pool_https",
+                "device_tls",
             ):
                 self.hardware[k] = v
 

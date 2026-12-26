@@ -33,7 +33,8 @@ flayer doctor --json ./client-bundle
 | 代码 | 排查方法 |
 | --- | --- |
 | `config_file`、`config_invalid` | 检查配置文件或目录。如果需要详细的解析错误，请在私密终端运行 `flayer check CONFIG`。 |
-| `endpoint_credentials` | 报错时检查 32 字节私有密钥、文件权限，以及签名许可、到期时间和本地已接受的版本。 |
+| `endpoint_credentials` | 检查预共享密钥或本机设备私钥及对端公钥，核对文件权限、许可 ID、到期时间和已接受版本。 |
+| `peer_revoked` | 配置主动撤销了对端。此状态可以通过 `check`，`doctor` 会报告当前无法转发。恢复可信公钥后需重新握手。 |
 | `no_eligible_paths` | 检查地址池、固定线路、签名许可、规划出的路径和入口各条规则允许的线路。有效的全部撤销许可可通过 `flayer check`，同时禁止所有线路转发。 |
 | `local_address_missing`、`no_local_paths` | 用 `flayer ips` 核对本地监听地址、连接目标时的源地址和各线路的绑定地址。中继对端和出口目标无需配置到本机。 |
 | `partial_paths`、`rule_paths_unavailable` | 部分候选线路缺少本地地址或设备，或某些入口规则没有可用的本地候选线路，其他规则仍有候选线路。 |

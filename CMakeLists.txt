@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(FlayerConnect VERSION 0.2.0 LANGUAGES C CXX)
+project(FlayerConnect VERSION 0.3.0 LANGUAGES C CXX)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -72,11 +72,13 @@ add_library(flayer_core STATIC
     src/addresses.cpp
     src/carrier.cpp
     src/config.cpp
+    src/device.cpp
     src/drill.cpp
     src/health_snapshot.cpp
     src/mesh.cpp
     src/network.cpp
     src/segments.cpp
+    src/session_keys.cpp
     src/keys.cpp
     src/permit.cpp
     src/pool.cpp
@@ -90,6 +92,13 @@ add_library(flayer_core STATIC
 target_include_directories(flayer_core PUBLIC src)
 target_include_directories(flayer_core SYSTEM PUBLIC "${ASIO_INCLUDE_DIR}")
 target_compile_definitions(flayer_core PUBLIC ASIO_STANDALONE ASIO_NO_DEPRECATED)
+option(FLAYER_DEVICE_TLS "Enable pinned device identities and TLS 1.3 key exchange" ON)
+if(FLAYER_DEVICE_TLS)
+    find_package(OpenSSL 3.0 REQUIRED COMPONENTS SSL Crypto)
+    target_sources(flayer_core PRIVATE src/device_tls.cpp)
+    target_compile_definitions(flayer_core PUBLIC FLAYER_HAVE_DEVICE_TLS=1)
+    target_link_libraries(flayer_core PRIVATE OpenSSL::SSL OpenSSL::Crypto)
+endif()
 option(FLAYER_BATCH_UDP "Batch Linux fixed-peer UDP relay datagrams" ON)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND FLAYER_BATCH_UDP)
     target_sources(flayer_core PRIVATE src/udp_batch.c)
@@ -139,6 +148,11 @@ if(BUILD_TESTING)
         add_test(NAME quic_http3 COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/quic_http3.py" "$<TARGET_FILE:flayer>")
         set_tests_properties(quic_http3 PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
+        if(FLAYER_DEVICE_TLS)
+            add_test(NAME device_http3 COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/quic_http3.py" "$<TARGET_FILE:flayer>" --device)
+            set_tests_properties(device_http3 PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
+        endif()
     endif()
     if(FLAYER_HTTPS AND TARGET PkgConfig::CURL)
         find_program(OPENSSL_PROGRAM openssl)
@@ -205,6 +219,38 @@ if(BUILD_TESTING)
             set_tests_properties(${suite}_${scenario} PROPERTIES TIMEOUT 90 RUN_SERIAL TRUE)
         endforeach()
     endfunction()
+    if(FLAYER_DEVICE_TLS)
+        add_executable(flayer_device_tls_tests tests/device_tls.cpp)
+        target_link_libraries(flayer_device_tls_tests PRIVATE flayer_core OpenSSL::SSL OpenSSL::Crypto)
+        add_test(NAME device_tls COMMAND flayer_device_tls_tests)
+        add_executable(flayer_session_keys_tests tests/session_keys.cpp)
+        target_link_libraries(flayer_session_keys_tests PRIVATE flayer_core)
+        add_test(NAME session_keys COMMAND flayer_session_keys_tests)
+        set_tests_properties(device_tls session_keys PROPERTIES TIMEOUT 30 LABELS "smoke")
+        flayer_scenarios(device_sessions tcp udp trust loss idle expiry)
+        flayer_scenarios(device_routes permit paths budget change_pair stale)
+        add_test(NAME device_rollover COMMAND "${Python3_EXECUTABLE}"
+                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/device_rollover.py" "$<TARGET_FILE:flayer>")
+        set_tests_properties(device_rollover PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
+    endif()
+    flayer_scenarios(device_protect tcp udp)
+    set(device_pool_options)
+    if(NOT FLAYER_DEVICE_TLS)
+        set(device_pool_options --disabled)
+    elseif(FLAYER_HTTPS AND TARGET PkgConfig::CURL AND OPENSSL_PROGRAM)
+        set(device_pool_options "${OPENSSL_PROGRAM}")
+    endif()
+    add_test(NAME device_pool COMMAND "${Python3_EXECUTABLE}"
+             "${CMAKE_CURRENT_SOURCE_DIR}/tests/device_pool.py" "$<TARGET_FILE:flayer>" ${device_pool_options})
+    set_tests_properties(device_pool PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE)
+    add_test(NAME device_tunnels COMMAND "${Python3_EXECUTABLE}"
+             "${CMAKE_CURRENT_SOURCE_DIR}/tests/device_tunnels.py" "$<TARGET_FILE:flayer>")
+    set_tests_properties(device_tunnels PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
+    foreach(scenario IN ITEMS device_config device_pair)
+        add_test(NAME ${scenario} COMMAND "${Python3_EXECUTABLE}"
+                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/${scenario}.py" "$<TARGET_FILE:flayer>")
+        set_tests_properties(${scenario} PROPERTIES TIMEOUT 40 LABELS "smoke")
+    endforeach()
     flayer_scenarios(service_ops linux darwin)
     flayer_scenarios(tunnel_services tcp udp shared)
     set_tests_properties(flow_limits PROPERTIES SKIP_RETURN_CODE 77)

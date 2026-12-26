@@ -8,6 +8,7 @@ their own licenses. Builds use system headers and libraries.
 | --- | --- | --- |
 | [Standalone Asio](https://think-async.com/Asio/) | C++ networking headers | [Copyright](licenses/asio.txt) and [Boost Software License 1.0](licenses/BSL-1.0.txt) |
 | [libsodium](https://github.com/jedisct1/libsodium) | Cryptography | [ISC](licenses/libsodium.txt) |
+| [OpenSSL 3.0+](https://openssl-library.org/) | TLS 1.3 for device pairing in the default CLI build | [Apache License 2.0](https://openssl-library.org/source/license/) |
 | [libcurl](https://curl.se/libcurl/) | Optional HTTPS pool updates | [curl license](licenses/curl.txt) |
 | [libbpf](https://github.com/libbpf/libbpf) | Optional Linux BPF integration | [BSD 2-Clause option](licenses/libbpf.txt) |
 
