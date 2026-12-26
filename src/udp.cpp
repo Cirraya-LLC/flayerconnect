@@ -75,7 +75,7 @@ struct TargetFlow final : DatagramFlow {
     alignas(64) Buffer input;
 };
 
-class UdpForwarder final : public Forwarder {
+class UdpForwarder final : public DatagramTunnel {
     using Ptr = std::shared_ptr<DatagramFlow>;
     struct Arrival {
         PathId path;           // The completing record supplies the receipt path.
@@ -89,12 +89,44 @@ class UdpForwarder final : public Forwarder {
     };
 
 public:
-    UdpForwarder(Loop& io, const Config& c)
-        : Forwarder(io, c), backends_(io, [this] { withdraw(); }) {
+    UdpForwarder(Loop& io, const Config& c, PacketSink sink = {})
+        : DatagramTunnel(io, c), backends_(io, [this] { withdraw(); }), ip_(std::move(sink)) {
+        if (bool(ip_) != c.ip_policy.has_value())
+            throw std::runtime_error("IP datagrams require a network node");
         start_services();
     }
 
+    bool inject(std::span<const Byte> bytes) override {
+        if (!ip_ || !peer_v2() || !allowed(*cfg_.ip_policy) || !has_budget(*cfg_.ip_policy) ||
+            !any_live(cfg_.ip_policy->allowed) || !accepts(bytes.size()))
+            return false;
+        auto& f = ip_flow(ip_stream(true), *cfg_.ip_policy);
+        f.last = Clock::now();
+        f.route.observe(bytes.size(), f.last);
+        select(f.route, f.last);
+        if (!f.route.choice.primary)
+            return false;
+        sent(0, bytes.size());
+        return emit(f, bytes);
+    }
+
 private:
+    // Each direction owns a fixed stream, its own scheduling policy and its
+    // own receipt bitmap. Feedback follows the sender's mask intersected with
+    // the receiver's local grant. It cannot enlarge either host's path set.
+    std::uint64_t ip_stream(bool outbound) const { return entry() == outbound ? 1 : 2; }
+    DatagramFlow& ip_flow(std::uint64_t id, const Policy& policy) {
+        if (auto it = flows_.find(id); it != flows_.end()) {
+            auto prior = it->second;
+            if (prior->route.policy == policy)
+                return *prior;
+            close(*prior);
+        }
+        auto f = std::make_shared<DatagramFlow>(io_);
+        f->route = {id, policy};
+        opened(0);
+        return *flows_.emplace(id, std::move(f)).first->second;
+    }
     void report_flows() const override {
         backends_.report();
         for (const auto& [id, f] : flows_) {
@@ -124,6 +156,18 @@ private:
     }
 
     void remap(const Config& next, const InstallPermit& install_permit) override {
+        if (ip_) {
+            install_permit();
+            if (cfg_.ip_policy != next.ip_policy || cfg_.quotas != next.quotas) {
+                // Keep the replay windows until the authenticated epoch changes.
+                clear_early();
+                while (!flows_.empty()) {
+                    auto flow = flows_.begin()->second;
+                    close(*flow);
+                }
+            }
+            return;
+        }
         if (entry())
             replace_listeners(
                 listeners_, cfg_, next,
@@ -326,13 +370,13 @@ private:
         h.reply_at = {};
     }
 
-    PathId datagram(Route& route, Kind kind, std::uint64_t serial, std::span<const Byte> bytes,
-                    bool retry = false) {
+    SendResult datagram(Route& route, Kind kind, std::uint64_t serial, std::span<const Byte> bytes,
+                        bool retry = false) {
         if (bytes.size() <= record_payload()) {
             const auto result = try_send(route, kind, serial, bytes, 0, retry);
             if (retry && result.sent)
                 ++retries_;
-            return result.unique;
+            return result;
         }
         if (!peer_v2()) {
             ++rejected_;
@@ -342,7 +386,7 @@ private:
         const auto count = (bytes.size() + room - 1) / room;
         std::array<Byte, udp_payload> packet;
         PathId first{};
-        bool sent_any = false;
+        bool sent_any = false, sent_all = true;
         for (std::size_t i = 0; i < count; ++i) {
             const DatagramFragment part{bytes.size(), count, i, kind == Kind::handoff};
             part.write(packet);
@@ -352,6 +396,7 @@ private:
                 try_send(route, Kind::fragment, serial,
                          std::span(packet).first(fragment_prefix + part.size()), 0, retry);
             sent_any |= result.sent;
+            sent_all &= result.sent;
             if (!i)
                 first = result.unique;
             else if (result.unique != first)
@@ -359,15 +404,15 @@ private:
         }
         if (retry && sent_any)
             ++retries_; // One repair per application datagram, even with multiple pieces.
-        return first;
+        return {first, sent_all};
     }
 
-    void emit(DatagramFlow& f, std::span<const Byte> bytes) {
+    bool emit(DatagramFlow& f, std::span<const Byte> bytes) {
         const bool economy = uses_feedback(f.route.policy.mode);
         if (serial_ == max_datagram_index) {
             // A fresh endpoint epoch is required before reusing a serial.
             ++rejected_;
-            return;
+            return false;
         }
         auto serial = ++serial_;
         if (economy) {
@@ -375,7 +420,7 @@ private:
             serial = datagram_serial(serial, static_cast<std::uint16_t>(h.sent + 1));
             h.sent = serial;
         }
-        PathId leg{};
+        SendResult result;
         // Include the receipt in a return datagram when possible. Retain
         // the original application MTU and never reattach stale feedback
         // when replaying a cached datagram.
@@ -386,14 +431,17 @@ private:
             encode(packet, h.high);
             encode(std::span(packet).subspan(8), h.recent);
             std::ranges::copy(bytes, packet.begin() + receipt_prefix);
-            leg = send(f.route, Kind::datagram_receipt, serial,
-                       std::span(packet).first(receipt_prefix + bytes.size()));
+            result = try_send(f.route, Kind::datagram_receipt, serial,
+                              std::span(packet).first(receipt_prefix + bytes.size()));
             answered(h, Clock::now());
         } else
-            leg = datagram(f.route, Kind::datagram, serial, bytes);
+            result = datagram(f.route, Kind::datagram, serial, bytes);
+        if (ip_ && !result.sent)
+            return false;
+        const auto leg = result.unique;
         const auto path = leg ? leg : f.route.choice.primary;
         if (!economy || !path || !has_budget(f.route.policy))
-            return;
+            return result.sent;
         auto& h = *f.recovery;
         if (h.pending.size() == flow_cache) {
             pop(h);
@@ -401,7 +449,7 @@ private:
         }
         if (cached_ == total_cache) {
             ++cache_evictions_;
-            return;
+            return result.sent;
         }
         const auto now = Clock::now();
         h.pending.push_back({serial, path, now,
@@ -410,6 +458,7 @@ private:
                              f.route.choice.pool != 0});
         ++cached_;
         arm(f, h);
+        return result.sent;
     }
 
     void arm(DatagramFlow& f, Recovery& h) {
@@ -614,6 +663,8 @@ private:
     }
 
     std::optional<UdpBinding> binding_for(const Frame& message) const {
+        if (ip_)
+            return UdpBinding{};
         const auto id = message.policy.service;
         if (!cfg_.services.contains(id) || !has_budget(message.policy))
             return {};
@@ -686,6 +737,14 @@ private:
     }
 
     void receive(Frame message, PathId path) override {
+        if (ip_ && (!peer_v2() || message.flow != ip_stream(message.kind == Kind::receipt) ||
+                    message.kind == Kind::datagram_receipt || !has_budget(message.policy) ||
+                    !(bit(path) & cfg_.ip_policy->allowed) ||
+                    (message.kind == Kind::fragment &&
+                     DatagramFragment::read(message.body).total > 1500))) {
+            ++rejected_;
+            return;
+        }
         if (message.kind == Kind::receipt)
             return receipt(message, message.serial, message.body, path);
         // A copy or repair must not revive a rejected datagram after a
@@ -726,6 +785,8 @@ private:
     }
 
     void deliver(const Frame& message, Arrival arrival, const UdpBinding* expected) {
+        if (ip_)
+            ip_flow(message.flow, message.policy);
         auto it = flows_.find(message.flow);
         Ptr f = it != flows_.end() ? it->second : nullptr;
         if (f && f->route.policy != message.policy) {
@@ -753,7 +814,9 @@ private:
             body = body.subspan(receipt_prefix);
         }
         bool success;
-        if (entry()) {
+        if (ip_) {
+            success = ip_(body);
+        } else if (entry()) {
             success = listeners_.at(f->route.policy.service)->send(f->client, body);
         } else {
             Error ec;
@@ -783,7 +846,7 @@ private:
         if (f.upstream.is_open()) {
             Error ec;
             f.upstream.close(ec);
-        } else
+        } else if (!ip_)
             clients_.erase({f.route.policy.service, f.client});
         flows_.erase(f.route.id);
     }
@@ -818,8 +881,14 @@ private:
     std::map<std::pair<ServiceId, Udp::endpoint>, Ptr> clients_;
     std::map<ServiceId, std::shared_ptr<UdpListener>> listeners_;
     UdpBackends backends_;
+    PacketSink ip_;
 };
 } // namespace
+
+std::unique_ptr<DatagramTunnel> make_ip_forwarder(Loop& io, const Config& c,
+                                                  DatagramTunnel::PacketSink sink) {
+    return std::make_unique<UdpForwarder>(io, c, std::move(sink));
+}
 
 std::unique_ptr<Tunnel> make_udp_forwarder(Loop& io, const Config& c) {
     return std::make_unique<UdpForwarder>(io, c);

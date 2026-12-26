@@ -1,6 +1,7 @@
 #include "doctor.hpp"
 #include "addresses.hpp"
 #include "mesh.hpp"
+#include "overlay.hpp"
 #include "permit.hpp"
 #include "pool.hpp"
 
@@ -79,6 +80,31 @@ void descriptors(Report& out, const Config* cfg) {
     }
     if (limit.rlim_cur != RLIM_INFINITY)
         out.fd_limit = limit.rlim_cur;
+    if (cfg && cfg->overlay) {
+        // Lower bounds. A TCP listener stays open alongside the stream it
+        // accepts. A dialer only needs the stream when its path is enabled.
+        std::size_t fixed = 4, streams = 0; // standard streams and TUN
+        for (const auto& [name, peer] : cfg->overlay->peers) {
+            const auto& tunnel = peer.tunnel;
+            for (const auto& link : tunnel.links) {
+                if (tunnel.outer() == Protocol::udp || !link.dials_tcp(tunnel.role))
+                    ++fixed;
+                if (tunnel.outer() == Protocol::tcp && !tunnel.device_revoked() &&
+                    (tunnel.eligible() & bit(link.path.id)))
+                    ++streams;
+            }
+        }
+        if (limit.rlim_cur < fixed) {
+            out.checks.push_back(
+                {"error", "fd_network", "Raise the open file limit for the TUN and peer paths."});
+            return;
+        }
+        if (limit.rlim_cur < fixed + streams) {
+            out.checks.push_back({"warning", "fd_network_capacity",
+                                  "Raise the open file limit for simultaneous TCP peer paths."});
+            return;
+        }
+    }
     if (cfg && cfg->role == Role::forward) {
         const auto& maps = cfg->direct.mappings;
         const bool tcp = std::ranges::any_of(
@@ -163,6 +189,21 @@ void addresses(Report& out, const Config* cfg, Mask allowed) {
         });
     };
     bool missing = false;
+    if (cfg->overlay) {
+        bool conflict = false;
+        for (const auto& address : cfg->overlay->local)
+            conflict |= present(address);
+        for (const auto& [name, peer] : cfg->overlay->peers) {
+            for (const auto& address : peer.addresses)
+                conflict |= present(address);
+            for (const auto& link : peer.tunnel.links)
+                missing |= !present(link.bind.address, link.device);
+        }
+        if (conflict)
+            out.checks.push_back({"warning", "virtual_address_present",
+                                  "A virtual host address is already local. Check for a running "
+                                  "network or choose a different private range."});
+    }
     for (const auto& [key, mapping] : cfg->direct.mappings)
         missing |= !present(key.second.address);
     if (cfg->role == Role::entry)
@@ -272,10 +313,32 @@ void inspect(Report& out, const std::filesystem::path& file) {
         if (cfg->cipher == Cipher::aes256gcm && !crypto_aead_aes256gcm_is_available())
             return;
         try {
-            allowed = validate_config(*cfg);
+            if (cfg->overlay) {
+                bool authorized = false;
+                for (const auto& [name, peer] : cfg->overlay->peers)
+                    authorized |= validate_config(peer.tunnel) != 0;
+                if (authorized)
+                    out.checks.push_back({"ok", "network_credentials",
+                                          "Checked network device keys and route permissions."});
+                else
+                    out.checks.push_back({"warning", "network_no_peers",
+                                          "No peer currently has an authorized path."});
+                if (!native_tun_name(cfg->overlay->interface))
+                    out.checks.push_back({"error", "tun_interface",
+                                          "Use interface auto or a TUN name for this platform."});
+                out.checks.push_back({"warning", "tun_permissions",
+                                      "Native TUN needs OS permission and unused host routes. "
+                                      "Offline checks do not open an interface or change routes."});
+            } else {
+                allowed = validate_config(*cfg);
+                if (cfg->ip_policy)
+                    out.checks.push_back(
+                        {"warning", "network_peer",
+                         "This is an IP peer file. Run the containing node directory."});
+            }
         } catch (const std::exception&) {
             out.checks.push_back({"error", "endpoint_credentials",
-                                  cfg->device_mode()
+                                  cfg->device_mode() || cfg->overlay
                                       ? "Check the private device key (mode 0600), pinned peer key "
                                         "and any permit signature, revision and expiry."
                                       : "Check the private 32-byte key (mode 0600) and any permit "

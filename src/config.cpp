@@ -5,6 +5,7 @@
 #include "health_snapshot.hpp"
 #include "keys.hpp"
 #include "mesh.hpp"
+#include "overlay.hpp"
 #include "permit.hpp"
 #include "tcp_window.hpp"
 
@@ -46,6 +47,8 @@ std::string_view role_name(Role role) {
         return "transit";
     case Role::rendezvous:
         return "rendezvous";
+    case Role::network:
+        return "network";
     }
     throw std::logic_error("unknown role");
 }
@@ -378,8 +381,10 @@ Mask Config::mask() const {
     return result;
 }
 
-Config read_config(std::istream& input, const std::filesystem::path& root) {
+static Config read_config_impl(std::istream& input, const std::filesystem::path& root,
+                               bool allow_network) {
     Config c;
+    bool ip = false, first = true;
     std::map<Endpoint, std::vector<Endpoint>> map_backups;
     UdpPools udp_pools;
     Mask standby = 0;
@@ -397,6 +402,9 @@ Config read_config(std::istream& input, const std::filesystem::path& root) {
         std::vector<std::string> args;
         for (std::string s; parts >> s;)
             args.push_back(s);
+        if (first && allow_network && key == "role" && args.size() == 1 && args[0] == "network")
+            return read_overlay(input, root, n);
+        first = false;
         try {
             const auto count = args.size();
             if (key != "path" && key != "reverse-path" && key != "via" && key != "punch" &&
@@ -547,6 +555,9 @@ Config read_config(std::istream& input, const std::filesystem::path& root) {
                 if (start)
                     rule.policy.service = number<ServiceId>(args[0], 1, 65535);
                 c.rules.push_back(rule);
+            } else if (key == "ip-policy" && count == 2) {
+                c.ip_policy =
+                    Policy{mode_for(args[0]), args[1] == "all" ? Mask{} : parse_paths(args[1])};
             } else if (key == "permit" && count == 2) {
                 c.permit = PermitFile{args[0], args[1], {}};
             } else if (count != 1)
@@ -581,7 +592,10 @@ Config read_config(std::istream& input, const std::filesystem::path& root) {
                 c.protocol = Protocol::tcp;
             else if (key == "protocol" && args[0] == "udp")
                 c.protocol = Protocol::udp;
-            else if (key == "transport" && args[0] == "udp")
+            else if (key == "protocol" && args[0] == "ip") {
+                c.protocol = Protocol::udp;
+                ip = true;
+            } else if (key == "transport" && args[0] == "udp")
                 c.transport = Protocol::udp;
             else if (key == "transport" && args[0] == "tcp")
                 c.transport = Protocol::tcp;
@@ -633,6 +647,19 @@ Config read_config(std::istream& input, const std::filesystem::path& root) {
     }
     if (input.bad())
         throw Error("reading config failed");
+    if (ip != c.ip_policy.has_value())
+        throw Error("protocol ip and ip-policy MODE all|PATHS must be used together");
+    if (ip) {
+        if (!c.device_mode() || !c.services.empty() || !c.rules.empty() || c.target_source ||
+            !c.carrier_files.empty() || !c.mesh_file.empty() || !c.punches.empty() ||
+            c.kernel != KernelMode::off || c.ip_pool || c.xdp != KernelMode::off)
+            throw Error(
+                "protocol ip requires device keys and dedicated fixed paths without services");
+        if (!c.ip_policy->allowed)
+            c.ip_policy->allowed = c.mask();
+        if (c.ip_policy->allowed & ~c.mask())
+            throw Error("ip-policy refers to an unknown path");
+    }
     for (const auto& [id, rate] : c.rates) {
         if ((c.role != Role::entry && c.role != Role::exit) || !c.services.contains(id))
             throw Error("rate requires an existing endpoint service");
@@ -882,7 +909,7 @@ Config read_config(std::istream& input, const std::filesystem::path& root) {
         return c;
     }
     if (fields.contains("listen") || fields.contains("left") || fields.contains("right") ||
-        c.services.empty() || c.links.empty() || (c.key.empty() && !c.device_mode()))
+        (!ip && c.services.empty()) || c.links.empty() || (c.key.empty() && !c.device_mode()))
         throw Error("endpoint requires a specific service address and port, paths and either "
                     "key-file or device-key with peer-key");
     if (c.services.contains(0) && c.services.size() != 1)
@@ -900,7 +927,8 @@ Config read_config(std::istream& input, const std::filesystem::path& root) {
                  ((entry || l.reverse) && points_to_self(address, l.peer))))
                 throw Error("a path conflicts with a service");
     });
-    if ((c.role == Role::entry && c.rules.empty()) || (c.role == Role::exit && !c.rules.empty()))
+    if (!ip &&
+        ((c.role == Role::entry && c.rules.empty()) || (c.role == Role::exit && !c.rules.empty())))
         throw Error("rules are required on entry and forbidden on exit");
     if (standby & ~c.mask())
         throw Error("standby refers to an unknown path");
@@ -946,12 +974,16 @@ Config read_config(std::istream& input, const std::filesystem::path& root) {
     return c;
 }
 
-Config load_config(const std::filesystem::path& source) {
+Config read_config(std::istream& input, const std::filesystem::path& root) {
+    return read_config_impl(input, root, true);
+}
+
+static Config load_config_impl(const std::filesystem::path& source, bool allow_network) {
     const auto path = std::filesystem::is_directory(source) ? source / "flayer.local.conf" : source;
     std::ifstream input(path);
     if (!input)
         throw Error("cannot open config");
-    auto c = read_config(input, path.parent_path());
+    auto c = read_config_impl(input, path.parent_path(), allow_network);
     if (!c.quotas.empty()) {
         // Validate without sampling or changing the accounting period.
         const Quotas check(c.quotas);
@@ -1014,7 +1046,23 @@ Config load_config(const std::filesystem::path& source) {
     return c;
 }
 
+Config load_config(const std::filesystem::path& source) {
+    return load_config_impl(source, true);
+}
+
+Config load_overlay_peer(const std::filesystem::path& source) {
+    auto peer = load_config_impl(source, false);
+    if (!peer.ip_policy)
+        throw Error("network peers require protocol ip");
+    return peer;
+}
+
 Mask validate_config(const Config& cfg) {
+    if (cfg.overlay) {
+        for (const auto& [name, peer] : cfg.overlay->peers)
+            validate_config(peer.tunnel);
+        return 0;
+    }
     if (cfg.device_revoked())
         return 0;
     auto allowed = cfg.eligible();

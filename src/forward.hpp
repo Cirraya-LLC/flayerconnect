@@ -38,6 +38,25 @@ public:
     void report() const override;
     void reload() override;
     void reconfigure(Config&&) override;
+    // Stage validation, key loading and socket reservations for every peer
+    // before changing a running network.
+    struct Update {
+        Config config;
+        Epoch epoch;
+        std::unique_ptr<SessionKeys> keys;
+        std::vector<Transport::Rebind> rebind;
+        Quotas quotas;
+        PermitInstall install;
+        std::optional<Permit> grant;
+        void stage_permit() {
+            if (install && !grant)
+                grant = install();
+        }
+    };
+    Update prepare(Config next) const;
+    void commit(Update&&);
+    bool report_peer(std::string_view name) const;
+    bool reload_network_permit();
     void relocate(const std::vector<Link>&) override;
     bool meter_control(PathId, std::size_t tx, std::size_t rx) override;
     void segment_quality(PathId, double jitter, double loss) override;
@@ -212,5 +231,12 @@ private:
     std::uint64_t packets_ = 0, copies_ = 0, failed_ = 0, invalid_ = 0;
 };
 std::unique_ptr<Tunnel> make_udp_forwarder(Loop&, const Config&);
+class DatagramTunnel : public Forwarder {
+public:
+    using Forwarder::Forwarder;
+    using PacketSink = std::function<bool(std::span<const Byte>)>;
+    virtual bool inject(std::span<const Byte>) = 0;
+};
+std::unique_ptr<DatagramTunnel> make_ip_forwarder(Loop&, const Config&, DatagramTunnel::PacketSink);
 std::unique_ptr<Tunnel> make_tcp_forwarder(Loop&, const Config&);
 } // namespace flayer

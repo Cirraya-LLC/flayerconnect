@@ -206,6 +206,87 @@ def test(binary, root):
         "missing CA",
     )
 
+    check(build["network"] == build["device_tls"], "unexpected network capability")
+    if build["network"]:
+        plan = root / "network.plan"
+        plan.write_text(
+            "ipv4 100.80.0.0/24\nipv6 fd42:1234::/64\n"
+            "node private-test 127.0.0.1:21000 1\nnode west 127.0.0.1:22000 2\n"
+        )
+        command("network", "init", plan, "network")
+        node = root / "network" / "private-test"
+        peer = node / "west.conf"
+        original = peer.read_text()
+        secrets.extend(
+            ["100.80.0.", "fd42:1234:", command("device-public", node / "west.key")]
+        )
+        codes = doctor(node, role="network")
+        check(
+            codes["tun_permissions"] == "warning"
+            and codes["network_credentials"] == "ok"
+            and codes["local_addresses"] == "ok",
+            "network preflight failed",
+        )
+        if sys.platform in ("darwin", "linux"):
+            host_file = node / "flayer.local.conf"
+            auto = host_file.read_text()
+            local, foreign = (
+                ("utun7", "flayer7")
+                if sys.platform == "darwin"
+                else ("flayer7", "utun7")
+            )
+            host_file.write_text(auto.replace("interface auto", f"interface {local}"))
+            check("tun_interface" not in doctor(node, role="network"), "local TUN name")
+            host_file.write_text(auto.replace("interface auto", f"interface {foreign}"))
+            command("check", node)
+            check(
+                doctor(node, role="network", status=1)["tun_interface"] == "error",
+                "wrong platform TUN name accepted",
+            )
+            host_file.write_text(auto)
+        check("network_peer" in doctor(peer, role="entry"), "peer startup warning")
+        peer.write_text(original.replace("127.0.0.1:21001", "192.0.2.131:21001"))
+        check(
+            "local_address_missing" in doctor(node, role="network", status=1),
+            "missing underlay not detected",
+        )
+        peer.write_text(original)
+        (node / "west.key").chmod(0o644)
+        check(
+            "endpoint_credentials" in doctor(node, role="network", status=1),
+            "unsafe network key accepted",
+        )
+
+        # C listens on 16 TCP paths. Each active path has its own accepted
+        # stream in addition to the listener. A dials the same 16 paths.
+        lines = ["ipv4 100.80.0.0/24", "transport tcp"]
+        for index, name in enumerate("abc"):
+            base = 24000 + 1000 * index
+            lines.append(f"node {name} 127.0.0.1:{base}")
+            lines.extend(
+                f"link {name} {i} 127.0.0.1:{base + i * 10}" for i in range(2, 9)
+            )
+        plan.write_text("\n".join(lines) + "\n")
+        command("network", "init", plan, "many")
+        listener = root / "many" / "c"
+        check(
+            "fd_network" in doctor(listener, role="network", limit=16, status=1),
+            "TUN listeners",
+        )
+        check(
+            doctor(listener, role="network", limit=24)["fd_network_capacity"]
+            == "warning",
+            "accepted streams",
+        )
+        check(
+            "fd_limit" in doctor(listener, role="network", limit=64),
+            "valid TUN capacity",
+        )
+        check(
+            "fd_limit" in doctor(root / "many" / "a", role="network", limit=24),
+            "TCP dialers",
+        )
+
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as directory:

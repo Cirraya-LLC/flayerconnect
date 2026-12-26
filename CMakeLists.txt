@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(FlayerConnect VERSION 0.3.0 LANGUAGES C CXX)
+project(FlayerConnect VERSION 0.4.0 LANGUAGES C CXX)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -72,6 +72,9 @@ add_library(flayer_core STATIC
     src/addresses.cpp
     src/carrier.cpp
     src/config.cpp
+    src/overlay_config.cpp
+    src/overlay_packet.cpp
+    src/overlay_plan.cpp
     src/device.cpp
     src/drill.cpp
     src/health_snapshot.cpp
@@ -113,6 +116,7 @@ target_compile_options(flayer_core PRIVATE -Wall -Wextra -Wpedantic -Wconversion
 
 add_executable(flayer
     src/main.cpp src/console.cpp src/transport.cpp src/listeners.cpp src/backend.cpp src/direct.cpp
+    src/overlay_service.cpp src/tun.cpp
     src/forward.cpp src/udp.cpp src/udp_backend.cpp src/tcp.cpp src/mesh_service.cpp src/rendezvous.cpp)
 target_link_libraries(flayer PRIVATE flayer_core)
 set_property(SOURCE src/main.cpp APPEND PROPERTY COMPILE_DEFINITIONS "FLAYER_VERSION=\"${PROJECT_VERSION}\"")
@@ -219,7 +223,26 @@ if(BUILD_TESTING)
             set_tests_properties(${suite}_${scenario} PROPERTIES TIMEOUT 90 RUN_SERIAL TRUE)
         endforeach()
     endfunction()
+    add_executable(flayer_tun_tests tests/tun_io.cpp src/tun.cpp)
+    target_link_libraries(flayer_tun_tests PRIVATE flayer_core)
+    add_test(NAME tun_io COMMAND flayer_tun_tests)
+    set_tests_properties(tun_io PROPERTIES TIMEOUT 10 LABELS "smoke")
+    add_test(NAME overlay_plan COMMAND "${Python3_EXECUTABLE}"
+             "${CMAKE_CURRENT_SOURCE_DIR}/tests/overlay_plan.py" "$<TARGET_FILE:flayer>")
+    set_tests_properties(overlay_plan PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE LABELS "smoke")
     if(FLAYER_DEVICE_TLS)
+        flayer_scenarios(overlay mesh paths trust reload)
+        add_test(NAME overlay_policy COMMAND "${Python3_EXECUTABLE}"
+                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/overlay_policy.py" "$<TARGET_FILE:flayer>")
+        add_test(NAME overlay_permits COMMAND "${Python3_EXECUTABLE}"
+                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/overlay_policy.py" "$<TARGET_FILE:flayer>" permits)
+        set_tests_properties(overlay_policy overlay_permits PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
+        set_tests_properties(overlay_mesh PROPERTIES LABELS "smoke")
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            add_test(NAME overlay_linux COMMAND "${Python3_EXECUTABLE}"
+                     "${CMAKE_CURRENT_SOURCE_DIR}/tests/overlay_linux.py" "$<TARGET_FILE:flayer>")
+            set_tests_properties(overlay_linux PROPERTIES TIMEOUT 100 RUN_SERIAL TRUE SKIP_RETURN_CODE 77)
+        endif()
         add_executable(flayer_device_tls_tests tests/device_tls.cpp)
         target_link_libraries(flayer_device_tls_tests PRIVATE flayer_core OpenSSL::SSL OpenSSL::Crypto)
         add_test(NAME device_tls COMMAND flayer_device_tls_tests)

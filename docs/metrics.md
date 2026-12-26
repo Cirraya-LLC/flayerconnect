@@ -49,8 +49,9 @@ confirm that the process is still running.
 
 | Field | Meaning |
 | --- | --- |
-| `role` | `entry`, `exit`, `forward`, `relay`, `transit` or `rendezvous` |
+| `role` | `entry`, `exit`, `forward`, `relay`, `transit`, `rendezvous` or `network` |
 | `summary` | Numeric process totals and gauges from the native summary. Fields depend on the role and relay transport. |
+| `peers` | [Network nodes](overlay.md) only. `peer_index` is a local ordinal starting at 1 in name order. Each row has `online`, `live_mask`, `enabled_mask`, duplicate, retry, rejection and key counters. Aliases, addresses and keys are omitted. |
 | `paths` | Entry and exit health and traffic samples ordered by numeric slot `id` (1–32). Empty for roles without endpoint paths. |
 | `paths[].usable` | 1 when enabled, available and live with no exhausted limit, local quota pause or peer pause. A standby can be usable even if a particular service never selects it. |
 | `transport` | Optional [peer capability and transmit limits](transport.md). Includes `peer_transport`, `record_payload` and, where applicable, `tcp_window_limit` and `path_mtu`. |

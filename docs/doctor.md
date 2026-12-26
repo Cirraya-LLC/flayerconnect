@@ -18,6 +18,16 @@ For a file or a directory containing `flayer.local.conf`, it checks the
 configured role and only the relevant optional features. A warning about
 an unused host capability can disappear when a configuration is supplied.
 
+For [virtual networks](overlay.md) pass the full node directory. The check
+validates all active peer keys and grants, inspects underlay binds and warns
+about virtual addresses already present. `tun_interface` flags a name for the
+wrong operating system. `fd_network` means the TUN and listeners cannot fit
+in the descriptor limit. `fd_network_capacity` warns when simultaneous TCP
+streams would exceed it. These estimates are lower bounds.
+`tun_permissions` is a reminder
+that native interface creation, route conflicts and privileges are checked
+only at startup. No test interface is created.
+
 ## Read the result
 
 Exit status **0** means no errors were found. Warnings are allowed.

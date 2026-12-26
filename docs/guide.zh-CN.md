@@ -1,5 +1,7 @@
 # FlayerConnect 运行指南
 
+要让受信主机直接通过 IPv4 或 IPv6 互访，请先看[三层主机组网](overlay.zh-CN.md)。下文示例主要面向指定端口的服务转发。
+
 只想查看本机网络时，执行 `flayer net --sample-ms 1000`，无需启动隧道。部署前用 `flayer drill 配置目录 来源IP` 检查备用线路能否接管。详见[网络监测与故障演练](diagnostics.zh-CN.md)。
 
 第一次使用可直接打开[纯终端向导](terminal.zh-CN.md)，或运行 `./build/flayer gui` 打开本机图形控制台。需要关闭终端后继续运行时，先停下前台实例，再把本机节点交给[用户级后台服务](service.zh-CN.md)。

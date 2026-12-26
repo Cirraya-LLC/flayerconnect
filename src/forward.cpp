@@ -69,6 +69,8 @@ Forwarder::Forwarder(Loop& io, const Config& cfg)
 
 std::uint64_t Forwarder::opened(ServiceId id) {
     active_since_tick_ = true;
+    if (cfg_.ip_policy)
+        return ++opened_;
     auto& stats = ports_.at(id);
     ++stats.opened;
     ++stats.active;
@@ -76,18 +78,21 @@ std::uint64_t Forwarder::opened(ServiceId id) {
 }
 
 void Forwarder::closed(ServiceId id) {
-    --ports_.at(id).active;
+    if (!cfg_.ip_policy)
+        --ports_.at(id).active;
 }
 
 void Forwarder::delivered(ServiceId id, std::size_t bytes) {
     active_since_tick_ = true;
     ++delivered_;
-    ports_.at(id).delivered += bytes;
+    if (!cfg_.ip_policy)
+        ports_.at(id).delivered += bytes;
 }
 
 void Forwarder::sent(ServiceId id, std::size_t bytes) {
     active_since_tick_ = true;
-    ports_.at(id).sent += bytes;
+    if (!cfg_.ip_policy)
+        ports_.at(id).sent += bytes;
 }
 
 void Forwarder::credited(PathId id, std::size_t bytes, Time sent, Time now) {
@@ -198,6 +203,13 @@ void Forwarder::start_services() {
 }
 
 void Forwarder::reconfigure(Config&& next) {
+    commit(prepare(std::move(next)));
+}
+
+Forwarder::Update Forwarder::prepare(Config next) const {
+    if (cfg_.ip_policy.has_value() != next.ip_policy.has_value() ||
+        cfg_.ip_context != next.ip_context)
+        throw std::runtime_error("network assignment requires a restart");
     if (cfg_.tcp_window != next.tcp_window || cfg_.path_mtu != next.path_mtu)
         throw std::runtime_error("tcp-window and path-mtu require a restart");
     if (cfg_.role != next.role || cfg_.protocol != next.protocol || cfg_.outer() != next.outer() ||
@@ -222,6 +234,8 @@ void Forwarder::reconfigure(Config&& next) {
         if (match == next.links.end() ||
             (match->bind != original.bind && (!cfg_.ip_pool || cfg_.permit)))
             throw std::runtime_error("path IDs and local binds require a restart");
+        if (cfg_.ip_policy && match->peer != original.peer)
+            throw std::runtime_error("network path addresses require a restart");
         if (match->reverse != original.reverse)
             throw std::runtime_error("changing TCP connection direction requires a restart");
         if (match->bind != original.bind) {
@@ -241,12 +255,17 @@ void Forwarder::reconfigure(Config&& next) {
         std::iter_swap(next.links.begin() + static_cast<std::ptrdiff_t>(i), match);
     }
     Quotas quotas(next.quotas);
-    std::optional<Permit> grant;
+    PermitInstall install;
+    if (replacement && next.permit && !next.device_revoked())
+        install = reserve_permit(next, replacement->service_id(), 0);
+    return {std::move(next),    fresh, std::move(replacement), std::move(rebind), std::move(quotas),
+            std::move(install), {}};
+}
+
+void Forwarder::commit(Update&& update) {
+    auto& [next, fresh, replacement, rebind, quotas, install, grant] = update;
     flush_usage();
-    remap(next, [&] {
-        if (replacement && next.permit && !next.device_revoked())
-            grant = verify_permit(next, replacement->service_id(), 0, PermitUse::install);
-    });
+    remap(next, [&] { update.stage_permit(); });
     const bool reset = bool(replacement);
     if (reset) {
         apply(0);
@@ -284,7 +303,7 @@ void Forwarder::reconfigure(Config&& next) {
     cfg_ = std::move(next);
     rates_.configure(cfg_, Clock::now());
     refresh_quotas();
-    if (cfg_.ip_pool || reset) {
+    if (cfg_.ip_pool || cfg_.ip_policy || reset) {
         const auto allowed =
             permit_ ? (unix_seconds() < permit_->expires ? permit_->allowed : Mask{}) : cfg_.mask();
         apply(cfg_.eligible() & allowed);
@@ -341,6 +360,23 @@ void Forwarder::reload() {
     }
     apply_permit(next);
     tick(Clock::now());
+}
+
+bool Forwarder::reload_network_permit() {
+    // A node reloads many independent grants. An unchanged, still-valid
+    // statement is a no-op. A changed one passes the usual strict check
+    // again while installing, including the persisted revision floor.
+    if (permit_) {
+        const auto next =
+            verify_permit(cfg_, keys_->service_id(), permit_->revision - 1, PermitUse::check);
+        if (next.revision == permit_->revision) {
+            if (next.allowed != permit_->allowed || next.expires != permit_->expires)
+                throw std::runtime_error("conflicting network permit at same revision");
+            return false;
+        }
+    }
+    reload();
+    return true;
 }
 
 void Forwarder::check_expiry() {
@@ -1176,6 +1212,19 @@ void Forwarder::report_route(const Route& r, const Address& client) const {
     }
     if (entry())
         std::cout << " carrier=" << cfg_.carrier_for(client);
+}
+
+bool Forwarder::report_peer(std::string_view name) const {
+    Mask live = 0;
+    for (const auto& path : paths_)
+        if (eligible(path.id))
+            live |= bit(path.id);
+    const bool online = peer_v2() && keys_->sender() && live;
+    std::cout << "network_peer peer=" << name << " live=" << live << " enabled=" << enabled_
+              << " online=" << online << " duplicates=" << duplicates_ << " rejected=" << rejected_
+              << " invalid=" << invalid_ << " retries=" << retries_;
+    keys_->report(std::cout, "");
+    return online;
 }
 
 void Forwarder::report() const {

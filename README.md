@@ -4,9 +4,10 @@
 
 English · [Simplified Chinese](README.zh-CN.md) · [Apache-2.0](LICENSE)
 
-FlayerConnect is a self-hosted TCP and UDP forwarder for Linux and macOS.
-Applications connect to one address and port. The two endpoints choose paths
-locally and can switch relays while keeping an application connection open.
+FlayerConnect connects trusted hosts and forwards TCP and UDP services on
+Linux and macOS. Choose virtual IP addresses for host access or map individual
+ports. Endpoints choose paths locally and can switch relays while keeping
+an application connection open.
 
 - **Match the traffic.** New tunnels favor low delay for interactive flows and throughput for sustained transfers.
 - **Connect without installing a client.** Publish a service address with optional [health-aware DNS](docs/usage.md#clientless-access).
@@ -14,7 +15,13 @@ locally and can switch relays while keeping an application connection open.
 - **Share a tunnel.** Give each port its own sources, paths, rate limits and backup targets.
 - **Update a running network.** Publish signed changes to relay pools without changing the client port.
 
-**New in 0.3.0** · [Device pairing and automatic session keys](docs/device.md).
+**New in 0.4.0** · [Connect hosts by virtual IP](docs/overlay.md).
+Generate private node directories with `flayer network init`. Each node uses
+one TUN interface, exact IPv4 and IPv6 host routes and a pinned identity per
+peer. Native startup needs network administration permissions. The Linux TUN
+test runs in isolated namespaces. Privileged macOS utun operation is unverified.
+
+[Device pairing and automatic session keys](docs/device.md).
 Set `auth device` on a pair, protected gateway plan or signed pool profile.
 Each endpoint keeps its own private key. Existing tunnels retain their pre-shared keys.
 

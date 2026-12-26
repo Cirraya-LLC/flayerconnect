@@ -48,7 +48,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends \
             g++ cmake ninja-build pkg-config libasio-dev libsodium-dev \
-            libcurl4-openssl-dev openssl libssl-dev clang-18 libbpf-dev iproute2
+            libcurl4-openssl-dev openssl libssl-dev clang-18 libbpf-dev iproute2 iputils-ping
 
       - name: Install macOS dependencies
         if: runner.os == 'macOS'
@@ -102,6 +102,12 @@ jobs:
       - name: Run normal tests
         if: matrix.profile == 'release'
         run: ctest --test-dir build --parallel 1 --output-on-failure --no-tests=error
+
+      - name: Verify host routing in isolated Linux namespaces
+        if: runner.os == 'Linux' && matrix.profile == 'release'
+        run: |
+          sudo -n env FLAYER_TEST_REQUIRE_TUN=1 "$(command -v ctest)" \
+            --test-dir build -R '^overlay_linux$' --no-tests=error --output-on-failure
 
       - name: Run portable smoke tests
         if: matrix.profile == 'portable'

@@ -26,6 +26,9 @@ SUMMARY = {
     "relay": "relayed rejected bytes errors batches batch_peak",
     "rendezvous": "registrations active relayed relay_bytes relay_limit relay_exhausted answers rejected",
     "transit": "bytes",
+    "network": (
+        "peers online tx_packets rx_packets tx_bytes rx_bytes dropped invalid_ip unavailable tun_errors"
+    ),
 }
 HEALTH = "id enabled live standby rtt_ms loss available jitter_ms queue_bytes"
 TRAFFIC = (
@@ -57,6 +60,10 @@ GAUGES = (
     | DECIMALS
     | {
         "generation",
+        "peers",
+        "online",
+        "live_mask",
+        "enabled_mask",
         "rekey_seconds",
         "device",
         "maps",
@@ -181,6 +188,64 @@ def key_metrics(line):
     return {**labels, **counters}
 
 
+def network_metrics(report, details):
+    # Peer aliases and paths are private. Slot numbers follow the sorted
+    # snapshot order and are meaningful only within the current node.
+    summary = report["summary"]
+    if not 1 <= summary["peers"] <= 31 or summary["dropped"] != sum(
+        summary[key] for key in ("invalid_ip", "unavailable", "tun_errors")
+    ):
+        raise Invalid
+    peers, names = [], set()
+    details.seek(0)
+    for raw in details:
+        if not raw.startswith(b"network_peer ") or len(peers) >= summary["peers"]:
+            raise Invalid
+        line = raw.decode("ascii", errors="replace")
+        keys = key_metrics(line)
+        if keys.pop("mode") != "device":
+            raise Invalid
+        values = fields(line, "online duplicates rejected invalid retries")
+        labels = {}
+        for token in line.split()[1:]:
+            name, _, value = token.partition("=")
+            if name in ("peer", "enabled", "live"):
+                if name in labels:
+                    raise Invalid
+                labels[name] = value
+        name = labels.get("peer", "")
+        live = number("mask", labels.get("live", ""))
+        enabled = number("mask", labels.get("enabled", ""))
+        if (
+            not re.fullmatch(r"[A-Za-z0-9_-]{1,40}", name)
+            or name.lower() in names
+            or enabled >= 2**MAX_PATHS
+            or live & ~enabled
+            or values["online"] > 1
+            or (
+                values["online"]
+                and (not live or keys["state"] not in ("active", "rotating"))
+            )
+            or (keys["state"] == "revoked" and enabled)
+        ):
+            raise Invalid
+        names.add(name.lower())
+        peers.append(
+            dict(
+                peer_index=len(peers) + 1,
+                live_mask=live,
+                enabled_mask=enabled,
+                **values,
+                **keys,
+            )
+        )
+    if len(peers) != summary["peers"] or summary["online"] != sum(
+        p["online"] for p in peers
+    ):
+        raise Invalid
+    report["peers"] = peers
+
+
 def service_metrics(report, details):
     role = report["role"]
     direct = role == "forward"
@@ -190,6 +255,8 @@ def service_metrics(report, details):
     details.seek(0)
     for raw in details:
         line = raw.decode("ascii", errors="replace")
+        if line.startswith("network_peer "):
+            raise Invalid
         if line.startswith("session_keys "):
             if role not in ("entry", "exit") or "session_keys" in report:
                 raise Invalid
@@ -332,7 +399,10 @@ def decode(header, rows, summary, details):
         "summary": stats,
         "paths": [paths[i] for i in sorted(paths)],
     }
-    service_metrics(report, details)
+    if role == "network":
+        network_metrics(report, details)
+    else:
+        service_metrics(report, details)
     return report
 
 
@@ -359,6 +429,7 @@ def read_report(stream, size=None):
                 b"traffic",
                 b"transport ",
                 b"session_keys ",
+                b"network_peer ",
                 b"summary",
                 b"backend",
                 b"udp-backend",
@@ -377,7 +448,14 @@ def read_report(stream, size=None):
                 if len(rows) >= 2 * MAX_PATHS:
                     raise Invalid
                 rows.append(line)
-            elif tag in ("rate", "backend", "udp-backend", "transport", "session_keys"):
+            elif tag in (
+                "rate",
+                "backend",
+                "udp-backend",
+                "transport",
+                "session_keys",
+                "network_peer",
+            ):
                 # Retain at most the input window as bytes. Parse service rows
                 # only for the final committed report, never for a torn tail.
                 details.write(raw)
@@ -411,15 +489,25 @@ def prometheus(report):
         "id": "path_id",
         "service": "service_id",
         "listener_index": "listener_index",
+        "peer_index": "peer_index",
         "slot": "slot",
     }
     keys = report.get("session_keys", {}).copy()
     if keys:
         keys["device"] = int(keys.pop("mode") == "device")
         keys["state"] = KEY_STATES[keys["state"]]
+    peers = [
+        {
+            **peer,
+            "state": KEY_STATES[peer["state"]],
+            "rekey_seconds": peer.get("rekey_seconds", 0),
+        }
+        for peer in report.get("peers", [])
+    ]
     for prefix, rows in (
         ("", [report["summary"]]),
         ("session_keys_", [keys] if keys else []),
+        ("network_peer_", peers),
         ("transport_", [report["transport"]] if "transport" in report else []),
         ("path_", report["paths"]),
         ("backend_", report.get("backends")),

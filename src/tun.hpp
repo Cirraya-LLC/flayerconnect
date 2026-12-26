@@ -1,0 +1,27 @@
+#pragma once
+
+#include "transport.hpp"
+
+namespace flayer {
+struct TunSettings {
+    std::string name = "auto";
+    unsigned mtu = 1280;
+    std::vector<Address> local;
+    std::vector<Address> peers;
+};
+
+class Tun {
+public:
+    virtual ~Tun() = default;
+    virtual std::string_view name() const = 0;
+    // A single nonblocking packet write. Backpressure drops the packet,
+    // so no queued traffic can outlive a peer's authorization.
+    virtual bool write(std::span<const Byte>) = 0;
+};
+
+// A nonnegative descriptor selects the raw AF_UNIX datagram adapter. The
+// caller retains its descriptor and must leave packet I/O to this event loop.
+// The receive span is only valid until the callback returns.
+std::unique_ptr<Tun> open_tun(Loop&, const TunSettings&, int inherited_fd,
+                              std::function<void(std::span<const Byte>)> on_packet);
+} // namespace flayer

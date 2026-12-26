@@ -2,7 +2,25 @@
 
 ## Unreleased
 
-The development version is 0.3.0. No release date has been set.
+The development version is 0.4.0. No release date has been set.
+
+### Virtual host networking in 0.4.0
+
+- Use [`network init`](docs/overlay.md) to assign private virtual addresses
+  and provision independent pinned pairs for 2–32 nodes. Inspect a node with
+  `network show` and an assigned destination with `network route`.
+- `role network` uses a Linux TUN or macOS utun interface with explicit
+  IPv4 and IPv6 host routes. Both endpoints need a 0.4 build with device TLS.
+  The handshake binds the network and host assignments. Existing service
+  protocols retain their previous handshake inputs.
+- Each direction chooses paths independently and uses the datagram engine
+  for fragmentation, duplicate suppression and feedback. Reload peer pins
+  with `SIGUSR2`, reload signed grants independently with `SIGHUP` and
+  inspect anonymized per-peer counters with `metrics`.
+- The CLI requires OS privileges to manage native interfaces. Linux tests
+  use private network namespaces. macOS native setup remains unverified.
+  The C API is unchanged. Use `find_package(FlayerRoute 0.4 CONFIG REQUIRED)`
+  with this release's installation.
 
 ### Device identity and key management in 0.3.0
 

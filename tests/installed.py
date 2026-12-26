@@ -38,6 +38,27 @@ def check_devices(binary, home, env):
         return
 
     # Extract data only. Never execute documentation as a shell script.
+    plans = []
+    for page in ("overlay.md", "overlay.zh-CN.md"):
+        text = (ROOT / "docs" / page).read_text(encoding="utf-8")
+        plans.append(
+            text.partition("cat > hosts.plan <<'EOF'\n")[2].partition("\nEOF\n")[0]
+        )
+    if not plans[0] or plans[0] != plans[1]:
+        raise ValueError("network plans differ between guides")
+    (Path(home) / "hosts.plan").write_text(plans[0] + "\n")
+    run("network", "init", "hosts.plan", "hosts")
+    for name, other in (("east", "west"), ("west", "east")):
+        folder = f"hosts/{name}"
+        run("check", folder)
+        plan = json.loads(run("network", "show", folder, "--json"))
+        (peer,) = plan["peers"]
+        if peer["name"] != other or len(peer["addresses"]) != 2:
+            raise ValueError("installed network assignment failed")
+        for ip in peer["addresses"]:
+            if f"peer={other} " not in run("network", "route", folder, ip):
+                raise ValueError("installed network route missing")
+
     manifests = []
     examples = []
     for page in ("device.md", "device.zh-CN.md"):
@@ -126,6 +147,7 @@ def smoke(prefix):
                     or info["version"] != version
                     or not isinstance(info["pool_https"], bool)
                     or not isinstance(info["device_tls"], bool)
+                    or info["network"] != info["device_tls"]
                     or not isinstance(info["bpf"], bool)
                     or info["udp_relay_batch"] < 1
                     or info["transport_version"] != 2

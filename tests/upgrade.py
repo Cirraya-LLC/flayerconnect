@@ -9,6 +9,7 @@ from pathlib import Path
 
 from device_sessions import mismatch, network, rotate
 from integration import LOCAL, Lab, check, stream
+from overlay_tools import bundle
 from pool import scenario as exercise_pool
 from services import backend
 
@@ -135,6 +136,29 @@ def device_upgrade(previous, candidate):
         print(protocol, "device rekey and relay upgrade passed")
 
 
+def network_upgrade(previous, candidate):
+    """Keep 0.3 device services working during a staggered 0.4 upgrade."""
+    for protocol in ("tcp", "udp"):
+        for side in ("entry", "exit"):
+            with network(
+                candidate,
+                protocol,
+                protocol,
+                via="relays",
+                short=side,
+                programs={side: previous, "a": previous, "b": previous},
+            ) as (lab, target):
+                rotate(lab, target)
+            print(protocol, "device baseline", side, "rekey passed")
+    with bundle(candidate) as root:
+        for config in (root / "a", root / "a/b.conf"):
+            result = subprocess.run(
+                [previous, "check", config], capture_output=True, timeout=5, check=False
+            )
+            check(result.returncode == 1, "pre-network baseline accepted IP role")
+    print("older build rejected both network and peer configuration")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("baseline", type=Path)
@@ -144,7 +168,13 @@ def main():
         action="store_true",
         help="also exercise signed subscriptions, mixed relays and stored state",
     )
-    parser.add_argument(
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument(
+        "--network-upgrade",
+        action="store_true",
+        help="check device-mode continuity and host-network rejection with a 0.3 baseline",
+    )
+    modes.add_argument(
         "--device",
         action="store_true",
         help="check a PSK-only baseline against device endpoints and through older relays",
@@ -166,6 +196,8 @@ def main():
                 signed_pool(previous, candidate, protocol, side)
     if args.device:
         device_upgrade(previous, candidate)
+    if args.network_upgrade:
+        network_upgrade(previous, candidate)
 
 
 if __name__ == "__main__":

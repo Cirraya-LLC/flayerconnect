@@ -2,8 +2,7 @@
 
 [English guide](usage.md) · [中文指南](../README.zh-CN.md) · [功能清单](features.zh-CN.md) · [Contributing](../CONTRIBUTING.md)
 
-FlayerConnect helps operators route TCP and UDP services through paths they
-control. Each endpoint keeps making local forwarding decisions when an
+FlayerConnect connects hosts and routes TCP and UDP services over paths the operator controls. Each endpoint keeps making local forwarding decisions when an
 optional publisher or dashboard is unavailable. Permissions, signed
 configuration expiry and local traffic budgets still apply.
 
@@ -11,6 +10,7 @@ configuration expiry and local traffic budgets still apply.
 
 | Goal | Try it | Current boundary |
 | --- | --- | --- |
+| Connect trusted hosts | [Virtual IP networks](overlay.md) | Opt-in TUN, 2–32 hosts, exact IPv4 and IPv6 routes. Privileged macOS utun needs field verification. |
 | Run one service | [Local encrypted tunnel](quickstart.md) | The endpoints must remain available. |
 | Forward multiple ports | [Direct mappings](usage.md#forward-a-port-on-one-machine) | One-to-one mappings, up to 256 ports per rule. Direct mode adds no encryption. |
 | Share encrypted paths | [Numbered services and reverse TCP paths](ports.md) · [Payload limits](rates.md) | One application protocol per pair. Limits apply on the sending endpoint. |
@@ -45,10 +45,12 @@ configuration expiry and local traffic budgets still apply.
 
 ## Next milestone
 
-The proposed 0.4 milestone adds an opt-in layer-three network with TUN
-interfaces and virtual addresses. The 0.3 CLI still forwards configured
-services. Address assignment, route isolation and platform permissions
-need their own design and tests before enabling network-wide forwarding.
+The 0.4 tree provisions host networks offline. Next, evaluate how a network
+owner can enroll or remove one host without reprovisioning other pairs,
+review effective access to a resource, and distribute revocations with
+bounded offline validity. Keep local configuration and routing usable during
+a control-service outage. Subnet routing, DNS management and exit nodes
+remain separate design work.
 
 ## Longer-term work
 

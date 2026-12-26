@@ -7,6 +7,7 @@
 #include "kernel.hpp"
 #include "mesh.hpp"
 #include "network.hpp"
+#include "overlay_service.hpp"
 #include "permit.hpp"
 #include "pool.hpp"
 #include "protect.hpp"
@@ -36,6 +37,8 @@ constexpr auto usage =
     "flayer gui    本机图形控制台。添加 --demo 可体验双线路故障切换\n\n"
     "Usage: flayer menu|gui [--demo | --sessions DIR | --bundle DIR | NAME=CONFIG ...] [--edit]\n"
     "       flayer keygen KEY | id KEY | check CONFIG | run CONFIG\n"
+    "       flayer network init PLAN DIRECTORY | network show NODE [--json]\n"
+    "       flayer network route NODE DESTINATION_IP | run NODE [--tun-fd N]\n"
     "       flayer device-keygen PATH | device-public PATH | device-id CONFIG\n"
     "       flayer --version | version [--json]\n"
     "       flayer doctor [--json] [CONFIG]\n"
@@ -116,7 +119,7 @@ int main(int argc, char** argv) {
         if (action == "version" && argc == 3 && std::string_view(argv[2]) == "--json") {
             std::cout << "{\"schema_version\":1,\"version\":\"" FLAYER_VERSION "\",\"pool_https\":"
                       << std::boolalpha << pool_https_supported()
-                      << ",\"device_tls\":" << device_tls
+                      << ",\"device_tls\":" << device_tls << ",\"network\":" << device_tls
 #ifdef FLAYER_HAVE_BPF
                       << ",\"bpf\":true"
 #else
@@ -148,6 +151,8 @@ int main(int argc, char** argv) {
             launch_console(Console::gui, argc, argv);
         if (action == "lab")
             launch_console(Console::lab, argc, argv);
+        if (action == "network")
+            return overlay_command(argc, argv);
         if (action == "net")
             return network_command(argc, argv);
         if (action == "ips" && argc == 2) {
@@ -239,7 +244,13 @@ int main(int argc, char** argv) {
             return 0;
         }
         const bool direct = action == "forward" && (argc == 5 || argc == 6);
-        if (!direct && argc != 3) {
+        int tun_fd = -1;
+        if (action == "run" && argc == 5 && std::string_view(argv[3]) == "--tun-fd") {
+            const std::string_view arg(argv[4]);
+            const auto [end, ec] = std::from_chars(arg.data(), arg.data() + arg.size(), tun_fd);
+            if (ec != std::errc{} || end != arg.data() + arg.size() || tun_fd < 3)
+                throw std::runtime_error("expected --tun-fd N with N >= 3");
+        } else if (!direct && argc != 3) {
             std::cerr << usage;
             return 2;
         }
@@ -276,6 +287,10 @@ int main(int argc, char** argv) {
         }
         auto cfg = direct ? single_mapping(argv[2], argv[3], argv[4], argc == 6 ? argv[5] : "")
                           : load_config(argv[2]);
+        if (tun_fd >= 0 && !cfg.overlay)
+            throw std::runtime_error("--tun-fd requires role network");
+        if (cfg.ip_policy && action == "run")
+            throw std::runtime_error("run the network node directory, not a peer config");
         auto report_cipher = [&cfg] {
             if (cfg.role == Role::entry || cfg.role == Role::exit)
                 std::cout << "cipher=" << cipher_name(cfg.cipher)
@@ -299,7 +314,9 @@ int main(int argc, char** argv) {
         asio::signal_set signals(io, SIGTERM, SIGINT);
         signals.async_wait([&io](Error, int) { io.stop(); });
         std::unique_ptr<Service> service;
-        if (cfg.mesh)
+        if (cfg.overlay)
+            service = make_overlay(io, cfg, tun_fd);
+        else if (cfg.mesh)
             service = make_mesh(io, cfg);
         else if (cfg.role == Role::forward)
             service = make_direct(io, std::move(cfg.direct));

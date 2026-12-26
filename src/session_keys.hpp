@@ -32,7 +32,7 @@ public:
     void expire(const Epoch&);
     std::uint64_t generation() const { return generation_; }
     Epoch peer() const { return peer_; }
-    void report(std::ostream&) const;
+    void report(std::ostream&, std::string_view prefix = "session_keys") const;
 
 private:
     struct Exchange;

@@ -36,6 +36,12 @@ Check all shared output manually, including screenshots.
   every peer, replace its key and check the new pin before restoring traffic.
   Refreshing a session key leaves the pinned identities unchanged. A signed
   pool update changes paths only. This integration has no independent audit.
+- In [network mode](docs/overlay.md), a trusted peer can reach services
+  bound to the virtual address, including wildcard listeners. Restrict
+  them with a host firewall. Protect the provisioning host, plan, node
+  directories and permission state. Run only a trusted binary and trusted
+  configurations with interface management privileges. A virtual host
+  route overrides broader routes. Check for overlap before starting.
 - Direct mappings preserve the application's original protocol. The optional
   tunnel setting `cipher none` authenticates readable payloads. Keep
   confidentiality requirements explicit when configuring either mode.

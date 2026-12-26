@@ -2,6 +2,9 @@
 
 [Quick start](../README.md) · [Simplified Chinese](../README.zh-CN.md)
 
+To connect entire hosts by IP, follow the [virtual network guide](overlay.md).
+The service forwarding examples below only expose the configured ports.
+
 This is a **research prototype** for trusted endpoints. Bind the entry to a specific
 local IP and restrict its source CIDRs. The exit connects only to its configured
 targets. The encrypted portion runs between entry and exit. Losing either endpoint,

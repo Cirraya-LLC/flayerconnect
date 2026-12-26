@@ -87,6 +87,10 @@ struct SessionKeys::Exchange {
     const bool numbered;
     const unsigned interval;
     const std::array<Byte, 4> settings;
+    // Local associated data, never sent in a handshake record. Empty for
+    // existing port services so their signatures and exporter stay identical.
+    static constexpr std::size_t max_context = 192;
+    const Bytes ip_context;
     Epoch local, installed{}, installed_peer{}, retired_peer{};
     std::uint64_t sequence{};
     std::unique_ptr<Round> round;
@@ -99,8 +103,11 @@ struct SessionKeys::Exchange {
         : keys(std::move(pair)), context(*keys), role(cfg.role), protocol(cfg.protocol),
           cipher(cfg.cipher), numbered(cfg.numbered()), interval(cfg.rekey_seconds),
           settings{static_cast<Byte>(protocol), static_cast<Byte>(cfg.outer()),
-                   static_cast<Byte>(cipher), static_cast<Byte>(numbered)},
-          local(process) {}
+                   static_cast<Byte>(cipher), static_cast<Byte>(cfg.ip_policy ? 2 : numbered)},
+          ip_context(cfg.ip_context.begin(), cfg.ip_context.end()), local(process) {
+        if (ip_context.size() > max_context || cfg.ip_policy.has_value() != !ip_context.empty())
+            throw std::runtime_error("protocol ip needs a network host assignment");
+    }
 
     bool entry() const { return role == Role::entry; }
 
@@ -125,12 +132,14 @@ struct SessionKeys::Exchange {
             append(packet, local);
             append(packet, dest);
             append(packet, bytes.subspan(offset, std::min(chunk, bytes.size() - offset)));
+            const auto wire_size = packet.size();
             append(packet, keys->peer);
+            append(packet, ip_context);
             std::array<Byte, tag> signature{};
             if (crypto_sign_detached(signature.data(), nullptr, packet.data(), packet.size(),
                                      keys->secret.bytes.data()) != 0)
                 throw std::runtime_error("device signing failed");
-            packet.resize(packet.size() - keys->peer.size());
+            packet.resize(wire_size);
             append(packet, signature);
             offset += chunk;
         } while (offset < bytes.size());
@@ -160,11 +169,12 @@ struct SessionKeys::Exchange {
         f.contents = p.subspan(header, p.size() - header - tag);
         if (f.contents.size() != std::min(chunk, f.total - f.offset))
             return {};
-        std::array<Byte, header + chunk + crypto_sign_PUBLICKEYBYTES> signed_bytes{};
+        std::array<Byte, header + chunk + crypto_sign_PUBLICKEYBYTES + max_context> signed_bytes{};
         const auto end = std::ranges::copy(p.first(p.size() - tag), signed_bytes.begin()).out;
-        std::ranges::copy(keys->local, end);
+        const auto after_key = std::ranges::copy(keys->local, end).out;
+        std::ranges::copy(ip_context, after_key);
         if (crypto_sign_verify_detached(p.last(tag).data(), signed_bytes.data(),
-                                        p.size() - tag + keys->local.size(),
+                                        p.size() - tag + keys->local.size() + ip_context.size(),
                                         keys->peer.data()) != 0)
             return {};
         return f;
@@ -193,6 +203,7 @@ struct SessionKeys::Exchange {
         append(binding, entry() ? r.remote : local);
         append(binding, r.id);
         number(binding, std::min(interval, r.period));
+        append(binding, ip_context);
         Secret<32> secret;
         r.tls->export_key(binding, secret);
         r.tls.reset();
@@ -453,9 +464,10 @@ std::optional<Frame> SessionKeys::open(PathId path, std::span<const Byte> packet
     return {};
 }
 
-void SessionKeys::report(std::ostream& out) const {
+void SessionKeys::report(std::ostream& out, std::string_view prefix) const {
+    out << prefix;
     if (!device_) {
-        out << "session_keys mode=psk state=static generation=0 rotations=0\n";
+        out << " mode=psk state=static generation=0 rotations=0\n";
         return;
     }
 #ifdef FLAYER_HAVE_DEVICE_TLS
@@ -463,7 +475,7 @@ void SessionKeys::report(std::ostream& out) const {
                         : !current_        ? "pending"
                         : exchange_->round ? "rotating"
                                            : "active";
-    out << "session_keys mode=device state=" << state << " generation=" << generation_
+    out << " mode=device state=" << state << " generation=" << generation_
         << " rotations=" << rotations_ << " expirations=" << expirations_;
     if (exchange_)
         out << " rekey_seconds=" << (current_ ? exchange_->effective : exchange_->interval);

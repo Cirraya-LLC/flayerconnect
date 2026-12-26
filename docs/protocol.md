@@ -29,7 +29,7 @@ mode, cipher, application and transport protocols, service numbering and path
 IDs. A peer must support each enabled mode and frame kind. The codec never
 retries a different cipher or key mode.
 
-## Device handshake in 0.3
+## Device handshake since 0.3
 
 The [session state machine](../src/session_keys.cpp) uses a separate control
 record inside the same TCP length prefix or UDP datagram as a data record.
@@ -40,7 +40,7 @@ The control header is 68 bytes. Integers spanning multiple bytes are big-endian.
 | ---: | ---: | --- |
 | 0 | 8 | ASCII `FLY3KEX1` |
 | 8 | 1 | 1 entry hello, 2 exit response, 3 entry finish, 4 unpaired exit request |
-| 9 | 4 | Application and transport (1 UDP, 2 TCP), cipher number (1–3), numbered services (0 or 1) |
+| 9 | 4 | Application and transport (1 UDP, 2 TCP), cipher number (1–3), service format (0 unnumbered, 1 numbered, 2 virtual host) |
 | 13 | 4 | Sender's configured rotation interval, 5–86400 seconds |
 | 17 | 1 | Zero-based fragment index |
 | 18 | 2 | Length of this complete TLS flight, at most 8192 bytes |
@@ -50,7 +50,8 @@ The control header is 68 bytes. Integers spanning multiple bytes are big-endian.
 
 Append up to 320 bytes at offset `320 * index` in the flight and a detached
 64-byte Ed25519 signature. Sign the header, fragment and intended receiver's
-raw 32-byte public key. Omit this public key on the wire. All fragments
+raw 32-byte public key, followed by the local IP context for format 2.
+Omit the public key and local context on the wire. All fragments
 except the last carry 320 bytes. A request has index and length zero and
 carries only its header and signature. Check length, settings, role, epochs
 and signature before reassembly. Only one exchange is pending per pair.
@@ -69,7 +70,26 @@ settings[4] || entry_public[32] || exit_public[32] ||
 entry_epoch[16] || exit_epoch[16] || round_id[16] || u32be(minimum_interval)
 ```
 
-Here `settings` is bytes 9–12 of the header. The exit installs the result
+Here `settings` is bytes 9–12 of the header. Formats 0 and 1 end at
+`minimum_interval`. For [virtual hosts](overlay.md), append the same IP
+context used in each signature to the exporter input. The context is ASCII
+with one space between tokens, no newline and no NUL terminator.
+
+```text
+FLIP01 NETWORK_ID MTU ENTRY_ADDRESSES / EXIT_ADDRESSES
+```
+
+`NETWORK_ID` is 32 lowercase hex digits, `MTU` is decimal, and each endpoint
+lists its normalized addresses (IPv4 first, IPv6 second, one space between
+them, absent families omitted). A host link uses application byte 1 for
+datagram framing even with a TCP underlay. It uses unnumbered data records
+with service 0, stream 1 for entry-to-exit IP packets and stream 2 for
+exit-to-entry packets. Each stream has independent scheduling and feedback.
+Receipts refer to the original stream and policy. The receiving endpoint
+enforces its own allowed path mask and rechecks the two inner addresses
+before delivering a complete datagram. No IP packet is queued for initial pairing.
+
+The exit installs the result
 after validating the client's final message, then sends an encrypted probe.
 The entry activates its candidate only on a valid record from the matching
 exit epoch. Subsequent data records keep the framing below. On a rotation

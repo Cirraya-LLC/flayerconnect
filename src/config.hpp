@@ -36,7 +36,7 @@ struct PortRange {
     }
 };
 
-enum class Role : std::uint8_t { entry, exit, relay, forward, transit, rendezvous };
+enum class Role : std::uint8_t { entry, exit, relay, forward, transit, rendezvous, network };
 std::string_view role_name(Role role);
 enum class KernelMode : std::uint8_t { off, automatic, required };
 enum class Protocol : std::uint8_t { udp = 1, tcp = 2 };
@@ -117,8 +117,13 @@ struct PunchConfig {
 struct ServiceRate {
     unsigned upload{}, download{}, per_source{};
 };
+struct Overlay;
 struct Config {
     Role role{};
+    std::shared_ptr<const Overlay> overlay;
+    // IP peers use the datagram engine, with their own authenticated context.
+    std::optional<Policy> ip_policy;
+    std::string ip_context;
     KernelMode kernel = KernelMode::off;
     KernelMode xdp = KernelMode::off;
     Protocol protocol{};
@@ -194,7 +199,11 @@ struct Config {
     std::optional<Policy> policy_for(const Address& source, ServiceId service = 0) const;
     bool numbered() const { return !services.empty() && !services.contains(0); }
     Mask mask() const;
-    Mask eligible() const { return pinned_ip ? bit(pinned_ip) : ip_pool.value_or(mask()); }
+    Mask eligible() const {
+        if (ip_policy)
+            return ip_policy->allowed;
+        return pinned_ip ? bit(pinned_ip) : ip_pool.value_or(mask());
+    }
 };
 
 Address parse_ip(std::string_view text);

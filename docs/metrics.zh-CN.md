@@ -46,8 +46,9 @@ flayer metrics --format prometheus entry.log >"$tmp" && mv "$tmp" entry.prom || 
 
 | 字段 | 含义 |
 | --- | --- |
-| `role` | `entry`、`exit`、`forward`、`relay`、`transit` 或 `rendezvous` |
+| `role` | `entry`、`exit`、`forward`、`relay`、`transit`、`rendezvous` 或 `network` |
 | `summary` | 原生进程报告中的累计值和当前状态。字段取决于角色及中继传输协议。 |
+| `peers` | 仅[虚拟网络](overlay.zh-CN.md)输出。`peer_index` 按名字顺序从 1 编号，包含 `online`、`live_mask`、`enabled_mask`、重复、重试、拒绝和会话密钥计数，不导出名字、地址或密钥。 |
 | `paths` | 入口或出口的线路健康度和流量，按数字槽位 `id`（1–32）排序。没有端点线路时为空数组。 |
 | `paths[].usable` | 线路已启用、本地可用、探测在线，且未触及发送上限、本地或对端额度未暂停时为 1。即使具体服务没有选中某条备用线路，它也可能处于可用状态。 |
 | `transport` | 可选的[对端能力和本端发送上限](transport.zh-CN.md)。包含 `peer_transport`、`record_payload`，适用时另有 `tcp_window_limit` 和 `path_mtu`。 |

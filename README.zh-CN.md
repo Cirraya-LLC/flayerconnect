@@ -4,7 +4,7 @@
 
 [English](README.md) · 简体中文 · [Apache-2.0](LICENSE)
 
-FlayerConnect 是支持 Linux 和 macOS 的自托管 TCP、UDP 转发工具。应用只需连接一个地址和端口。两端独立测量和选择线路，切换中继时可以保留原有的应用连接。
+FlayerConnect 是面向 Linux 和 macOS 的自托管组网与转发工具。可以用虚拟 IP 连接受信主机，也可以只转发指定的 TCP、UDP 端口。两端独立测量和选择线路，切换中继时可以保留原有的应用连接。
 
 - **[按流自动选路](docs/automatic.zh-CN.md)**。同一端口上的交互连接优先低延迟，持续传输优先带宽。
 - **[免安装接入](docs/edge.zh-CN.md)**。客户使用原来的应用，服务方可用[智能 DNS](docs/dns.zh-CN.md)选择健康入口。
@@ -12,7 +12,9 @@ FlayerConnect 是支持 Linux 和 macOS 的自托管 TCP、UDP 转发工具。�
 - **多端口共用隧道**。为每个端口分别设置允许来源、线路、限速和备用目标。
 - **在线更新节点池**。发布带签名的入口、中转和出口池变更，客户端继续使用原来的端口。
 
-**0.3.0 新增** · [设备配对、自动换钥与本地撤销](docs/device.zh-CN.md)。在配对清单、网关保护清单或签名节点池配置中指定 `auth device`，两端各用独立私钥。已有隧道继续使用预共享密钥。
+**0.4.0 新增** · [用虚拟 IP 连接主机](docs/overlay.zh-CN.md)。用 `flayer network init` 一次生成节点目录，每台主机使用一个虚拟接口和精确的双栈主机路由，按对端独立核实身份与选路。创建原生接口需要系统网络管理权限。Linux 已在隔离环境验证真实 TUN，macOS 尚未实测特权 utun。
+
+[设备配对、自动换钥与本地撤销](docs/device.zh-CN.md)。在配对清单、网关保护清单或签名节点池配置中指定 `auth device`，两端各用独立私钥。已有隧道继续使用预共享密钥。
 
 [TCP 自适应窗口与 UDP 分片](docs/transport.zh-CN.md)。两端升级后可转发最长 1500 字节的 UDP 载荷，支持 QUIC 应用。可在本机[复跑吞吐对照](docs/transport-bench.zh-CN.md)。
 

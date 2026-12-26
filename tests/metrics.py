@@ -253,6 +253,61 @@ def examples(command, root):
     run(command, "--format", "private-test", code=2)
 
 
+def network_examples(command):
+    active = (
+        b"network_peer peer=private-test live=3 enabled=7 online=1 duplicates=5 rejected=0 "
+        b"invalid=0 retries=1 mode=device state=active generation=4 rotations=3 "
+        b"expirations=0 rekey_seconds=15 handshake_retries=2 handshake_failures=0\n"
+    )
+    revoked = (
+        b"network_peer peer=archive live=0 enabled=0 online=0 duplicates=0 rejected=0 "
+        b"invalid=1 retries=0 mode=device state=revoked generation=1 rotations=0 "
+        b"expirations=0 handshake_retries=0 handshake_failures=0\n"
+    )
+    network = b"snapshot version=1 role=network\n"
+    summary = (
+        b"summary peers=2 online=1 tx_packets=6 rx_packets=2 tx_bytes=7000 "
+        b"rx_bytes=1900 dropped=3 invalid_ip=1 unavailable=1 tun_errors=1\n"
+    )
+    frame = network + revoked + active + summary
+    report = json.loads(run(command, data=frame))
+    a, b = report["peers"]
+    check(
+        report["role"] == "network"
+        and not report["paths"]
+        and a["state"] == "revoked"
+        and "rekey_seconds" not in a
+        and b["live_mask"] == 3
+        and b["enabled_mask"] == 7
+        and b["rotations"] == 3
+        and report["summary"]["dropped"] == 3,
+        "incomplete network snapshot",
+    )
+    text = run(command, "--format", "prometheus", data=frame)
+    for metric in (
+        'flayer_network_peer_state{role="network",peer_index="1"} 4',
+        'flayer_network_peer_rekey_seconds{role="network",peer_index="2"} 15',
+        'flayer_network_peer_live_mask{role="network",peer_index="2"} 3',
+        'flayer_online{role="network"} 1',
+        'flayer_tx_packets_total{role="network"} 6',
+    ):
+        check(metric in text.splitlines(), "missing network metric")
+    for bad in (
+        frame.replace(revoked, b""),
+        frame.replace(b"peer=archive", b"peer=Private-Test"),
+        frame.replace(b"peers=2", b"peers=32"),
+        frame.replace(b"live=3", b"live=8"),
+        frame.replace(b"live=3", b"live=3 live=3"),
+        frame.replace(b"enabled=0", b"enabled=1"),
+        frame.replace(b"enabled=7", b"enabled=4294967296"),
+        frame.replace(b"dropped=3", b"dropped=2"),
+        frame.replace(b"online=0", b"online=1"),
+        network + active + PAIR + summary,
+        HEADER + revoked + SUMMARY,
+    ):
+        run(command, data=bad, code=1)
+
+
 def service_examples(command):
     frame = EXIT + BACKENDS + RATE + PAIR + SUMMARY
     report = json.loads(run(command, data=frame))
@@ -507,6 +562,7 @@ if __name__ == "__main__":
     cli = [executable, "metrics"]
     with tempfile.TemporaryDirectory() as directory:
         examples(cli, Path(directory))
+        network_examples(cli)
         service_examples(cli)
         udp_examples(cli)
         native(executable, cli, Path(directory))

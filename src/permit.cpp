@@ -160,10 +160,9 @@ void remember(const std::filesystem::path& state, const std::string& line) {
     if (result != 0)
         throw Error("cannot sync permit state directory");
 }
-} // namespace
 
-Permit verify_permit(const Config& config, std::string_view service, std::uint64_t previous,
-                     PermitUse use) {
+PermitInstall prepare(const Config& config, std::string_view service, std::uint64_t previous,
+                      PermitUse use) {
     if (!config.permit)
         throw Error("no permit configured");
     auto source = *config.permit;
@@ -179,14 +178,16 @@ Permit verify_permit(const Config& config, std::string_view service, std::uint64
         throw Error("stale permit revision");
     if (p.expires <= unix_seconds())
         throw Error("permit expired");
-    Lock lock;
+    std::shared_ptr<Lock> lock;
     if (use == PermitUse::install) {
+        lock = std::make_shared<Lock>();
         const auto file = source.state.string() + ".lock";
-        lock.fd =
+        lock->fd =
             ::open(file.c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600);
-        if (lock.fd < 0 || ::flock(lock.fd, LOCK_EX | LOCK_NB) != 0)
+        if (lock->fd < 0 || ::flock(lock->fd, LOCK_EX | LOCK_NB) != 0)
             throw Error("cannot lock permit state");
     }
+    bool save = use == PermitUse::install;
     struct stat st{};
     if (::lstat(source.state.c_str(), &st) == 0) {
         if (std::filesystem::equivalent(source.file, source.state))
@@ -198,12 +199,25 @@ Permit verify_permit(const Config& config, std::string_view service, std::uint64
         if (p.revision == prior.revision) {
             if (saved != line)
                 throw Error("conflicting permit at same revision");
-            return p;
+            save = false;
         }
     } else if (errno != ENOENT)
         throw Error("cannot inspect permit state");
-    if (use == PermitUse::install)
-        remember(source.state, line);
-    return p;
+    return [lock = std::move(lock), state = std::move(source.state), line, p, save] {
+        if (save)
+            remember(state, line);
+        return p;
+    };
+}
+} // namespace
+
+PermitInstall reserve_permit(const Config& config, std::string_view service,
+                             std::uint64_t previous) {
+    return prepare(config, service, previous, PermitUse::install);
+}
+
+Permit verify_permit(const Config& config, std::string_view service, std::uint64_t previous,
+                     PermitUse use) {
+    return prepare(config, service, previous, use)();
 }
 } // namespace flayer
