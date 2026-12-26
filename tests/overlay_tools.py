@@ -118,9 +118,9 @@ class Node(Child):
         return stats, peers
 
 
-def active(nodes, live=1):
+def active(nodes, live=1, *, timeout=8):
     for name, node in nodes.items():
-        deadline = time.monotonic() + 8
+        deadline = time.monotonic() + timeout
         while True:
             stats, peers = node.snapshot()
             check(set(peers) == set(nodes) - {name}, "wrong peer list")

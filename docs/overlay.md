@@ -187,3 +187,21 @@ topology only.
 python3 tests/overlay_transfer.py build/flayer --transport udp
 python3 tests/overlay_transfer.py build/flayer --transport tcp
 ```
+
+To exercise several real TUN devices on the same disposable Linux VM,
+also enable kernel bridge support. The optional test uses a private namespace
+per host plus one for two switches. It checks 1500-byte inner packets for
+every ordered pair on IPv4 and IPv6, takes one switch down, repeats the
+checks on the surviving link and restores both links before a final pass.
+
+```sh
+python3 tests/overlay_scale_linux.py build/flayer --nodes 4 --transport udp
+python3 tests/overlay_scale_linux.py build/flayer --nodes 4 --transport tcp
+```
+
+The range is 2–32 nodes. This single-kernel fixture can need
+`2 × N × (N − 1)` IPv4 neighbor entries. At 32 nodes that is 1,984
+entries. If the guest reports ARP table overflow, use fewer nodes or a
+test VM with sufficient neighbor capacity. The script never changes
+system limits. A full set of successful transfers after path convergence
+does not measure the interruption itself.

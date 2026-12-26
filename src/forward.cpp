@@ -1251,6 +1251,9 @@ void Forwarder::report() const {
     for (std::size_t i = 0; i < paths_.size(); ++i) {
         const auto& path = paths_[i];
         const auto& usage = usage_[i];
+        // Ranking samples the writer on each heartbeat. A snapshot should
+        // show current user-space pressure without advancing that sample.
+        const auto queued = links_[i]->queued_bytes();
         std::cout << "health id=" << +path.id << " enabled=" << bool(enabled_ & bit(path.id))
                   << " live=" << path.live << " standby=" << path.standby
                   << " rtt_ms=" << path.rtt_ms << " loss=" << path.loss
@@ -1258,7 +1261,7 @@ void Forwarder::report() const {
                   << " weight=" << path.weight << " available=" << cfg_.links[i].available
                   << " capacity_kbps=" << path.capacity_kbps
                   << " goodput_kbps=" << path.goodput_kbps << " cost=" << path.cost
-                  << " jitter_ms=" << path.jitter_ms << " queue_bytes=" << path.queue_bytes;
+                  << " jitter_ms=" << path.jitter_ms << " queue_bytes=" << queued;
         if (cfg_.ip_pool)
             std::cout << " in_pool=" << ((*cfg_.ip_pool & bit(path.id)) != 0)
                       << " pinned=" << (cfg_.pinned_ip == path.id)

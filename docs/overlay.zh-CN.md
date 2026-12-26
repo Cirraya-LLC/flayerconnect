@@ -147,3 +147,17 @@ iputils-ping、TUN、veth 和相应权限。普通环境缺少条件时该项跳
 python3 tests/overlay_transfer.py build/flayer --transport udp
 python3 tests/overlay_transfer.py build/flayer --transport tcp
 ```
+
+还可以在同一台一次性 Linux 虚拟机中开启内核网桥支持，测试多台虚拟主机的真实 TUN。
+每个节点独占一个网络命名空间，两座虚拟交换机位于另一个命名空间。
+每对节点按两个方向、两个地址族分别校验 1500 字节的内层 IP 包。
+双路正常后先测一轮，关闭一座交换机后再测，恢复双路后做最后一轮。
+
+```sh
+python3 tests/overlay_scale_linux.py build/flayer --nodes 4 --transport udp
+python3 tests/overlay_scale_linux.py build/flayer --nodes 4 --transport tcp
+```
+
+节点数为 2–32。单个内核承载全部节点时，双路拓扑可能需要 `2 × N × (N − 1)` 条 IPv4 邻居记录。
+32 个节点需要 1984 条。如果客体内核报告 ARP 邻居表溢出，请减少节点数或选用容量足够的测试虚拟机。
+脚本不会更改系统上限。每轮都在路径状态收敛后发送，不能据此推断切换瞬间的丢包率。

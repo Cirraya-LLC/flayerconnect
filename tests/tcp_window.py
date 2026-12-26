@@ -272,9 +272,15 @@ path 2 slow {LOCAL}:0 {LOCAL}:{relay} 100""",
         try:
             # The second striped record is assigned to the paused leg. It
             # has no successor, so the periodic replay must reach the primary.
+            _, status = os.waitpid(secondary.process.pid, os.WUNTRACED)
+            check(os.WIFSTOPPED(status), "relay not suspended")
             striped[0].sendall(b"tail")
             transfer(*copies, 8 * 1024 * 1024)
             check(read_exact(striped[1], 4) == b"tail", "blocked striped replay")
+            # Kernel buffers can absorb the first queued copies while the
+            # tail waits for repair. Keep the stalled leg under load when
+            # sampling its user-space queue, before any path timeout.
+            transfer(*copies, 2 * 1024 * 1024)
             first = lab.entry.traffic(1)
             second = lab.entry.traffic(2)
             line = next(
@@ -295,7 +301,7 @@ path 2 slow {LOCAL}:0 {LOCAL}:{relay} 100""",
             check(int(health["queue_bytes"]) >= 512 * 1024, "no output pressure")
             check(0 < first["repairs"] < 8, "unexpected striped tail repairs")
             check(
-                first["tx_payload_bytes"] >= 8 * 1024 * 1024, "primary sent no copies"
+                first["tx_payload_bytes"] >= 10 * 1024 * 1024, "primary sent no copies"
             )
             check(second["tx_payload_bytes"] > 512 * 1024, "replicas were bypassed")
         finally:
