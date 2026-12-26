@@ -2,7 +2,11 @@
 
 [简体中文](overlay.zh-CN.md) · [Device pairing](device.md) · [Protocol](protocol.md) · [Metrics](metrics.md)
 
-Version 0.4 adds an optional layer-three network for 2–32 trusted hosts.
+This guide covers the offline `role network` mode introduced in 0.4.
+For live enrollment, group access and expiring membership, see
+[self-hosted device networks](control.md).
+
+Offline plans connect 2–32 trusted hosts at layer three.
 Each host runs one `role network` process with a Linux TUN or macOS utun
 interface. Applications can use TCP, UDP, ICMP and ICMPv6 on the assigned
 addresses. Existing port tunnels can run separately.
@@ -11,8 +15,8 @@ addresses. Existing port tunnels can run separately.
 authorized to communicate. Peers can reach any service your host firewall
 allows on the virtual address, including wildcard listeners. To restrict
 ports or users, configure the host firewall or use [numbered services](ports.md).
-There is no subnet forwarding, default route, exit node, Ethernet broadcast,
-private DNS or online enrollment service.
+Offline plans do not configure subnets, default routes, exit nodes, Ethernet
+broadcasts or private DNS.
 
 ## Generate private node directories
 

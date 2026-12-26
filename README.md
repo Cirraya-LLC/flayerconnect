@@ -15,7 +15,13 @@ an application connection open.
 - **Share a tunnel.** Give each port its own sources, paths, rate limits and backup targets.
 - **Update a running network.** Publish signed changes to relay pools without changing the client port.
 
-**New in 0.4.0** · [Connect hosts by virtual IP](docs/overlay.md).
+**New in 0.5.0** · [Manage your own device network](docs/control.md).
+Invite one host at a time, verify the device key and preview which pairs a
+group policy would connect or isolate. New networks deny access by default.
+Signed changes reach running nodes on sync. During a controller outage,
+nodes can keep forwarding until the verified lease expires.
+
+[Connect hosts offline by virtual IP](docs/overlay.md).
 Generate private node directories with `flayer network init`. Each node uses
 one TUN interface, exact IPv4 and IPv6 host routes and a pinned identity per
 peer. Native startup needs network administration permissions. The Linux TUN
@@ -51,7 +57,9 @@ The standalone routing library does not use OpenSSL.
 
 Omit Python from the packages above and skip the test suite and standalone
 library. The native forwarding commands, configuration checks and
-`doctor` work on their own. The consoles, `service`, `metrics`, `lab` and `dns health` need Python.
+`doctor` work on their own. The consoles, `service`, `metrics`, `lab`, `dns health` and
+[device management commands](docs/control.md) need Python. Native `run`
+can use an unexpired signed cache independently.
 
 ```sh
 cmake -S . -B out/native -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DFLAYER_BUILD_SDK=OFF
@@ -81,6 +89,7 @@ walkthrough. It uses the native command and a shell.
 | --- | --- |
 | Create an encrypted tunnel | `./build/flayer gui` |
 | Open the terminal menu (Chinese) | `./build/flayer menu` |
+| [Enroll devices and preview access](docs/control.md) | `./build/flayer control --help` |
 | Compare recovery strategies | `./build/flayer lab tcp` |
 | Check local capabilities | `./build/flayer doctor --json` |
 | Forward ports directly, without encryption | `./build/flayer forward both 127.0.0.1:18080-18082 127.0.0.1:8080-8082` |

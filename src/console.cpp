@@ -28,6 +28,8 @@ const char* resource_name(Console mode) {
         return "tools/edge_health.py";
     case Console::metrics:
         return "tools/metrics.py";
+    case Console::control:
+        return "tools/control.py";
     case Console::service:
         return "tools/service.py";
     }
@@ -62,6 +64,8 @@ fs::path executable() {
 
     std::vector<std::string> args{"python3",       "-BEs",     "-X",           "utf8",
                                   script.string(), "--binary", binary.string()};
+    if (mode == Console::control)
+        args.emplace_back(argv[1]);
     if (mode == Console::gui)
         args.emplace_back("--open");
     for (int i = 2; i < argc; ++i)

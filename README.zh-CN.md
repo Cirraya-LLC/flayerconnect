@@ -12,7 +12,9 @@ FlayerConnect 是面向 Linux 和 macOS 的自托管组网与转发工具。可�
 - **多端口共用隧道**。为每个端口分别设置允许来源、线路、限速和备用目标。
 - **在线更新节点池**。发布带签名的入口、中转和出口池变更，客户端继续使用原来的端口。
 
-**0.4.0 新增** · [用虚拟 IP 连接主机](docs/overlay.zh-CN.md)。用 `flayer network init` 一次生成节点目录，每台主机使用一个虚拟接口和精确的双栈主机路由，按对端独立核实身份与选路。创建原生接口需要系统网络管理权限。Linux 已在隔离环境验证真实 TUN，macOS 尚未实测特权 utun。
+**0.5.0 新增** · [自托管设备网络](docs/control.zh-CN.md)。逐台邀请、核对公钥、审批入网，按设备组预览和发布权限。新建网络默认隔离。运行中的节点同步签名配置后即可增员或撤销，控制端离线时可在授权有效期内继续转发。
+
+[离线分配虚拟 IP 并连接主机](docs/overlay.zh-CN.md)。用 `flayer network init` 一次生成节点目录，每台主机使用一个虚拟接口和精确的双栈主机路由，按对端独立核实身份与选路。创建原生接口需要系统网络管理权限。Linux 已在隔离环境验证真实 TUN，macOS 尚未实测特权 utun。
 
 [设备配对、自动换钥与本地撤销](docs/device.zh-CN.md)。在配对清单、网关保护清单或签名节点池配置中指定 `auth device`，两端各用独立私钥。已有隧道继续使用预共享密钥。
 
@@ -37,7 +39,7 @@ ctest --test-dir build -L smoke --output-on-failure
 <details>
 <summary>没有 Python 时，只编译原生命令</summary>
 
-安装上述依赖时可以省略 Python，再关闭测试和独立选路库。原生转发、配置检查和 `doctor` 均可直接运行。交互控制台、`service`、`metrics`、`lab` 和 `dns health` 仍需 Python。
+安装上述依赖时可以省略 Python，再关闭测试和独立选路库。原生转发、配置检查和 `doctor` 均可直接运行。交互控制台、`service`、`metrics`、`lab`、`dns health` 和[设备管理命令](docs/control.zh-CN.md)仍需 Python。原生 `run` 可独立使用有效期内的签名缓存。
 
 ```sh
 cmake -S . -B out/native -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DFLAYER_BUILD_SDK=OFF
@@ -63,6 +65,7 @@ cmake --build out/native --parallel 2
 | --- | --- |
 | 新建加密隧道 | `./build/flayer gui` |
 | 打开纯终端菜单 | `./build/flayer menu` |
+| [注册设备和预览权限](docs/control.zh-CN.md) | `./build/flayer control --help` |
 | 对比省流补发与持续双发 | `./build/flayer lab tcp` |
 | 检查本机能力 | `./build/flayer doctor --json` |
 | 在本机直接转发连续端口，不附加加密 | `./build/flayer forward both 127.0.0.1:18080-18082 127.0.0.1:8080-8082` |

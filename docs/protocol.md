@@ -7,6 +7,20 @@ FlayerConnect entry and exit. Start with a direct path or a fixed relay.
 Rendezvous, multi-hop wrappers, signed pool updates and permits have separate
 formats. Single-host `role forward` sends the original application protocol.
 
+## Managed membership
+
+[Managed enrollment](control.md) keeps the existing IP record format and
+device handshake. A separate HTTPS service receives enrollment and sync
+requests. Invitations pin the TLS leaf, network ID and membership signer.
+Only the owner issues Ed25519-signed `FLAYER-MEMBERS-1` records. The
+[native verifier](../src/managed.cpp) binds each to a local device name
+and public key, revision, issue time and expiry. The authenticated payload
+is a denial or a typed set of pools, transport, outbound policy and peer
+slots with pinned keys or revoked markers. It cannot supply generic local
+configuration directives. Renewals at one revision must retain the payload
+and move neither timestamp backwards. The packet loop enforces the lease
+independently of the sync helper.
+
 ## Trust and compatibility
 
 Both endpoints use the same 32-byte record key `K` at a given generation.

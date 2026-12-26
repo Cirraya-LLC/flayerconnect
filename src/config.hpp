@@ -118,9 +118,11 @@ struct ServiceRate {
     unsigned upload{}, download{}, per_source{};
 };
 struct Overlay;
+struct ManagedGate;
 struct Config {
     Role role{};
     std::shared_ptr<const Overlay> overlay;
+    std::shared_ptr<const ManagedGate> managed_gate;
     // IP peers use the datagram engine, with their own authenticated context.
     std::optional<Policy> ip_policy;
     std::string ip_context;
@@ -206,6 +208,7 @@ struct Config {
     }
 };
 
+Mode mode_for(std::string_view mode);
 Address parse_ip(std::string_view text);
 Endpoint parse_endpoint(std::string_view text);
 PortRange parse_range(std::string_view text);

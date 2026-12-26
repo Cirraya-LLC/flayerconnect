@@ -161,11 +161,11 @@ Endpoint binding(const Endpoint& base, unsigned peer_slot, bool dial) {
     return {base.address, static_cast<unsigned short>(port)};
 }
 
-void allocate(Plan& plan) {
+void allocate(Plan& plan, bool managed = false) {
     if (!plan.v4 && !plan.v6)
         throw Error("network requires ipv4 or ipv6");
-    if (plan.nodes.size() < 2 || plan.nodes.size() > plan.max_slot)
-        throw Error("network requires at least two nodes and enough virtual addresses");
+    if (plan.nodes.size() < (managed ? 1u : 2u) || plan.nodes.size() > plan.max_slot)
+        throw Error("network requires enough nodes and virtual addresses");
     std::set<unsigned> reserved;
     std::set<Endpoint> bases, listeners;
     std::set<std::string> names;
@@ -236,6 +236,26 @@ std::string network_id() {
     return hex.data();
 }
 
+std::string peer_config(const Plan& plan, const std::string& local, const std::string& remote,
+                        const std::string& pin, const std::string& key_file) {
+    const bool entry = local < remote;
+    const auto& node = plan.nodes.at(local);
+    const auto& other = plan.nodes.at(remote);
+    std::ostringstream config;
+    config << "role " << (entry ? "entry" : "exit") << "\nprotocol ip\ntransport " << plan.transport
+           << "\ndevice-key " << key_file << "\npeer-key " << pin << "\nip-policy " << plan.mode
+           << " all\n";
+    for (const auto& [key, value] : plan.settings)
+        config << key << ' ' << value << '\n';
+    for (const auto& [id, base] : node.links) {
+        const auto bind = binding(base, other.slot, entry && plan.transport == "tcp");
+        const auto peer = binding(other.links.at(id), node.slot, !entry && plan.transport == "tcp");
+        config << "path " << id << " leg-" << id << ' ' << endpoint(bind) << ' ' << endpoint(peer)
+               << '\n';
+    }
+    return config.str();
+}
+
 void build(const Plan& plan, const fs::path& root) {
     const auto network = network_id();
     for (const auto& [name, node] : plan.nodes) {
@@ -269,25 +289,10 @@ void build(const Plan& plan, const fs::path& root) {
                 continue;
             const auto entry = generate_device_key(root / name / (peer + ".key"));
             const auto exit = generate_device_key(root / peer / (name + ".key"));
-            const auto side = [&](bool is_entry, const std::string& local,
-                                  const std::string& remote, const std::string& pin) {
-                std::ostringstream config;
-                config << "role " << (is_entry ? "entry" : "exit") << "\nprotocol ip\ntransport "
-                       << plan.transport << "\ndevice-key " << remote << ".key\npeer-key " << pin
-                       << "\nip-policy " << plan.mode << " all\n";
-                for (const auto& [key, value] : plan.settings)
-                    config << key << ' ' << value << '\n';
-                for (const auto& [id, base] : node.links) {
-                    const auto left = binding(base, other.slot, plan.transport == "tcp");
-                    const auto right = binding(other.links.at(id), node.slot, false);
-                    config << "path " << id << " leg-" << id << ' '
-                           << endpoint(is_entry ? left : right) << ' '
-                           << endpoint(is_entry ? right : left) << '\n';
-                }
-                write_file(root / local / (remote + ".conf"), config.str());
-            };
-            side(true, name, peer, exit);
-            side(false, peer, name, entry);
+            write_file(root / name / (peer + ".conf"),
+                       peer_config(plan, name, peer, exit, peer + ".key"));
+            write_file(root / peer / (name + ".conf"),
+                       peer_config(plan, peer, name, entry, name + ".key"));
         }
     }
     for (const auto& [name, node] : plan.nodes)
@@ -311,6 +316,83 @@ void publish(const fs::path& from, const fs::path& to) {
         throw std::system_error(errno, std::generic_category(), "publish network");
 }
 } // namespace
+
+Config managed_overlay(ManagedLease lease, std::string_view body) {
+    auto network = std::make_shared<Overlay>();
+    network->id = lease.identity.network;
+    network->node = lease.identity.node;
+    Config result;
+    result.role = Role::network;
+    result.overlay = network;
+    if (lease.revoked) {
+        network->managed = std::move(lease);
+        return result;
+    }
+
+    // Only typed host assignments are accepted from a controller. File paths,
+    // config directives, routes and the local key are never supplied by a peer.
+    Plan plan;
+    std::istringstream lines{std::string(body)};
+    std::string line, directive, v4, v6, mtu, extra;
+    std::getline(lines, line);
+    std::istringstream settings(line);
+    if (!(settings >> directive >> v4 >> v6 >> mtu >> plan.transport >> plan.mode) ||
+        (settings >> extra) || directive != "settings" ||
+        (plan.transport != "udp" && plan.transport != "tcp"))
+        throw Error("invalid membership settings");
+    mode_for(plan.mode);
+    plan.mtu = number(mtu, 1280, 1500);
+    if (v4 != "-")
+        subnet(plan, true, v4);
+    if (v6 != "-")
+        subnet(plan, false, v6);
+    std::map<std::string, std::string> keys;
+    std::set<std::string> pins;
+    while (std::getline(lines, line)) {
+        std::istringstream fields(line);
+        std::string name, slot, key;
+        if (!(fields >> directive >> name >> slot >> key) || directive != "node" ||
+            !overlay_node_name(name) || !keys.emplace(name, key).second || keys.size() > 32)
+            throw Error("invalid membership node");
+        if (key != "revoked") {
+            parse_device_peer(key);
+            if (key == lease.identity.owner || !pins.insert(key).second)
+                throw Error("duplicate membership key");
+        }
+        auto& node = plan.nodes[name];
+        node.slot = number(slot, 1, 254);
+        unsigned id = 0;
+        for (std::string value; fields >> value;) {
+            if (++id > max_paths || value.contains('%'))
+                throw Error("invalid membership path");
+            const auto base = parse_endpoint(value);
+            if (!base.port || base.address.is_unspecified())
+                throw Error("expected a specific underlay endpoint");
+            node.links.emplace(id, base);
+        }
+    }
+    const auto local = keys.find(network->node);
+    if (local == keys.end() || local->second != lease.identity.device)
+        throw Error("membership does not include this device");
+    allocate(plan, true);
+    network->mtu = plan.mtu;
+    for (const auto& ip : plan.nodes.at(network->node).addresses)
+        network->local.push_back(parse_ip(ip));
+    for (const auto& [name, key] : keys) {
+        if (name == network->node)
+            continue;
+        auto& peer = network->peers[name];
+        for (const auto& ip : plan.nodes.at(name).addresses)
+            peer.addresses.push_back(parse_ip(ip));
+        std::istringstream config(peer_config(plan, network->node, name, key, "device.key"));
+        peer.tunnel = read_config(config);
+        peer.tunnel.device_key = lease.root / "device.key";
+        peer.tunnel.managed_gate = lease.gate;
+        bind_overlay_peer(*network, peer);
+    }
+    network->managed = std::move(lease);
+    return result;
+}
 
 void init_overlay(const std::filesystem::path& plan, const std::filesystem::path& output) {
 #ifndef FLAYER_HAVE_DEVICE_TLS

@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -34,8 +35,40 @@ def check_devices(binary, home, env):
         raise ValueError("installed device tools disagree")
     if "reload-permit" not in run("service", "--help"):
         raise ValueError("installed service helper lacks permit reload")
+    init = ("control", "init", "owner", "--url", "https://127.0.0.1:44443")
     if not json.loads(run("version", "--json"))["device_tls"]:
+        refused = subprocess.run(
+            [binary, *init],
+            cwd=home,
+            env=env,
+            capture_output=True,
+            timeout=10,
+            check=False,
+        )
+        if refused.returncode != 1 or (Path(home) / "owner").exists():
+            raise ValueError("control requires device TLS support")
         return
+
+    for action in ("control", "join", "sync", "status", "up"):
+        if "usage:" not in run(action, "--help"):
+            raise ValueError("missing installed management helper")
+    blocks = []
+    for page in ("control.md", "control.zh-CN.md"):
+        text = (ROOT / "docs" / page).read_text(encoding="utf-8")
+        blocks.append(re.findall(r"```sh\n(.*?)\n```", text, flags=re.DOTALL))
+    if len(blocks[0]) != 5 or blocks[0] != blocks[1]:
+        raise ValueError("managed examples differ between guides")
+    run(*init, "--organization", "lab")
+    policy = json.loads(run("control", "policy", "owner", "--json"))
+    if policy["organization"] != "lab" or policy["default"] != "deny":
+        raise ValueError("unexpected managed network defaults")
+    run("control", "invite", "owner", "lab", "127.0.0.1:22000", "lab.invite")
+    listing = json.loads(run("control", "list", "owner", "--json"))
+    if [r["status"] for r in listing["devices"]] != ["invited"]:
+        raise ValueError("installed invitation failed")
+    run("control", "revoke", "owner", "lab")
+    if not json.loads(run("control", "events", "owner", "--json"))["events"]:
+        raise ValueError("installed control event history missing")
 
     # Extract data only. Never execute documentation as a shell script.
     plans = []
@@ -107,6 +140,12 @@ def smoke(prefix):
         [ROOT / "LICENSE", ROOT / "THIRD_PARTY.md", *licenses],
     )
     resources = [
+        ROOT / "tools/control.py",
+        ROOT / "tools/control_common.py",
+        ROOT / "tools/control_client.py",
+        ROOT / "tools/control_owner.py",
+        ROOT / "tools/control_policy.py",
+        ROOT / "tools/control_store.py",
         ROOT / "tools/edge_health.py",
         ROOT / "tools/metrics.py",
         ROOT / "tools/service.py",
@@ -148,6 +187,7 @@ def smoke(prefix):
                     or not isinstance(info["pool_https"], bool)
                     or not isinstance(info["device_tls"], bool)
                     or info["network"] != info["device_tls"]
+                    or info["control"] != info["device_tls"]
                     or not isinstance(info["bpf"], bool)
                     or info["udp_relay_batch"] < 1
                     or info["transport_version"] != 2

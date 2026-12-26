@@ -58,6 +58,9 @@ struct Receiver {
 class Transport {
 public:
     virtual ~Transport() = default;
+    // Binding is synchronous. Install callbacks only after all paths have
+    // been reserved, so abandoning a proposed peer leaves no pending reads.
+    virtual void start() = 0;
     virtual bool send(Bytes packet, Priority priority) = 0;
     virtual std::size_t queued_bytes() const { return 0; }
     virtual std::size_t extra() const { return 0; }

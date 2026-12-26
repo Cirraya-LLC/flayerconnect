@@ -22,5 +22,11 @@ compile_commands.json
 *.permit-state.*
 *.local.conf
 .flayer-network.*/
+*.invite
+client.json
+membership.signed
+.membership-state
+.membership-new.*
+control.sqlite3*
 __pycache__/
 .DS_Store

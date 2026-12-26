@@ -70,6 +70,7 @@ protected:
     virtual void tick(Time) = 0;
     virtual bool has_flows() const = 0;
     virtual bool can_idle() const = 0;
+    void start_io();
     void start_services();
     using InstallPermit = std::function<void()>;
     virtual void remap(const Config&, const InstallPermit&) = 0;
@@ -234,6 +235,9 @@ std::unique_ptr<Tunnel> make_udp_forwarder(Loop&, const Config&);
 class DatagramTunnel : public Forwarder {
 public:
     using Forwarder::Forwarder;
+    // A staged IP peer owns its sockets but starts no callbacks until its
+    // owner publishes the peer and commits the new host routes.
+    using Forwarder::start_io;
     using PacketSink = std::function<bool(std::span<const Byte>)>;
     virtual bool inject(std::span<const Byte>) = 0;
 };

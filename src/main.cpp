@@ -5,6 +5,8 @@
 #include "doctor.hpp"
 #include "drill.hpp"
 #include "kernel.hpp"
+#include "managed.hpp"
+#include "managed_watch.hpp"
 #include "mesh.hpp"
 #include "network.hpp"
 #include "overlay_service.hpp"
@@ -37,6 +39,10 @@ constexpr auto usage =
     "flayer gui    本机图形控制台。添加 --demo 可体验双线路故障切换\n\n"
     "Usage: flayer menu|gui [--demo | --sessions DIR | --bundle DIR | NAME=CONFIG ...] [--edit]\n"
     "       flayer keygen KEY | id KEY | check CONFIG | run CONFIG\n"
+    "       flayer control init|serve|invite|approve|revoke|block|allow|mode|list|show|events ...\n"
+    "       flayer control policy OWNER [FILE] [--apply] | control access OWNER NAME PEER\n"
+    "       flayer join INVITATION NODE | sync NODE [--watch] | status NODE [--json]\n"
+    "       flayer up NODE [--interval SECONDS] [--tun-fd N]\n"
     "       flayer network init PLAN DIRECTORY | network show NODE [--json]\n"
     "       flayer network route NODE DESTINATION_IP | run NODE [--tun-fd N]\n"
     "       flayer device-keygen PATH | device-public PATH | device-id CONFIG\n"
@@ -120,6 +126,7 @@ int main(int argc, char** argv) {
             std::cout << "{\"schema_version\":1,\"version\":\"" FLAYER_VERSION "\",\"pool_https\":"
                       << std::boolalpha << pool_https_supported()
                       << ",\"device_tls\":" << device_tls << ",\"network\":" << device_tls
+                      << ",\"control\":" << device_tls
 #ifdef FLAYER_HAVE_BPF
                       << ",\"bpf\":true"
 #else
@@ -129,6 +136,14 @@ int main(int argc, char** argv) {
                       << ",\"transport_version\":2,\"udp_service_max\":" << max_datagram_payload
                       << "}\n";
             return 0;
+        }
+        if (action == "_control")
+            return control_command(argc, argv);
+        if (action == "control" || action == "join" || action == "sync" || action == "up" ||
+            action == "status") {
+            if (!device_tls)
+                throw std::runtime_error("control requires a build with device TLS support");
+            launch_console(Console::control, argc, argv);
         }
         if (action == "metrics")
             launch_console(Console::metrics, argc, argv);
@@ -326,10 +341,15 @@ int main(int argc, char** argv) {
             service = make_relay(io, cfg);
         else
             service = make_forwarder(io, cfg);
+        std::unique_ptr<ManagedWatch> membership;
+        if (cfg.overlay && cfg.overlay->managed)
+            membership = std::make_unique<ManagedWatch>(io, *service, cfg.overlay);
         auto report = [&] {
             service->flush_usage();
             std::cout << "snapshot version=1 role=" << role_name(cfg.role) << '\n';
             kernel.report(std::cout);
+            if (membership)
+                membership->report();
             service->report();
         };
         asio::signal_set updates(io, SIGHUP, SIGUSR1, SIGUSR2);
@@ -339,6 +359,9 @@ int main(int argc, char** argv) {
             try {
                 if (signum == SIGUSR1) {
                     report();
+                } else if (membership && signum == SIGUSR2) {
+                    membership->refresh();
+                    std::cout << "reloaded\n";
                 } else if (signum == SIGUSR2 || cfg.role == Role::forward) {
                     if (direct)
                         throw std::runtime_error("no configuration file in command-line mode");

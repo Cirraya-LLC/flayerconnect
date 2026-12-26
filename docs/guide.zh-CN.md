@@ -1,6 +1,6 @@
 # FlayerConnect 运行指南
 
-要让受信主机直接通过 IPv4 或 IPv6 互访，请先看[三层主机组网](overlay.zh-CN.md)。下文示例主要面向指定端口的服务转发。
+要让受信主机通过 IPv4 或 IPv6 互访，可选择[在线入网和分组授权](control.zh-CN.md)或[离线主机组网](overlay.zh-CN.md)。下文示例主要面向指定端口的服务转发。
 
 只想查看本机网络时，执行 `flayer net --sample-ms 1000`，无需启动隧道。部署前用 `flayer drill 配置目录 来源IP` 检查备用线路能否接管。详见[网络监测与故障演练](diagnostics.zh-CN.md)。
 

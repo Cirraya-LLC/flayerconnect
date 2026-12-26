@@ -17,6 +17,9 @@ public:
     // A single nonblocking packet write. Backpressure drops the packet,
     // so no queued traffic can outlive a peer's authorization.
     virtual bool write(std::span<const Byte>) = 0;
+    // Extend only this interface's host routes. Revocations leave the route
+    // pointing at the interface so traffic cannot fall through to a default.
+    virtual void add_peers(const std::vector<Address>&) = 0;
 };
 
 // A nonnegative descriptor selects the raw AF_UNIX datagram adapter. The

@@ -50,6 +50,7 @@ flayer metrics --format prometheus entry.log >"$tmp" && mv "$tmp" entry.prom || 
 | `summary` | 原生进程报告中的累计值和当前状态。字段取决于角色及中继传输协议。 |
 | `peers` | 仅[虚拟网络](overlay.zh-CN.md)输出。`peer_index` 按名字顺序从 1 编号，包含 `online`、`live_mask`、`enabled_mask`、重复、重试、拒绝和会话密钥计数，不导出名字、地址或密钥。 |
 | `paths` | 入口或出口的线路健康度和流量，按数字槽位 `id`（1–32）排序。没有端点线路时为空数组。 |
+| `membership` | 仅[托管节点](control.zh-CN.md)输出。`revision` 为已完整应用的版本，`seen` 为已核实版本，`expires` 为生效租约的 Unix 秒截止时间。`active`、`revoked`、`restricted`、`update_error` 是标志位。首台设备可以有零个对端。 |
 | `paths[].usable` | 线路已启用、本地可用、探测在线，且未触及发送上限、本地或对端额度未暂停时为 1。即使具体服务没有选中某条备用线路，它也可能处于可用状态。 |
 | `transport` | 可选的[对端能力和本端发送上限](transport.zh-CN.md)。包含 `peer_transport`、`record_payload`，适用时另有 `tcp_window_limit` 和 `path_mtu`。 |
 | `paths[].tx_fragments` | 该路径发出的 UDP 分片总数，包含补发和副本。旧快照没有该字段。 |
@@ -127,6 +128,14 @@ Prometheus 的 `flayer_session_keys_device` 在设备模式为 1，预共享模�
 `flayer_session_keys_state` 用 0、1、2、3、4 分别表示 static、pending、active、rotating、revoked。
 代数和周期为当前值。计数器以 `_total` 结尾，进程重启归零，如 `flayer_path_tx_handshake_bytes_total`
 和 `flayer_path_rx_handshake_bytes_total`。详见[会话密钥的生命周期](device.zh-CN.md)。
+
+## 托管网络的成员状态
+
+当 `membership.seen` 大于 `membership.revision` 且 `restricted=1` 时，
+节点可能已执行撤销，仍在等待其他端口或路由可用。`active=0` 表示已停止业务收发，
+此时仍可能显示上一次完整配置的版本。`update_error` 表示本地应用配置时的错误，
+控制端连通性需要另查同步进程。Prometheus 使用 `flayer_membership_` 前缀的 gauge，
+到期时间为 `flayer_membership_expires_timestamp_seconds`。输出不含设备名、凭据或网络编号。
 
 ## 输入和错误处理
 

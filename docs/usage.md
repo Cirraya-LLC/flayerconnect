@@ -2,7 +2,8 @@
 
 [Quick start](../README.md) · [Simplified Chinese](../README.zh-CN.md)
 
-To connect entire hosts by IP, follow the [virtual network guide](overlay.md).
+For host access, choose [managed enrollment and group rules](control.md)
+or [offline provisioning](overlay.md).
 The service forwarding examples below only expose the configured ports.
 
 This is a **research prototype** for trusted endpoints. Bind the entry to a specific

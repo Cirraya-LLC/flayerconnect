@@ -105,7 +105,6 @@ Source parse_source(const std::string& network) {
     return {asio::ip::make_network_v4(network).canonical()};
 }
 
-namespace {
 Mode mode_for(std::string_view mode) {
     for (const auto m : {Mode::best, Mode::duplicate, Mode::adaptive, Mode::stripe, Mode::economy,
                          Mode::automatic, Mode::game, Mode::bandwidth, Mode::stable, Mode::cost})
@@ -115,6 +114,7 @@ Mode mode_for(std::string_view mode) {
                 "adaptive or stripe");
 }
 
+namespace {
 bool points_to_self(const Endpoint& local, const Endpoint& other) {
     if (!local.port || local.port != other.port || local.address.is_v4() != other.address.is_v4())
         return false;
@@ -404,6 +404,12 @@ static Config read_config_impl(std::istream& input, const std::filesystem::path&
             args.push_back(s);
         if (first && allow_network && key == "role" && args.size() == 1 && args[0] == "network")
             return read_overlay(input, root, n);
+        if (first && allow_network && key == "role" && args.size() == 1 && args[0] == "managed") {
+            std::string extra;
+            if (std::getline(input, extra) || !input.eof())
+                throw Error("role managed uses the pinned node directory only");
+            return load_membership(root.empty() ? std::filesystem::path(".") : root);
+        }
         first = false;
         try {
             const auto count = args.size();

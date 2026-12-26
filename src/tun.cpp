@@ -86,9 +86,27 @@ Fd adapter(int inherited) {
     return copy;
 }
 
-#if defined(__linux__) || defined(__APPLE__)
 using Hosts = std::set<Address>;
 
+Hosts checked_addresses(const std::vector<Address>& local, const std::vector<Address>& peers) {
+    Hosts hosts;
+    const auto add = [&](const Address& ip) {
+        if (!virtual_address(ip) || !hosts.insert(ip).second)
+            throw std::invalid_argument("invalid or duplicate TUN address " + ip.to_string());
+    };
+    if (local.empty())
+        throw std::invalid_argument("TUN requires a local address");
+    for (const auto& ip : local)
+        add(ip);
+    for (const auto& ip : peers) {
+        add(ip);
+        if (std::ranges::none_of(local, [&](const auto& own) { return ip.is_v4() == own.is_v4(); }))
+            throw std::invalid_argument("TUN peer has no matching local address family");
+    }
+    return hosts;
+}
+
+#if defined(__linux__) || defined(__APPLE__)
 void check_conflict(const Hosts& hosts, const Address& ip) {
     if (hosts.contains(ip))
         throw std::runtime_error("TUN host route already exists for " + ip.to_string());
@@ -105,22 +123,7 @@ Address address_at(int family, const void* bytes) {
     return asio::ip::address_v6(data);
 }
 
-Hosts check_hosts(const TunSettings& settings) {
-    Hosts hosts;
-    const auto add = [&](const Address& ip) {
-        if (!virtual_address(ip) || !hosts.insert(ip).second)
-            throw std::invalid_argument("invalid or duplicate TUN address " + ip.to_string());
-    };
-    if (settings.local.empty())
-        throw std::invalid_argument("TUN requires a local address");
-    for (const auto& ip : settings.local)
-        add(ip);
-    for (const auto& ip : settings.peers) {
-        add(ip);
-        if (std::ranges::none_of(settings.local,
-                                 [&](const auto& local) { return ip.is_v4() == local.is_v4(); }))
-            throw std::invalid_argument("TUN peer has no matching local address family");
-    }
+void check_host_conflicts(const Hosts& hosts) {
     // Down interfaces can own an address without an active route.
     ifaddrs* head = nullptr;
     if (::getifaddrs(&head) < 0)
@@ -136,7 +139,6 @@ Hosts check_hosts(const TunSettings& settings) {
                 hosts,
                 address_at(AF_INET6, &reinterpret_cast<const sockaddr_in6*>(addr)->sin6_addr));
     }
-    return hosts;
 }
 
 void bring_up(int control, const std::string& name, unsigned mtu) {
@@ -306,8 +308,51 @@ void disable_autoconf(Routes& routes, unsigned index, const std::vector<Address>
     }
 }
 
-Fd native_tun(const TunSettings& settings, std::string& name) {
-    const auto hosts = check_hosts(settings);
+void host_route(Routes& routes, unsigned index, const Address& ip, bool add) {
+    rtmsg route{};
+    route.rtm_family = ip.is_v4() ? AF_INET : AF_INET6;
+    route.rtm_dst_len = ip.is_v4() ? 32 : 128;
+    route.rtm_table = RT_TABLE_MAIN;
+    route.rtm_protocol = RTPROT_STATIC;
+    route.rtm_scope = RT_SCOPE_LINK;
+    route.rtm_type = RTN_UNICAST;
+    Request change(add ? RTM_NEWROUTE : RTM_DELROUTE, route);
+    change.ip(RTA_DST, ip);
+    change.attr(RTA_OIF, index);
+    routes.issue(std::move(change), add ? "add exclusive TUN host route" : "undo TUN host route");
+}
+
+void extend_routes(unsigned index, const std::vector<Address>& peers) {
+    const Hosts hosts(peers.begin(), peers.end());
+    check_host_conflicts(hosts);
+    Routes routes;
+    routes.issue({RTM_GETROUTE, rtmsg{}}, "inspect TUN host routes", &hosts);
+    std::size_t installed = 0;
+    try {
+        for (const auto& ip : peers) {
+            host_route(routes, index, ip, true);
+            ++installed;
+        }
+    } catch (...) {
+        // Only undo acknowledged additions, using the same destination,
+        // output device, table, type and protocol as in the original request.
+        bool complete = true;
+        while (installed) {
+            try {
+                host_route(routes, index, peers[--installed], false);
+            } catch (const std::exception&) {
+                complete = false;
+            }
+        }
+        if (!complete)
+            throw std::runtime_error("TUN host route rollback incomplete, restart this node");
+        throw;
+    }
+}
+
+Fd native_tun(const TunSettings& settings, std::string& name, unsigned& index) {
+    const auto hosts = checked_addresses(settings.local, settings.peers);
+    check_host_conflicts(hosts);
     if (!native_tun_name(settings.name))
         throw std::invalid_argument("Linux TUN name must be auto or flayer with optional digits");
     Fd handle(::open("/dev/net/tun", O_RDWR | O_NONBLOCK | O_CLOEXEC),
@@ -321,7 +366,7 @@ Fd native_tun(const TunSettings& settings, std::string& name) {
     if (::ioctl(handle.fd, TUNSETIFF, &request) < 0)
         failed("TUNSETIFF (requires CAP_NET_ADMIN and an unused interface name)");
     name = request.ifr_name;
-    const auto index = ::if_nametoindex(name.c_str());
+    index = ::if_nametoindex(name.c_str());
     if (!index)
         failed("look up new TUN interface");
 
@@ -348,19 +393,8 @@ Fd native_tun(const TunSettings& settings, std::string& name) {
         add.ip(IFA_ADDRESS, ip);
         routes.issue(std::move(add), "add TUN local address");
     }
-    for (const auto& ip : settings.peers) {
-        rtmsg route{};
-        route.rtm_family = ip.is_v4() ? AF_INET : AF_INET6;
-        route.rtm_dst_len = ip.is_v4() ? 32 : 128;
-        route.rtm_table = RT_TABLE_MAIN;
-        route.rtm_protocol = RTPROT_STATIC;
-        route.rtm_scope = RT_SCOPE_LINK;
-        route.rtm_type = RTN_UNICAST;
-        Request add(RTM_NEWROUTE, route);
-        add.ip(RTA_DST, ip);
-        add.attr(RTA_OIF, index);
-        routes.issue(std::move(add), "add exclusive TUN host route");
-    }
+    for (const auto& ip : settings.peers)
+        host_route(routes, index, ip, true);
     return handle;
 }
 #elif defined(__APPLE__)
@@ -499,8 +533,40 @@ template <class T> void add_route(int socket, unsigned short index, const T& dst
         throw std::runtime_error("short utun routing message write");
 }
 
-Fd native_tun(const TunSettings& settings, std::string& name) {
-    const auto hosts = check_hosts(settings);
+void add_host_routes(unsigned index, const std::vector<Address>& peers, bool live) {
+    if (peers.empty())
+        return;
+    Fd routes(::socket(PF_ROUTE, SOCK_RAW, 0), "open macOS routing socket");
+    bool installed = false;
+    try {
+        for (const auto& ip : peers) {
+            if (ip.is_v4())
+                add_route(routes.fd, static_cast<unsigned short>(index), ipv4(ip));
+            else
+                add_route(routes.fd, static_cast<unsigned short>(index), ipv6(ip));
+            installed = true;
+        }
+    } catch (const std::exception& e) {
+        // Do not issue a destination-only RTM_DELETE: a concurrent replacement
+        // could belong to someone else. On startup the descriptor closes on
+        // failure. During a live update the old peers must stay connected.
+        if (live && installed)
+            throw std::runtime_error(std::string("partial utun route update, restart this node: ") +
+                                     e.what());
+        throw;
+    }
+}
+
+void extend_routes(unsigned index, const std::vector<Address>& peers) {
+    const Hosts hosts(peers.begin(), peers.end());
+    check_host_conflicts(hosts);
+    inspect_routes(hosts);
+    add_host_routes(index, peers, true);
+}
+
+Fd native_tun(const TunSettings& settings, std::string& name, unsigned& index) {
+    const auto hosts = checked_addresses(settings.local, settings.peers);
+    check_host_conflicts(hosts);
     sockaddr_ctl target{};
     target.sc_len = sizeof(target);
     target.sc_family = AF_SYSTEM;
@@ -530,7 +596,7 @@ Fd native_tun(const TunSettings& settings, std::string& name) {
     if (name.size() >= IFNAMSIZ || !name.starts_with("utun") ||
         (settings.name != "auto" && settings.name != name))
         throw std::runtime_error("unexpected macOS utun name");
-    const auto index = ::if_nametoindex(name.c_str());
+    index = ::if_nametoindex(name.c_str());
     if (!index || index > 65535)
         throw std::runtime_error("invalid macOS utun index");
     if (::fcntl(handle.fd, F_SETFL, O_NONBLOCK) < 0)
@@ -541,17 +607,14 @@ Fd native_tun(const TunSettings& settings, std::string& name) {
     bring_up(control.fd, name, settings.mtu);
     for (const auto& ip : settings.local)
         add_address(control.fd, name, ip);
-    Fd routes(::socket(PF_ROUTE, SOCK_RAW, 0), "open macOS routing socket");
-    for (const auto& ip : settings.peers) {
-        if (ip.is_v4())
-            add_route(routes.fd, static_cast<unsigned short>(index), ipv4(ip));
-        else
-            add_route(routes.fd, static_cast<unsigned short>(index), ipv6(ip));
-    }
+    add_host_routes(index, settings.peers, false);
     return handle;
 }
 #else
-Fd native_tun(const TunSettings&, std::string&) {
+void extend_routes(unsigned, const std::vector<Address>&) {
+    throw std::runtime_error("native TUN requires Linux or macOS");
+}
+Fd native_tun(const TunSettings&, std::string&, unsigned&) {
     throw std::runtime_error("native TUN requires Linux or macOS");
 }
 #endif
@@ -672,14 +735,31 @@ private:
 
 class Interface final : public Tun {
 public:
-    Interface(std::string name, std::shared_ptr<Channel> channel)
-        : name_(std::move(name)), channel_(std::move(channel)) {}
+    Interface(std::string name, std::shared_ptr<Channel> channel, unsigned index,
+              const TunSettings& settings)
+        : name_(std::move(name)), channel_(std::move(channel)), index_(index),
+          local_(settings.local), peers_(settings.peers) {}
     std::string_view name() const override { return name_; }
     bool write(Packet packet) override { return channel_->send(packet); }
+    void add_peers(const std::vector<Address>& peers) override {
+        if (peers.empty())
+            return;
+        auto next = peers_;
+        next.insert(next.end(), peers.begin(), peers.end());
+        checked_addresses(local_, next);
+        if (index_) {
+            if (::if_nametoindex(name_.c_str()) != index_)
+                throw std::runtime_error("TUN interface changed, restart this node");
+            extend_routes(index_, peers);
+        }
+        peers_.swap(next);
+    }
 
 private:
     std::string name_;
     std::shared_ptr<Channel> channel_;
+    unsigned index_;
+    std::vector<Address> local_, peers_;
 };
 } // namespace
 
@@ -689,10 +769,11 @@ std::unique_ptr<Tun> open_tun(Loop& loop, const TunSettings& settings, int inher
         !tun_name(settings.name))
         throw std::invalid_argument("invalid TUN parameters");
     std::string name = "socketpair";
-    auto handle = inherited_fd >= 0 ? adapter(inherited_fd) : native_tun(settings, name);
+    unsigned index = 0;
+    auto handle = inherited_fd >= 0 ? adapter(inherited_fd) : native_tun(settings, name, index);
     auto state = std::make_shared<Channel>(loop, std::move(handle), inherited_fd >= 0, settings.mtu,
                                            std::move(on_packet));
     state->listen();
-    return std::make_unique<Interface>(std::move(name), std::move(state));
+    return std::make_unique<Interface>(std::move(name), std::move(state), index, settings);
 }
 } // namespace flayer

@@ -8,6 +8,10 @@ pins exactly one peer. A single pairing can carry many numbered services
 and paths. Give unrelated tunnels separate pairs. The pairing identifies
 the two endpoints, never individual users behind them.
 
+[Managed host networks](control.md) use one local identity per device and
+network. A signed roster delivers individual peer pins. Each device pair
+still negotiates its own traffic keys. This guide covers standalone pairs.
+
 **Both endpoints need 0.3 or later with `device_tls=true`** in
 `flayer version --json`. The default CLI build links OpenSSL 3.0 or newer.
 `-DFLAYER_DEVICE_TLS=OFF` retains pre-shared key (PSK) tunnels and offline

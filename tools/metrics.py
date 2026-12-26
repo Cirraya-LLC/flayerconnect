@@ -53,6 +53,9 @@ FLAGS = {
     "peer_blocked",
     "usable",
     "eligible",
+    "revoked",
+    "restricted",
+    "update_error",
 }
 DECIMALS = {"rtt_ms", "jitter_ms", "loss"}
 GAUGES = (
@@ -60,6 +63,9 @@ GAUGES = (
     | DECIMALS
     | {
         "generation",
+        "revision",
+        "seen",
+        "expires",
         "peers",
         "online",
         "live_mask",
@@ -192,13 +198,29 @@ def network_metrics(report, details):
     # Peer aliases and paths are private. Slot numbers follow the sorted
     # snapshot order and are meaningful only within the current node.
     summary = report["summary"]
-    if not 1 <= summary["peers"] <= 31 or summary["dropped"] != sum(
+    if summary["peers"] > 31 or summary["dropped"] != sum(
         summary[key] for key in ("invalid_ip", "unavailable", "tun_errors")
     ):
         raise Invalid
     peers, names = [], set()
     details.seek(0)
     for raw in details:
+        if raw.startswith(b"membership "):
+            if peers or "membership" in report:
+                raise Invalid
+            values = fields(
+                raw.decode("ascii", errors="replace"),
+                "revision seen expires active revoked restricted update_error",
+            )
+            if (
+                not 1 <= values["revision"] <= values["seen"]
+                or not values["expires"]
+                or values["active"] > 1
+                or (values["revoked"] and values["active"])
+            ):
+                raise Invalid
+            report["membership"] = values
+            continue
         if not raw.startswith(b"network_peer ") or len(peers) >= summary["peers"]:
             raise Invalid
         line = raw.decode("ascii", errors="replace")
@@ -239,6 +261,8 @@ def network_metrics(report, details):
                 **keys,
             )
         )
+    if not peers and "membership" not in report:
+        raise Invalid
     if len(peers) != summary["peers"] or summary["online"] != sum(
         p["online"] for p in peers
     ):
@@ -255,7 +279,7 @@ def service_metrics(report, details):
     details.seek(0)
     for raw in details:
         line = raw.decode("ascii", errors="replace")
-        if line.startswith("network_peer "):
+        if line.startswith(("network_peer ", "membership ")):
             raise Invalid
         if line.startswith("session_keys "):
             if role not in ("entry", "exit") or "session_keys" in report:
@@ -430,6 +454,7 @@ def read_report(stream, size=None):
                 b"transport ",
                 b"session_keys ",
                 b"network_peer ",
+                b"membership ",
                 b"summary",
                 b"backend",
                 b"udp-backend",
@@ -455,6 +480,7 @@ def read_report(stream, size=None):
                 "transport",
                 "session_keys",
                 "network_peer",
+                "membership",
             ):
                 # Retain at most the input window as bytes. Parse service rows
                 # only for the final committed report, never for a torn tail.
@@ -508,6 +534,7 @@ def prometheus(report):
         ("", [report["summary"]]),
         ("session_keys_", [keys] if keys else []),
         ("network_peer_", peers),
+        ("membership_", [report["membership"]] if "membership" in report else []),
         ("transport_", [report["transport"]] if "transport" in report else []),
         ("path_", report["paths"]),
         ("backend_", report.get("backends")),
@@ -531,6 +558,7 @@ def prometheus(report):
             kind = "gauge" if key in GAUGES else "counter"
             name = {
                 "loss": "loss_ratio",
+                "expires": "expires_timestamp_seconds",
                 "relay_limit": "relay_limit_bytes",
                 "peer_transport": "peer_version",
                 "record_payload": "record_payload_bytes",

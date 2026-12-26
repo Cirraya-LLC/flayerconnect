@@ -292,7 +292,32 @@ def network_examples(command):
         'flayer_tx_packets_total{role="network"} 6',
     ):
         check(metric in text.splitlines(), "missing network metric")
+    membership = (
+        b"membership revision=4 seen=5 expires=1800000000 active=1 "
+        b"revoked=0 restricted=1 update_error=1 owner=private-test\n"
+    )
+    empty = summary.replace(b"peers=2", b"peers=0").replace(b"online=1", b"online=0")
+    first = network + membership + empty
+    report = json.loads(run(command, data=first))
+    check(report["peers"] == [] and report["membership"]["seen"] == 5, "first node")
+    managed = network + membership + revoked + active + summary
+    text = run(command, "--format", "prometheus", data=managed)
+    for metric in (
+        "# TYPE flayer_membership_revision gauge",
+        'flayer_membership_expires_timestamp_seconds{role="network"} 1800000000',
+        'flayer_membership_restricted{role="network"} 1',
+        'flayer_membership_update_error{role="network"} 1',
+    ):
+        check(metric in text.splitlines(), "missing membership metric")
     for bad in (
+        network + empty,
+        first.replace(membership, membership * 2),
+        first.replace(b"seen=5", b"seen=3"),
+        first.replace(b"revoked=0", b"revoked=1"),
+        first.replace(b"active=1", b"active=2"),
+        first.replace(b"restricted=1", b"restricted=3"),
+        first.replace(b"expires=1800000000", b"expires=0"),
+        HEADER + membership + PAIR + SUMMARY,
         frame.replace(revoked, b""),
         frame.replace(b"peer=archive", b"peer=Private-Test"),
         frame.replace(b"peers=2", b"peers=32"),

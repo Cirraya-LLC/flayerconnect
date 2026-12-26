@@ -2,7 +2,27 @@
 
 ## Unreleased
 
-The development version is 0.4.0. No release date has been set.
+The development version is 0.5.0. No release date has been set.
+
+### Self-hosted device networks in 0.5.0
+
+- [Create a controller](docs/control.md) for one organization and network.
+  Register devices over pinned HTTPS with single-use invitations. Verify
+  pending public keys, approve or revoke locally and inspect recent events.
+  Device private keys stay on their own hosts.
+- New managed networks default to isolation. Export, preview and publish
+  symmetric device-group rules, explain access and block individual pairs.
+  The registry checks the network and revision before applying a policy.
+- `join`, `sync`, `status` and `up` use Python 3.10+ with TLS and SQLite.
+  Native `run` verifies signed membership offline. Changes can add peers,
+  withdraw trust or adjust outbound mode without reissuing existing keys.
+  Offline authority ends at lease expiry. [Metrics](docs/metrics.md) expose
+  verified revisions and update failures without identities.
+- Run `tests/upgrade.py` with `--control-upgrade` against a 0.4 baseline
+  to check both directions of offline host communication. Managed directories
+  require 0.5 on all hosts and fresh enrollment. No changes to existing
+  record formats or the C API. Use `find_package(FlayerRoute 0.5 CONFIG REQUIRED)`
+  with the new SDK.
 
 ### Virtual host networking in 0.4.0
 

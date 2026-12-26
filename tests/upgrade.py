@@ -7,9 +7,11 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from control_helpers import control
 from device_sessions import mismatch, network, rotate
 from integration import LOCAL, Lab, check, stream
-from overlay_tools import bundle
+from overlay import deliver, quiet, start_node
+from overlay_tools import active, bundle
 from pool import scenario as exercise_pool
 from services import backend
 
@@ -159,6 +161,43 @@ def network_upgrade(previous, candidate):
     print("older build rejected both network and peer configuration")
 
 
+def control_upgrade(previous, candidate):
+    """Exercise 0.4 host plans across both ends of a 0.5 rollout."""
+    for transport in ("tcp", "udp"):
+        for generator in (previous, candidate):
+            with (
+                bundle(generator, transport=transport, dual_path=True) as root,
+                contextlib.ExitStack() as stack,
+            ):
+                nodes, fds = {}, {}
+                for name, binary in zip("ab", (previous, candidate)):
+                    nodes[name], fds[name] = start_node(stack, binary, root / name)
+                for node in nodes.values():
+                    node.wait("ready")
+                active(nodes, 3)
+                for v6 in (False, True):
+                    for src, dst in ("ab", "ba"):
+                        for size in (96, 1280, 1500):
+                            deliver(fds, src, dst, size, v6)
+                quiet(fds)
+            print(
+                transport,
+                "mixed overlay passed, plan from",
+                "baseline" if generator == previous else "candidate",
+            )
+    with control(candidate) as lab:
+        lab.enroll("a")
+        lab.run("check", lab.root / "a")
+        result = subprocess.run(
+            [previous, "check", lab.root / "a"],
+            capture_output=True,
+            timeout=5,
+            check=False,
+        )
+        check(result.returncode == 1, "pre-control baseline accepted managed role")
+    print("older build rejected managed node")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("baseline", type=Path)
@@ -169,6 +208,11 @@ def main():
         help="also exercise signed subscriptions, mixed relays and stored state",
     )
     modes = parser.add_mutually_exclusive_group()
+    modes.add_argument(
+        "--control-upgrade",
+        action="store_true",
+        help="check mixed offline networks and managed-role rejection with a 0.4 baseline",
+    )
     modes.add_argument(
         "--network-upgrade",
         action="store_true",
@@ -198,6 +242,8 @@ def main():
         device_upgrade(previous, candidate)
     if args.network_upgrade:
         network_upgrade(previous, candidate)
+    if args.control_upgrade:
+        control_upgrade(previous, candidate)
 
 
 if __name__ == "__main__":

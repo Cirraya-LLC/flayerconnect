@@ -107,7 +107,7 @@ jobs:
         if: runner.os == 'Linux' && matrix.profile == 'release'
         run: |
           sudo -n env FLAYER_TEST_REQUIRE_TUN=1 "$(command -v ctest)" \
-            --test-dir build -R '^overlay_linux$' --no-tests=error --output-on-failure
+            --test-dir build -R '^(overlay|control)_linux$' --no-tests=error --output-on-failure
 
       - name: Run portable smoke tests
         if: matrix.profile == 'portable'

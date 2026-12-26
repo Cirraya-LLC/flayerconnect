@@ -104,10 +104,7 @@ void bind_peers(Overlay& network, const std::filesystem::path& root,
                 if (link.bind.port && !listeners.emplace(cfg.outer(), link.bind).second)
                     throw Error("network peers cannot share a local listening socket");
             }
-            const auto& entry = cfg.role == Role::entry ? network.local : peer.addresses;
-            const auto& exit = cfg.role == Role::exit ? network.local : peer.addresses;
-            cfg.ip_context = "FLIP01 " + network.id + " " + std::to_string(network.mtu) +
-                             addresses(entry) + " /" + addresses(exit);
+            bind_overlay_peer(network, peer);
         } catch (const std::exception& e) {
             throw Error("peer " + name + ": " + e.what());
         }
@@ -118,6 +115,14 @@ void bind_peers(Overlay& network, const std::filesystem::path& root,
                 throw Error("peer " + name + " points to a local network listener");
 }
 } // namespace
+
+void bind_overlay_peer(const Overlay& network, OverlayPeer& peer) {
+    auto& cfg = peer.tunnel;
+    const auto& entry = cfg.role == Role::entry ? network.local : peer.addresses;
+    const auto& exit = cfg.role == Role::exit ? network.local : peer.addresses;
+    cfg.ip_context = "FLIP01 " + network.id + " " + std::to_string(network.mtu) + addresses(entry) +
+                     " /" + addresses(exit);
+}
 
 Config read_overlay(std::istream& input, const std::filesystem::path& root, std::size_t line) {
     auto network = std::make_shared<Overlay>();

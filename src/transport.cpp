@@ -52,7 +52,10 @@ public:
         socket_.bind(local_);
         Kernel::tag(socket_.native_handle(), link.path.id);
         socket_.non_blocking(true);
-        receive();
+    }
+    void start() override {
+        if (socket_.is_open())
+            receive();
     }
     void set_peer(const Endpoint& peer) override {
         peer_ = udp_endpoint(peer);
@@ -196,10 +199,12 @@ public:
         : io_(io), link_(link), receiver_(std::move(receiver)),
           timeout_(std::max(Millis{3000}, config.interval * 8)),
           listener_(!link.dials_tcp(config.role)), pooled_(config.ip_pool.has_value()) {
-        if (listener_ && !pooled_) {
+        if (listener_ && !pooled_)
             acceptor_ = Tcp::acceptor(io_, tcp_endpoint(link.bind));
+    }
+    void start() override {
+        if (acceptor_.is_open())
             accept();
-        }
     }
     void enable(bool value) override {
         if (enabled_ == value)

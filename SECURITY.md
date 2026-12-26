@@ -42,6 +42,18 @@ Check all shared output manually, including screenshots.
   directories and permission state. Run only a trusted binary and trusted
   configurations with interface management privileges. A virtual host
   route overrides broader routes. Check for overlap before starting.
+- In [managed networks](docs/control.md), trust the owner to authorize
+  device keys and host routes. The controller keeps an online signing key.
+  Use a separate identity per device and network. Transfer invitations
+  confidentially, check pending device keys over an independent channel
+  and protect the controller database, certificate, keys and node caches.
+  Access rules cover entire devices. A block hides traffic, while published
+  addresses and host names remain visible to members.
+- A withdrawn device can retain an unexpired local lease until it syncs.
+  Verify enforcement on the remaining peers. Use independent host firewall
+  controls for urgent containment. Protect clocks and both signed local
+  records against rollback. A registry backup must preserve the latest
+  policy and revocation state. Management events are local and bounded.
 - Direct mappings preserve the application's original protocol. The optional
   tunnel setting `cipher none` authenticates readable payloads. Keep
   confidentiality requirements explicit when configuring either mode.

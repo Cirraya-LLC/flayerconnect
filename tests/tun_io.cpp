@@ -69,6 +69,34 @@ void guards() {
     rejected(-2);
 }
 
+void route_updates() {
+    Pair pair;
+    Loop loop;
+    TunSettings settings;
+    const auto ip = [](auto literal) { return asio::ip::make_address(literal); };
+    const auto local = ip("100.80.0.1"), peer = ip("100.80.0.2"), other = ip("100.80.0.3");
+    settings.local = {local};
+    auto tun = open_tun(loop, settings, pair.fd[0], [](Packet) {});
+    auto reject = [&](const std::vector<Address>& hosts) {
+        try {
+            tun->add_peers(hosts);
+        } catch (const std::invalid_argument&) {
+            return;
+        }
+        throw std::runtime_error("accepted invalid peer addition");
+    };
+    tun->add_peers({});
+    reject({peer, peer});
+    reject({peer, local});
+    reject({peer, ip("fd01::2")});
+    reject({peer, ip("192.0.2.2")});
+    tun->add_peers({peer});
+    reject({other, peer});
+    tun->add_peers({other});
+    reject({peer});
+    reject({other});
+}
+
 void packets() {
     Pair pair;
     Loop loop;
@@ -134,6 +162,7 @@ void backpressure() {
 int main() {
     try {
         guards();
+        route_updates();
         packets();
         backpressure();
     } catch (const std::exception& e) {

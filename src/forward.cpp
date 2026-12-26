@@ -2,6 +2,7 @@
 #include "addresses.hpp"
 #include "drill.hpp"
 #include "kernel.hpp"
+#include "managed.hpp"
 #include "rendezvous.hpp"
 #include "tcp_window.hpp"
 
@@ -58,6 +59,13 @@ Forwarder::Forwarder(Loop& io, const Config& cfg)
     next_interfaces_ = Clock::now() + Millis{1000};
     for (const auto& [id, address] : cfg_.services)
         ports_.try_emplace(id);
+    if (!cfg_.ip_policy)
+        start_io();
+}
+
+void Forwarder::start_io() {
+    for (const auto& link : links_)
+        link->start();
     if (cfg_.device_mode() && !cfg_.device_revoked())
         schedule_keys(Clock::now() + Millis{2});
     timer_.expires_after(Millis{1});
@@ -380,6 +388,10 @@ bool Forwarder::reload_network_permit() {
 }
 
 void Forwarder::check_expiry() {
+    // A delayed roster watcher must not leave an expired peer's sockets
+    // enabled. A subsequent valid roster reconfigures the tunnel to resume.
+    if (enabled_ && cfg_.managed_gate && !cfg_.managed_gate->active())
+        apply(0);
     if (permit_ && enabled_ && unix_seconds() >= permit_->expires) {
         const auto revision = permit_->revision;
         apply(0);
@@ -553,7 +565,8 @@ void Forwarder::notify_peer(Time now) {
 // independent. Both must allow this record before we enqueue it.
 bool Forwarder::room(std::size_t i, std::size_t size) {
     if (!cfg_.links[i].available ||
-        !(enabled_ & ~paused_ & ~unavailable_devices_ & bit(paths_[i].id)))
+        !(enabled_ & ~paused_ & ~unavailable_devices_ & bit(paths_[i].id)) ||
+        (cfg_.managed_gate && !cfg_.managed_gate->active()))
         return false;
     auto& usage = usage_[i];
     if (usage.exhausted)

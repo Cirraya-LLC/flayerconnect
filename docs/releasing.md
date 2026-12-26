@@ -2,7 +2,7 @@
 
 Use a Git checkout with Python 3.10 or newer. The [build instructions](../README.md)
 cover the compiler and library dependencies. The commands below use version
-`0.4.0` as an example.
+`0.5.0` as an example.
 
 ## Prepare the candidate
 
@@ -17,7 +17,7 @@ cover the compiler and library dependencies. The commands below use version
 git status --short
 git rev-parse HEAD
 python3 tests/source_dist.py
-python3 tools/source_dist.py --expect-version 0.4.0 --output out/dist
+python3 tools/source_dist.py --expect-version 0.5.0 --output out/dist
 ```
 
 The packager reads the committed tree at `HEAD`. Staged edits, other working
@@ -39,8 +39,8 @@ can also recalculate the checksum. The following commands run from the repositor
 root on Linux. On macOS use `shasum -a 256 -c` in place of `sha256sum -c`.
 
 ```sh
-(cd out/dist && sha256sum -c flayerconnect-0.4.0.tar.gz.sha256)
-gzip -dc out/dist/flayerconnect-0.4.0.tar.gz | git get-tar-commit-id
+(cd out/dist && sha256sum -c flayerconnect-0.5.0.tar.gz.sha256)
+gzip -dc out/dist/flayerconnect-0.5.0.tar.gz | git get-tar-commit-id
 ```
 
 Check the displayed commit against the candidate. Extract the reviewed archive
@@ -48,8 +48,8 @@ into a temporary directory, then build, run the tests and verify the installatio
 
 ```sh
 work=$(mktemp -d)
-tar -xzf out/dist/flayerconnect-0.4.0.tar.gz -C "$work"
-src="$work/flayerconnect-0.4.0"
+tar -xzf out/dist/flayerconnect-0.5.0.tar.gz -C "$work"
+src="$work/flayerconnect-0.5.0"
 cmake -S "$src" -B "$work/build" -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build "$work/build" --parallel 2
 ctest --test-dir "$work/build" --parallel 1 --output-on-failure --no-tests=error
@@ -82,7 +82,7 @@ The test prints both SHA-256 digests and rejects identical binaries.
 
 ```sh
 python3 "$src/tests/upgrade.py" "$baseline" "$work/install/bin/flayer" --signed-pool
-# With a 0.2 PSK baseline and a device-enabled 0.4 candidate, append --device above.
+# With a 0.2 PSK baseline and a device-enabled 0.5 candidate, append --device above.
 # When the baseline is 0.1, also check capability changes across a live peer restart.
 python3 "$src/tests/transport_limits.py" "$work/install/bin/flayer" --baseline "$baseline"
 ```
@@ -99,11 +99,17 @@ relay with the candidate and stops the
 other relay. The same TCP connection or UDP mapping must keep working.
 Both builds must agree on the usage and read a limit updated by the candidate.
 
+With a device-enabled 0.4 baseline, append `--control-upgrade`. It generates
+offline plans with each build and passes IPv4 and IPv6 over mixed two-path
+TCP and UDP tunnels. The older checker must reject managed directories.
+Keep the original offline directories during an upgrade. Managed mode
+requires new enrollment and a 0.5 installation on every participant.
+
 For an installed 0.3 baseline with device TLS, append `--network-upgrade` instead.
 It checks TCP and UDP service pairs with the old binary on each side, a five-second
 rekey and loss of the first relay. It also checks that the baseline rejects both
-the 0.4 host directory and a standalone IP peer configuration. Move both hosts
-to 0.4 before enabling [network mode](overlay.md).
+the offline host directory and a standalone IP peer configuration. Upgrade
+both hosts to at least 0.4 before enabling [network mode](overlay.md).
 
 For a PSK-only baseline, `--device` adds four tests. With the older build on
 either end, the UDP tunnel must stay unpaired. The baseline checker must
@@ -134,6 +140,36 @@ The [flow limit test](../tests/flow_limits.py) fills 128 TCP connections and
 survival of a relay failure and reuse of the slot released by a service
 removal. It skips when the soft file descriptor limit is below 600. Record
 that gap before drawing conclusions about supported capacity.
+
+## Managed network checks
+
+Use the [controller walkthrough](control.md) with the installed binary.
+`control_store`, `control_cache`, `control_policy`, `control_e2e_*` and
+`managed_routes` exercise the CLI, signed cache, running peers, policy
+conflicts, outage, recovery and withdrawn credentials. Test the larger
+configuration separately with the following command.
+
+```sh
+python3 "$src/tests/control_store.py" "$work/install/bin/flayer" --scale
+```
+
+The configuration check signs and parses 32 devices with 32 paths each
+over loopback HTTPS. For real TUNs, run the following as an authorized
+administrator **inside a disposable Linux guest** with TUN, network namespaces,
+veth, bridge, iproute2 and Python `os.setns`. Use only trusted binaries and source.
+
+```sh
+FLAYER_TEST_REQUIRE_TUN=1 ctest --test-dir "$work/build" --output-on-failure --no-tests=error -R '^(overlay|control)_linux$'
+python3 "$src/tests/control_mesh_linux.py" "$work/install/bin/flayer" --transport udp
+python3 "$src/tests/control_mesh_linux.py" "$work/install/bin/flayer" --transport tcp
+```
+
+The optional mesh test starts two nodes, expands to 32 real interfaces,
+checks every ordered device pair over IPv4 and IPv6 and withdraws one
+member while it retains an old lease. Record UDP application deliveries,
+unexpected duplicates, blocked traffic and continuity of two TCP streams.
+Each node uses one underlay on a private bridge. This test measures
+functional coverage within a guest. Evaluate WAN performance separately.
 
 ## CI and manual artifacts
 

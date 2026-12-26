@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(FlayerConnect VERSION 0.4.0 LANGUAGES C CXX)
+project(FlayerConnect VERSION 0.5.0 LANGUAGES C CXX)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -75,6 +75,7 @@ add_library(flayer_core STATIC
     src/overlay_config.cpp
     src/overlay_packet.cpp
     src/overlay_plan.cpp
+    src/managed.cpp
     src/device.cpp
     src/drill.cpp
     src/health_snapshot.cpp
@@ -98,7 +99,7 @@ target_compile_definitions(flayer_core PUBLIC ASIO_STANDALONE ASIO_NO_DEPRECATED
 option(FLAYER_DEVICE_TLS "Enable pinned device identities and TLS 1.3 key exchange" ON)
 if(FLAYER_DEVICE_TLS)
     find_package(OpenSSL 3.0 REQUIRED COMPONENTS SSL Crypto)
-    target_sources(flayer_core PRIVATE src/device_tls.cpp)
+    target_sources(flayer_core PRIVATE src/device_tls.cpp src/control_tls.cpp)
     target_compile_definitions(flayer_core PUBLIC FLAYER_HAVE_DEVICE_TLS=1)
     target_link_libraries(flayer_core PRIVATE OpenSSL::SSL OpenSSL::Crypto)
 endif()
@@ -116,7 +117,7 @@ target_compile_options(flayer_core PRIVATE -Wall -Wextra -Wpedantic -Wconversion
 
 add_executable(flayer
     src/main.cpp src/console.cpp src/transport.cpp src/listeners.cpp src/backend.cpp src/direct.cpp
-    src/overlay_service.cpp src/tun.cpp
+    src/overlay_service.cpp src/tun.cpp src/managed_watch.cpp
     src/forward.cpp src/udp.cpp src/udp_backend.cpp src/tcp.cpp src/mesh_service.cpp src/rendezvous.cpp)
 target_link_libraries(flayer PRIVATE flayer_core)
 set_property(SOURCE src/main.cpp APPEND PROPERTY COMPILE_DEFINITIONS "FLAYER_VERSION=\"${PROJECT_VERSION}\"")
@@ -232,6 +233,13 @@ if(BUILD_TESTING)
     set_tests_properties(overlay_plan PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE LABELS "smoke")
     if(FLAYER_DEVICE_TLS)
         flayer_scenarios(overlay mesh paths trust reload)
+        flayer_scenarios(control_e2e membership trust expiry)
+        foreach(scenario IN ITEMS control_store control_cache control_policy managed_routes)
+            add_test(NAME ${scenario} COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/${scenario}.py" "$<TARGET_FILE:flayer>")
+            set_tests_properties(${scenario} PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE)
+        endforeach()
+        set_tests_properties(control_e2e_membership PROPERTIES LABELS "smoke")
         add_test(NAME overlay_policy COMMAND "${Python3_EXECUTABLE}"
                  "${CMAKE_CURRENT_SOURCE_DIR}/tests/overlay_policy.py" "$<TARGET_FILE:flayer>")
         add_test(NAME overlay_permits COMMAND "${Python3_EXECUTABLE}"
@@ -241,7 +249,9 @@ if(BUILD_TESTING)
         if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             add_test(NAME overlay_linux COMMAND "${Python3_EXECUTABLE}"
                      "${CMAKE_CURRENT_SOURCE_DIR}/tests/overlay_linux.py" "$<TARGET_FILE:flayer>")
-            set_tests_properties(overlay_linux PROPERTIES TIMEOUT 100 RUN_SERIAL TRUE SKIP_RETURN_CODE 77)
+            add_test(NAME control_linux COMMAND "${Python3_EXECUTABLE}"
+                     "${CMAKE_CURRENT_SOURCE_DIR}/tests/control_linux.py" "$<TARGET_FILE:flayer>")
+            set_tests_properties(overlay_linux control_linux PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE SKIP_RETURN_CODE 77)
         endif()
         add_executable(flayer_device_tls_tests tests/device_tls.cpp)
         target_link_libraries(flayer_device_tls_tests PRIVATE flayer_core OpenSSL::SSL OpenSSL::Crypto)
@@ -314,6 +324,8 @@ endif()
 install(TARGETS flayer RUNTIME DESTINATION bin)
 foreach(resource IN ITEMS
     tools/edge_health.py tools/metrics.py tools/service.py
+    tools/control.py tools/control_client.py tools/control_common.py tools/control_owner.py
+    tools/control_policy.py tools/control_store.py
     panel/budget.py panel/control.py panel/demo.py panel/diagnostics.py panel/experiment.py panel/monitor.py panel/network.py
     panel/sessions.py panel/service_rows.py panel/tunnels.py panel/run.py panel/terminal.py panel/translations.py
     panel/i18n.js panel/app.js panel/budget.js panel/subscriptions.js panel/tunnels.js panel/style.css panel/index.html assets/icon.svg)

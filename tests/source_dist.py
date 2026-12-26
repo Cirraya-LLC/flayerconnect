@@ -85,6 +85,12 @@ class SourceDistribution(unittest.TestCase):
             "compile_commands.json",
             "out/raw.pcap",
             "test.pool-state",
+            "tokens/test.invite",
+            "nodes/client.json",
+            "owner/control.sqlite3-journal",
+            "nodes/membership.signed",
+            "nodes/.membership-state",
+            "nodes/.membership-new.5353",
         ):
             with self.subTest(file=name), self.assertRaises(ValueError):
                 dist.validate([*required, member(name)], "project")

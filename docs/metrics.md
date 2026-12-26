@@ -53,6 +53,7 @@ confirm that the process is still running.
 | `summary` | Numeric process totals and gauges from the native summary. Fields depend on the role and relay transport. |
 | `peers` | [Network nodes](overlay.md) only. `peer_index` is a local ordinal starting at 1 in name order. Each row has `online`, `live_mask`, `enabled_mask`, duplicate, retry, rejection and key counters. Aliases, addresses and keys are omitted. |
 | `paths` | Entry and exit health and traffic samples ordered by numeric slot `id` (1–32). Empty for roles without endpoint paths. |
+| `membership` | [Managed nodes](control.md) only. `revision` is the last fully applied configuration, `seen` is the latest verified revision and `expires` is the applied lease deadline in Unix seconds. `active`, `revoked`, `restricted` and `update_error` are flags. A first node can have zero peers. |
 | `paths[].usable` | 1 when enabled, available and live with no exhausted limit, local quota pause or peer pause. A standby can be usable even if a particular service never selects it. |
 | `transport` | Optional [peer capability and transmit limits](transport.md). Includes `peer_transport`, `record_payload` and, where applicable, `tcp_window_limit` and `path_mtu`. |
 | `paths[].tx_fragments` | Transmitted UDP fragments on this path, including repairs and copies. Older snapshots omit this counter. |
@@ -145,6 +146,17 @@ and `flayer_session_keys_state` (0 static, 1 pending, 2 active, 3 rotating,
 interval are gauges. Counters end in `_total`, including
 `flayer_path_tx_handshake_bytes_total` and `flayer_path_rx_handshake_bytes_total`.
 Counters reset on process restart. See the [key lifecycle](device.md).
+
+## Managed membership
+
+For a [managed node](control.md), compare `membership.seen` with
+`membership.revision`. A larger value with `restricted=1` can mean that the
+node already withdrew peer trust while a new route or port is still pending.
+`active=0` closes the traffic gate even if an older revision is still listed.
+`update_error` covers local adoption errors. Check the sync helper separately
+for controller reachability. Prometheus uses gauges prefixed with
+`flayer_membership_` and `flayer_membership_expires_timestamp_seconds`
+for the lease deadline. No node names, credentials or network IDs are exported.
 
 ## Input and failure handling
 
