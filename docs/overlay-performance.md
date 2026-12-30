@@ -84,3 +84,48 @@ deployment. These measurements isolate the local software path. For real TUN
 traffic, gateway interruption, double NAT and withdrawals, follow the
 [isolated Linux checks](releasing.md#managed-network-checks). Physical NICs,
 WAN latency, provider billing and sustained production load require separate tests.
+
+## 0.6.0 loopback observations
+
+These samples compare `ead4829` (0.5.0) with `115a012` (0.6.0) on one
+Apple M3 Pro. macOS arm64 used Apple Clang 21. A Debian 13 arm64 guest
+used five vCPUs, GCC 14.2 and no external network interface. Each build
+used `-O3 -DNDEBUG` and the native driver, packet sizes, rounds and windows
+above. The two systems ran their experiments separately.
+
+All 80 pairs qualified. The two builds delivered 9,920,000 of 9,920,000 packets
+on time. Each cell gives the medians for **0.5 → 0.6**. Windows are per
+direction. Rates and CPU include both endpoints. RSS uses the larger of
+the two median per-process peaks.
+
+| System | Transport × window | Bytes | Pairs | Mbit/s | CPU µs/packet | RSS MiB |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| macOS | UDP × 16 | 96 | 8/8 | 112.82 → 138.29 | 13.56 → 11.09 | 11.38 → 11.51 |
+| macOS | UDP × 16 | 1280 | 8/8 | 657.42 → 718.47 | 29.45 → 27.31 | 11.39 → 11.52 |
+| macOS | UDP × 1 | 96 | 6/6 | 43.75 → 43.05 | 16.97 → 17.45 | 11.40 → 11.49 |
+| macOS | UDP × 1 | 1280 | 6/6 | 372.17 → 499.43 | 33.90 → 33.95 | 11.42 → 11.55 |
+| macOS | TCP × 16 | 96 | 6/6 | 66.04 → 65.03 | 13.74 → 13.99 | 11.43 → 11.62 |
+| macOS | TCP × 16 | 1280 | 6/6 | 383.28 → 381.91 | 28.96 → 29.30 | 11.51 → 11.65 |
+| Linux VM | UDP × 16 | 96 | 8/8 | 222.69 → 346.99 | 6.83 → 4.40 | 15.40 → 15.58 |
+| Linux VM | UDP × 16 | 1280 | 8/8 | 1426.44 → 1652.08 | 14.18 → 12.36 | 15.39 → 15.57 |
+| Linux VM | UDP × 1 | 96 | 6/6 | 32.33 → 32.28 | 17.86 → 18.22 | 15.36 → 15.59 |
+| Linux VM | UDP × 1 | 1280 | 6/6 | 414.26 → 368.86 | 25.46 → 26.22 | 15.39 → 15.57 |
+| Linux VM | TCP × 16 | 96 | 6/6 | 190.75 → 202.22 | 7.88 → 7.49 | 15.38 → 15.60 |
+| Linux VM | TCP × 16 | 1280 | 6/6 | 1173.41 → 1173.00 | 17.42 → 17.44 | 15.39 → 15.65 |
+
+With one packet in flight, scheduling and wakeups can offset the gains from
+reading in bursts. An independent repeat used `--transport udp --window 1 --rounds 12 --packets 30000`. At 96 / 1280 bytes the changes in median
+throughput were -3.9% / +34.0% on macOS and -1.4% / -8.3% in the Linux guest.
+The repeat used 47 of 48 pairs. In round 5 at 1280 bytes on macOS, the
+0.6 run hit the driver's 50 ms receive timeout (`expired_credits=2`).
+Each build delivered all 60,000 packets in time. The driver had already
+relaxed the window, so the comparison excludes both runs and uses the
+remaining 11 pairs for that case. These repeats are separate from the table.
+
+The 32-node idle checks ran four times for ten seconds at each interval.
+Changing the idle interval from 75 ms to 1000 ms gave the following median
+CPU percentages across all processes, relative to one logical CPU. macOS
+measured 104.54% → 18.04% and the Linux guest measured 54.13% → 14.16%. All 32 nodes
+passed the resume check in every run. The longer interval can delay the
+first probe after a failure. These loopback and socketpair measurements
+cannot establish WAN throughput or production capacity.
