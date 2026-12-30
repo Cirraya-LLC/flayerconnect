@@ -12,6 +12,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from unittest.mock import patch
 from urllib.parse import urlsplit
 
 from direct import free_ports
@@ -404,11 +405,25 @@ def mapping(binary):
         ui.command("path", "ports", 409, settings={}, revision=current["revision"])
 
 
+def numeric_listener(_binary):
+    with patch.object(sys, "path", [str(PANEL.parent), *sys.path]):
+        from run import Server
+
+    with (
+        patch.object(socket, "getfqdn", side_effect=AssertionError("reverse DNS")),
+        Server(0, None) as server,
+    ):
+        host, port = server.server_address
+        check(host == LOCAL and port > 0, "invalid loopback binding")
+        check(server.authority == f"{LOCAL}:{port}", "wrong console authority")
+
+
 def delayed_snapshot(binary):
     sys.path.insert(0, str(PANEL.parent))
     try:
-        from control import Console
         from monitor import Problem
+
+        from control import Console
     finally:
         sys.path.pop(0)
     with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
@@ -724,6 +739,7 @@ def range_validation(binary):
 
 if __name__ == "__main__":
     for test in (
+        numeric_listener,
         quick,
         range_validation,
         demo,

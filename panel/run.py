@@ -11,11 +11,13 @@ import subprocess
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from socketserver import TCPServer
 from urllib.parse import parse_qs, urlsplit
 
-from control import HERE, options, workspace
 from translations import english
 from validation import Problem
+
+from control import HERE, options, workspace
 
 FILES = {
     "/": (HERE / "index.html", "text/html; charset=utf-8"),
@@ -144,6 +146,12 @@ class Server(ThreadingHTTPServer):
         self.authority = f"127.0.0.1:{self.server_port}"
         self.console = console
         self.bearer = ("Bearer " + secrets.token_urlsafe(32)).encode("ascii")
+
+    def server_bind(self):
+        # The console only advertises numeric loopback. HTTPServer's reverse
+        # lookup can stall startup when the machine has no working resolver.
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address
 
     def get_request(self):
         sock, peer = super().get_request()

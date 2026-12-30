@@ -10,12 +10,11 @@ import subprocess
 import sys
 import tempfile
 import threading
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 from integration import LOCAL, Child, check, expect_quiet, ports
 from mesh import reserve
-from pool_https import Mirror
+from pool_https import MirrorServer
 from reconfigure import exchange, pair
 
 
@@ -51,7 +50,7 @@ def mirror(root, openssl):
         capture_output=True,
         timeout=10,
     )
-    with ThreadingHTTPServer((LOCAL, 0), Mirror) as server:
+    with MirrorServer() as server:
         tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         tls.load_cert_chain(root / "ca.pem", root / "tls.key")
         server.socket = tls.wrap_socket(server.socket, server_side=True)

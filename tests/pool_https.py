@@ -12,6 +12,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from socketserver import TCPServer
 
 from direct import free_range
 from integration import LOCAL, Child, check, expect_quiet, ports, read_exact
@@ -39,6 +40,17 @@ class Mirror(BaseHTTPRequestHandler):
             self.wfile.write(data)
         except OSError:
             pass
+
+
+class MirrorServer(ThreadingHTTPServer):
+    """Bind the test feed to numeric loopback without a reverse DNS lookup."""
+
+    def __init__(self):
+        super().__init__((LOCAL, 0), Mirror)
+
+    def server_bind(self):
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address
 
 
 def run(folder):
@@ -85,7 +97,7 @@ def run(folder):
         check=True,
         capture_output=True,
     )
-    with ThreadingHTTPServer((LOCAL, 0), Mirror) as server:
+    with MirrorServer() as server:
         tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         tls.load_cert_chain(folder / "ca.pem", folder / "https.key")
         server.socket = tls.wrap_socket(server.socket, server_side=True)
