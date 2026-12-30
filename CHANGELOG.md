@@ -16,7 +16,9 @@ The development version is 0.6.0. No release date has been set.
 - [Generate paired relay plans](docs/relay-plan.md) for UDP registration,
   relay fallback and fixed chains. Inspect path cost, capacity, quota state,
   counters and queued bytes through [metrics](docs/metrics.md).
-- Tune `idle-probe-ms` locally, including on managed nodes. Measure idle
+- Tune `idle-probe-ms` locally, including on managed nodes. Recheck a live
+  path with an overdue idle reply at the normal cadence without increasing
+  the probe frequency on healthy standby paths. Measure idle
   CPU and peak RSS with `tests/overlay_scale.py --gateways --idle-seconds 10`.
 - Index virtual hosts, prefixes and DNS records on configuration changes.
   Limit each TUN and overlay UDP read burst to eight packets. Split native,

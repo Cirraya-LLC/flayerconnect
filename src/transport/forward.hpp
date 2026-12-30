@@ -167,6 +167,7 @@ private:
     void installed(std::size_t, const Epoch& prior);
     void clear_peer();
     void probe(Time now);
+    void send_probe(std::size_t, Time);
     void wake_probes();
     Reception incoming(std::size_t index, std::span<const Byte> packet);
     void down(std::size_t index);

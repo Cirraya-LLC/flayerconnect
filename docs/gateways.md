@@ -134,8 +134,15 @@ the original settings. Paired paths can slow their probes after warmup when
 there are no flows. To slow probes on quiet open sessions, choose `economy`,
 `auto`, `game` or `cost`. Check for `probe-mode idle` after traffic and pending
 feedback settle, then `probe-mode active` when traffic returns.
-Fault detection can take longer while idle. Registration and lease timers
-continue independently.
+Registration and lease timers continue independently.
+
+A longer idle interval can delay the first probe after a silent failure. Once a
+live path misses its RTT-based reply window, the node retries that path at its
+normal cadence until a fresh reply arrives or the path goes down. Other healthy
+paths retain their idle schedule. Retries count against the byte budget.
+Run `ctest --test-dir build -R '^overlay_idle$'` to exercise a single missed
+reply, sustained loss, standby delivery and recovery. Measure application
+recovery separately on your own links.
 
 ## Set up the underlay
 

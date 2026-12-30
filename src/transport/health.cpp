@@ -155,7 +155,8 @@ void Forwarder::heartbeat() {
         std::cout << "probe-mode " << (idle ? "idle" : "active")
                   << " interval_ms=" << (idle ? idle_delay_ : cfg_.interval).count() << '\n';
     }
-    if (!idle || now >= next_probe_) {
+    const bool scheduled = !idle || now >= next_probe_;
+    if (scheduled) {
         probe(now);
         if (warmup_probes_)
             --warmup_probes_;
@@ -183,6 +184,15 @@ void Forwarder::heartbeat() {
     }
     for (std::size_t i = 0; i < paths_.size(); ++i) {
         auto& path = paths_[i];
+        // Confirm an overdue live path at the normal cadence. Keep the
+        // idle deadlines of other paths and pin this epoch until a probe
+        // issued after all paths went down confirms a replacement.
+        if (!scheduled && health_[i].overdue(path, now) && !(peer_paused_ & bit(path.id)) &&
+            room(i, wire_bytes(overhead) + links_[i]->extra())) {
+            pinned_through_ = ++ping_;
+            rank_dirty_ = true;
+            send_probe(i, now);
+        }
         const auto queued = links_[i]->queued_bytes();
         const auto speed = usage_[i].delivery.rate(now);
         if (queued != path.queue_bytes || speed != path.goodput_kbps) {
@@ -268,16 +278,20 @@ void Forwarder::probe(Time now) {
                 continue;
             }
         }
-        u.probed = now;
-        auto& path = paths_[i];
-        const bool was_live = path.live;
-        const bool sent = transmit(i, Frame{Kind::ping, local_, {}, 0, ping_, {}, {}});
-        health_[i].probe(path, now, ping_, sent);
-        if (was_live && !path.live) {
-            down(i);
-            links_[i]->lost_probes();
-            std::cout << "path-down id=" << +path.id << '\n';
-        }
+        send_probe(i, now);
+    }
+}
+
+void Forwarder::send_probe(std::size_t i, Time now) {
+    usage_[i].probed = now;
+    auto& path = paths_[i];
+    const bool was_live = path.live;
+    const bool sent = transmit(i, Frame{Kind::ping, local_, {}, 0, ping_, {}, {}});
+    health_[i].probe(path, now, ping_, sent);
+    if (was_live && !path.live) {
+        down(i);
+        links_[i]->lost_probes();
+        std::cout << "path-down id=" << +path.id << '\n';
     }
 }
 

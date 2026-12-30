@@ -62,7 +62,7 @@ bool Health::reply(Path& path, Time now, std::uint64_t serial) {
 }
 
 bool Health::overdue(const Path& path, Time now) const {
-    if (!path.live)
+    if (!path.live || last_reply_ == tick_)
         return false;
     // An unanswered probe is a reason to check alternatives, not proof
     // of an outage. A newer reply supersedes any late older probe.

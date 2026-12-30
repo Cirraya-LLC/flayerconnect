@@ -180,6 +180,22 @@ addresses and file paths. Older snapshots remain readable.
   0, 1 and 2. The `transport` gauge maps UDP and TCP to 0 and 1. JSON
   `capacity_kbps` becomes `capacity_bits_per_second` after multiplying by 1000.
 
+## Investigate virtual network drops
+
+The network `summary` splits `dropped` into three counters.
+
+- `invalid_ip` includes unsupported IP formats and addresses outside the
+  current routing policy. A dual-stack Linux interface may emit IPv6 multicast
+  membership reports (MLDv2) during startup. Filtering these local reports
+  also increments the counter because the overlay carries authorized unicast.
+- `unavailable` includes expired local membership, lack of a usable path
+  and packets the tunnel could not accept.
+- `tun_errors` counts failed writes to the local virtual interface.
+
+Record a quiet startup baseline and compare increments between snapshots
+of the same process. Check delivery using application sequences, bytes and
+echoes. Avoid subtracting a fixed startup allowance.
+
 ## Input and failure handling
 
 - Each report starts with `snapshot version=1 role=…` and ends with a

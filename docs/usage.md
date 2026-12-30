@@ -15,6 +15,9 @@ restarts with the original configuration, the pair recovers automatically for
 new connections. Applications must reconnect interrupted TCP streams.
 During initial pairing, an idle TCP transport retries with increasing delays
 when the listener starts late. The configured idle interval caps the delay.
+After pairing, an overdue idle probe on a live path triggers confirmation
+at the normal cadence on that path. These probes still use the path's byte
+budget. Other healthy paths retain their configured idle schedule.
 
 Some detailed configuration guides are available in Simplified Chinese.
 

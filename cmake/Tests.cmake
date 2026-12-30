@@ -114,7 +114,7 @@ add_test(NAME overlay_plan COMMAND "${Python3_EXECUTABLE}"
          "${CMAKE_CURRENT_SOURCE_DIR}/tests/overlay_plan.py" "$<TARGET_FILE:flayer>")
 set_tests_properties(overlay_plan PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE LABELS "smoke")
 if(FLAYER_DEVICE_TLS)
-    flayer_scenarios(overlay mesh paths trust reload)
+    flayer_scenarios(overlay mesh paths idle trust reload)
     flayer_scenarios(control_e2e membership trust expiry)
     foreach(scenario IN ITEMS control_store control_cache control_policy managed_routes
                               control_routes overlay_dns overlay_punch overlay_relays overlay_routing overlay_withdraw)

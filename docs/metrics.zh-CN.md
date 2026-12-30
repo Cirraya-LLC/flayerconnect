@@ -153,6 +153,19 @@ JSON 继续使用 `schema_version=1`。有路径记录时输出 `network_paths`�
   `kind` 的 0、1、2 分别表示普通直连或固定链、punch、via。`transport` 的 0、1 分别表示
   UDP、TCP。JSON 的 `capacity_kbps` 乘 1000 后输出为 `capacity_bits_per_second`。
 
+## 核对虚拟网络丢包
+
+网络快照的 `summary` 把 `dropped` 分成三项。
+
+- `invalid_ip` 包括不支持的 IP 格式、源地址或目标地址不符合当前路由的包。
+  Linux 双栈接口启动时，内核可能发出本机 IPv6 组播成员报告（MLDv2）。
+  虚拟网络只承载授权的单播，过滤这些报告也会增加计数。
+- `unavailable` 包括本机租约失效、暂时无可用路径或隧道拒绝发送。
+- `tun_errors` 表示向本机虚拟接口写入未成功。
+
+先在无应用流量时记录启动基线，再比较同一进程前后两次快照的增量。
+用应用层序号、收发字节和回显检查实际交付。请勿把启动时的计数直接扣除为固定值。
+
 ## 输入和错误处理
 
 - 每份报告以 `snapshot version=1 role=…` 开始，以带换行符的 `summary` 行结束。

@@ -13,6 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from ipaddress import ip_address
 
 from integration import LOCAL, Child, check
+from mesh import reserve
 from overlay_tools import Node, active, address, bundle, replace, setting
 
 
@@ -148,6 +149,9 @@ class Gate:
         self.left, self.right = [
             self.redirect(root / a / f"{b}.conf", index) for a, b in ("ab", "ba")
         ]
+        self.frames = 0
+        self.drop_one = threading.Event()
+        self.dropped = threading.Event()
         self.block = threading.Event()
         self.stop = threading.Event()
         self.hold = threading.Event()
@@ -175,7 +179,10 @@ class Gate:
             check(src in (self.left, self.right), "unexpected link endpoint")
             # Reserve IPv6, UDP and the relay wrapper even on IPv4 loopback.
             check(len(raw) + 74 <= 576, "record exceeds configured path MTU")
-            if self.block.is_set():
+            self.frames += 1
+            if self.block.is_set() or self.drop_one.is_set():
+                self.drop_one.clear()
+                self.dropped.set()
                 continue
             if (
                 self.hold.is_set()
@@ -189,6 +196,61 @@ class Gate:
 
     def replay(self, raw):
         self.sock.sendto(raw, self.right)
+
+
+def idle(binary):
+    """One missing reply needs confirmation on that path alone."""
+    p, q, r, s = reserve(4, 2, [])
+    links = [
+        f"node a {LOCAL}:{p} 1",
+        f"link a 2 {LOCAL}:{q}",
+        f"node b {LOCAL}:{r} 2",
+        f"link b 2 {LOCAL}:{s}",
+    ]
+    with (
+        bundle(binary, links=links, settings=["mode economy"]) as root,
+        contextlib.ExitStack() as stack,
+    ):
+        for me, peer in ("ab", "ba"):
+            replace(
+                root / me / "network.local.conf",
+                f"idle-probe-ms 2500\nstandby {peer} 2\n",
+            )
+        primary, backup = (Gate(stack, root, i) for i in (1, 2))
+        nodes, fds = start(stack, binary, root, "ab")
+        active(nodes, 3)
+        deliver(fds, "a", "b")
+        deliver(fds, "b", "a")
+        for node in nodes.values():
+            node.wait("probe-mode idle interval_ms=2500")
+        quiet(fds, 0.2)
+
+        # Dropping one ping costs a retry, without taking the path down.
+        before = primary.frames
+        primary.drop_one.set()
+        check(primary.dropped.wait(6), "no scheduled idle probe")
+        quiet(fds, 1.0)
+        check(primary.frames - before >= 5, "lost idle ping was not retried")
+        for node in nodes.values():
+            check("path-down" not in node.log.read_text(), "one loss withdrew a path")
+        active(nodes, 3)
+
+        # Four more idle intervals would take at least ten seconds. The
+        # affected path should use its normal 75 ms confirmation cadence.
+        before = backup.frames
+        primary.block.set()
+        for node in nodes.values():
+            node.wait("path-down id=1", timeout=6)
+        active(nodes, 2)
+        # Allow two ordinary ping/pong rounds for phase and scheduler skew.
+        check(
+            backup.frames - before <= 8, "healthy standby was probed at the busy rate"
+        )
+        deliver(fds, "a", "b", 1280, True)
+        deliver(fds, "b", "a", 1280)
+        quiet(fds)
+        primary.block.clear()
+        active(nodes, 3)
 
 
 def paths(binary):
@@ -435,7 +497,13 @@ def reload(binary):
 
 
 if __name__ == "__main__":
-    scenarios = {"mesh": mesh, "paths": paths, "trust": trust, "reload": reload}
+    scenarios = {
+        "mesh": mesh,
+        "paths": paths,
+        "idle": idle,
+        "trust": trust,
+        "reload": reload,
+    }
     for scenario in sys.argv[2:] or scenarios:
         scenarios[scenario](sys.argv[1])
         print(f"overlay {scenario} passed")
