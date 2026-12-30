@@ -181,5 +181,10 @@ def _native(binary, command, run, transport):
 def network_paths(binary, command, run):
     _examples(command, run)
     _invalid(command, run)
-    for transport in ("tcp", "udp"):
-        _native(binary, command, run, transport)
+    # All builds can export saved network snapshots. Creating live overlay
+    # peers additionally requires the optional device TLS implementation.
+    features = json.loads(run([binary], "version", "--json"))
+    check(features["network"] == features["device_tls"], "inconsistent network support")
+    if features["network"]:
+        for transport in ("tcp", "udp"):
+            _native(binary, command, run, transport)
