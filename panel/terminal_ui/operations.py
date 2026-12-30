@@ -7,10 +7,11 @@ import subprocess
 import sys
 import time
 
-from control import workspace
 from experiment import MEASUREMENT_NOTE
 from experiment import report as lab_report
 from validation import Problem
+
+from control import workspace
 
 from .paths import change_path, replace_ip, show_addresses
 from .prompts import Cancel, choice, integer, show_error, terminal_input, yes
@@ -168,6 +169,23 @@ def _print_actions(actions):
     print("    ".join([*shortcuts, "回车" + actions["r"], "0 " + actions["0"]]))
 
 
+def _report_node(console, node):
+    if node["stamp"]:
+        return node
+    # The prompt may have outlived its snapshot. Check the reader's cache
+    # before asking the process for a sample within the normal refresh budget.
+    name = node["name"]
+    current = console.state(name)["current"]
+    if not current or current["name"] != name or current["status"] != "running":
+        raise Problem("请先启动进程")
+    if not current["stamp"]:
+        console.action({"node": name, "action": "refresh"})
+        current = console.state(name)["current"]
+    if not current or current["name"] != name or not current["stamp"]:
+        raise Problem("未收到新的进程状态，请检查进程或稍后刷新")
+    return current
+
+
 def _perform_action(console, state, key):
     """Return the node to show next, or None to leave this workspace."""
     n = state["current"]
@@ -177,7 +195,7 @@ def _perform_action(console, state, key):
     if key == "1":
         return select_node(state)
     elif key == "2":
-        services(n)
+        services(_report_node(console, n))
     elif key == "3":
         change_path(console, n)
     elif key == "a":
@@ -187,7 +205,7 @@ def _perform_action(console, state, key):
     elif key == "b":
         change_quota(console, n)
     elif key == "4":
-        traffic(n)
+        traffic(_report_node(console, n))
     elif key == "5":
         events(n)
     elif key == "d":

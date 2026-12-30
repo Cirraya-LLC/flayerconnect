@@ -158,8 +158,10 @@ def services(n):
                 f"  {backend_label(r)}  目标 {r['slot']}  {status}  活跃 {r['active']}  "
                 f"累计建立 {r['opened']}  已撤回映射 {r['withdrawn']}"
             )
-    if not n.get("service") and not n.get("map"):
+    if n["role"] in ("relay", "transit", "rendezvous"):
         print("该进程只负责中继或登记，按 4 查看流量。")
+    elif not n.get("service") and not n.get("map"):
+        print("当前没有服务或端口映射记录。")
 
 
 def kernel_info(n):

@@ -1,6 +1,7 @@
 """Drive the terminal menu through pipes, a PTY, and real loopback sockets."""
 
 import contextlib
+import io
 import json
 import os
 import select
@@ -11,6 +12,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from unittest.mock import patch
 
 from direct import free_range
 from integration import LOCAL, check
@@ -305,6 +307,38 @@ def ranges(binary, root):
         web.command("stop", "range")
 
 
+def first_report(binary, cfg):
+    """Request services before the node's first snapshot reaches the menu."""
+    with patch.object(
+        sys, "path", [str(Path(__file__).resolve().parents[1] / "panel"), *sys.path]
+    ):
+        from terminal_ui.operations import _perform_action
+
+        from control import Console
+
+    with contextlib.ExitStack() as stack:
+        console = Console(binary, {"ports": cfg}, None, False)
+        stack.callback(console.close)
+        node = console.nodes["ports"]
+        # Hold back the startup request. No background poller is running.
+        with patch.object(node, "request"):
+            node.start()
+        state = console.state("ports")
+        check(not state["current"]["stamp"], "expected an unsampled process")
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            _perform_action(console, state, "2")
+            # A sample may have arrived while the user was reading the prompt.
+            with patch.object(
+                node, "request", side_effect=AssertionError("extra sample")
+            ):
+                _perform_action(console, state, "4")
+        text = output.getvalue()
+        check("只负责中继" not in text, "misidentified an unsampled forwarder")
+        check("TCP 目标" in text and "UDP 目标" in text, "missing first service report")
+        check("发送 " in text and "接收 " in text, "missing first traffic report")
+
+
 def target_status(binary, root):
     with contextlib.ExitStack() as stack:
         port = free_range(3)
@@ -317,6 +351,7 @@ def target_status(binary, root):
         health = root / "targets.status"
         health.write_text(f"west up {int(time.time()) + 120}\n")
         health.chmod(0o600)
+        first_report(binary, cfg)
         ui = Menu(stack, binary, f"ports={cfg}")
         ui.wait("回车刷新")
         ui.send("r", 2, 0)
