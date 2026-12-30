@@ -193,6 +193,13 @@ opt-in and tests requiring extra privileges can be skipped. A portable Linux
 debug build runs the smoke tests with ASan and UBSan, with HTTPS, BPF and
 batched UDP disabled.
 
+The Linux build embeds both BPF objects in the executable. CI checks that their
+debug records omit the absolute checkout and build paths. To verify a local
+build, compare `observe.bpf.o` and `relay.bpf.o` after building the same
+source in two directories with the same toolchain and dependencies. Keep
+the relative source information for diagnostics. This check does not establish
+binary reproducibility across compiler or dependency versions.
+
 To collect the candidate, select **Actions → CI → Run workflow** on the
 reviewed ref. After all builds pass, download the artifact named
 `flayerconnect-source-<commit>` within seven days. It contains the source

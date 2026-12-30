@@ -98,6 +98,10 @@ jobs:
         run: |
           test -s build/observe.bpf.o
           test -s build/relay.bpf.o
+          if LC_ALL=C grep -aFq -e "$RUNNER_TEMP/source" -e "$PWD/build" build/{observe,relay}.bpf.o; then
+            echo "Embedded BPF object contains an absolute source or build path" >&2
+            exit 1
+          fi
 
       - name: Run normal tests
         if: matrix.profile == 'release'
