@@ -7,7 +7,7 @@
 
 ## 从入口找到代码
 
-[`launch_console`](../src/console.cpp) 按可执行文件的位置查找 `share/flayer`，并把本次运行的
+[`launch_console`](../src/cli/console.cpp) 按可执行文件的位置查找 `share/flayer`，并把本次运行的
 `flayer` 路径传给 Python。终端直接调用本地对象。网页通过回环 HTTP 调用同一组操作。
 
 | 要维护的行为 | 先看这里 |

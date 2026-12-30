@@ -28,7 +28,14 @@ from control_common import (
     signer,
 )
 from control_store import DB, Denied, initialize, pools, transaction, unicast
-from service import Problem, absolute, directory, private_info, publish, read_private
+from service_files import (
+    Problem,
+    absolute,
+    directory,
+    private_info,
+    publish,
+    read_private,
+)
 
 
 class Parser(argparse.ArgumentParser):

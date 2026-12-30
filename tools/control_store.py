@@ -13,7 +13,7 @@ from contextlib import closing, contextmanager
 import control_policy
 import control_routes
 from control_common import check_name, parse_url, sign_roster, valid_key
-from service import private_info, publish, read_private
+from service_files import private_info, publish, read_private
 
 DB = "control.sqlite3"
 SCHEMA = """

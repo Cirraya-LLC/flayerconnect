@@ -1,5 +1,5 @@
-#include "routing.hpp"
-#include "wire.hpp"
+#include "routing/routing.hpp"
+#include "security/wire.hpp"
 
 #include <chrono>
 #include <cstdlib>

@@ -20,9 +20,9 @@ ctest --test-dir build -L smoke --output-on-failure --no-tests=error
 ```
 
 For a change to path selection, start with the
-[shared routing logic](src/routing.cpp), [demand estimator](src/demand.cpp)
+[shared routing logic](src/routing/routing.cpp), [demand estimator](src/routing/demand.cpp)
 and [C interface](include/flayer/route.h). Fixed mappings use
-[config.cpp](src/config.cpp) and [direct.cpp](src/direct.cpp). Both consoles
+[directives.cpp](src/config/directives.cpp) and [direct.cpp](src/transport/direct.cpp). Both consoles
 share [session handling](panel/sessions.py) and the native command.
 The [protocol guide](docs/protocol.md) and its
 [test vectors](tests/wire_vectors.cpp) describe the endpoint format.

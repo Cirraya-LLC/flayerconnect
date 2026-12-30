@@ -20,7 +20,6 @@ else:
     import service_reload as reloads
     import service_runtime as runtime
 
-# The control CLI also imports these filesystem helpers from service.
 Problem = files.Problem
 absolute = files.absolute
 directory = files.directory

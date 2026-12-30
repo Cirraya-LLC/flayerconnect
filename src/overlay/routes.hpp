@@ -1,6 +1,6 @@
 #pragma once
 
-#include "config.hpp"
+#include "config/config.hpp"
 
 namespace flayer {
 // A grant is directed. "export" means this host owns the resource and

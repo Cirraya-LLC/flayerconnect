@@ -1,5 +1,5 @@
 include(CMakePackageConfigHelpers)
-add_library(flayer_route SHARED src/route_api.cpp $<TARGET_OBJECTS:flayer_routing>)
+add_library(flayer_route SHARED src/routing/route_api.cpp $<TARGET_OBJECTS:flayer_routing>)
 add_library(Flayer::route ALIAS flayer_route)
 set_target_properties(flayer_route PROPERTIES
     VERSION "${PROJECT_VERSION}" SOVERSION "${PROJECT_VERSION_MAJOR}" EXPORT_NAME route

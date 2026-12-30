@@ -1,9 +1,8 @@
 #include "relay_plan.hpp"
 
-#include "doctor.hpp"
-#include "keys.hpp"
 #include "overlay.hpp"
 #include "plan_files.hpp"
+#include "security/keys.hpp"
 
 #include <sys/stat.h>
 

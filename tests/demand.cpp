@@ -1,6 +1,6 @@
-#include "demand.hpp"
-#include "delivery.hpp"
-#include "output_queue.hpp"
+#include "routing/demand.hpp"
+#include "transport/delivery.hpp"
+#include "transport/output_queue.hpp"
 
 #include <cstdlib>
 #include <iostream>

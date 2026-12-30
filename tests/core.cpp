@@ -1,9 +1,9 @@
-#include "config.hpp"
-#include "drill.hpp"
-#include "mesh.hpp"
-#include "rate.hpp"
-#include "routing.hpp"
-#include "wire.hpp"
+#include "config/config.hpp"
+#include "routing/drill.hpp"
+#include "routing/rate.hpp"
+#include "routing/routing.hpp"
+#include "security/wire.hpp"
+#include "topology/mesh.hpp"
 
 #include <sodium.h>
 #include <sys/wait.h>

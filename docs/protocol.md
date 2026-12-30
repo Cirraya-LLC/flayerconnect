@@ -2,7 +2,7 @@
 
 English · [简体中文](protocol.zh-CN.md) · [Usage](usage.md)
 
-This guide describes the current [record codec](../src/wire.cpp) between a
+This guide describes the current [record codec](../src/security/wire.cpp) between a
 FlayerConnect entry and exit. Start with a direct path or a fixed relay.
 Rendezvous, multi-hop wrappers, signed pool updates and permits have separate
 formats. Single-host `role forward` sends the original application protocol.
@@ -13,7 +13,7 @@ formats. Single-host `role forward` sends the original application protocol.
 device handshake. A separate HTTPS service receives enrollment and sync
 requests. Invitations pin the TLS leaf, network ID and membership signer.
 Only the owner issues Ed25519-signed `FLAYER-MEMBERS-1` records. The
-[native verifier](../src/managed.cpp) binds each to a local device name
+[native verifier](../src/control/managed.cpp) binds each to a local device name
 and public key, revision, issue time and expiry. The authenticated payload
 is a denial or a typed set of pools, transport, outbound policy and peer
 slots with pinned keys or revoked markers. It cannot supply generic local
@@ -45,7 +45,7 @@ retries a different cipher or key mode.
 
 ## Device handshake since 0.3
 
-The [session state machine](../src/session_keys.cpp) uses a separate control
+The [session state machine](../src/security/session_keys.cpp) uses a separate control
 record inside the same TCP length prefix or UDP datagram as a data record.
 In device mode the first eight bytes `FLY3KEX1` are reserved for control.
 The control header is 68 bytes. Integers spanning multiple bytes are big-endian.
@@ -72,7 +72,7 @@ and signature before reassembly. Only one exchange is pending per pair.
 A whole flight can be retransmitted over any eligible path. Duplicate
 fragments do not advance TLS. One exchange times out after ten seconds.
 
-[OpenSSL](../src/device_tls.cpp) runs a full TLS 1.3 handshake using X25519
+[OpenSSL](../src/security/device_tls.cpp) runs a full TLS 1.3 handshake using X25519
 and mutual authentication with pinned Ed25519 public keys. The self-signed
 certificates carry the keys. Local pins determine trust, independently of
 system CA roots and host names. Tickets, early data and resumption are
@@ -200,7 +200,7 @@ flow IDs across services. Both directions retain the same service, mask and
 mode for a flow. Local health, permissions and quotas can narrow the usable
 paths. Demand changes in `auto` leave the authenticated policy intact.
 
-[Mode IDs](../src/routing.hpp) are 1 `best`, 2 `duplicate`, 3 `adaptive`,
+[Mode IDs](../src/routing/routing.hpp) are 1 `best`, 2 `duplicate`, 3 `adaptive`,
 4 `stripe`, 5 `economy`, 6 `auto`, 7 `game`, 8 `bandwidth`, 9 `stable`,
 10 `cost`. Only modes **5, 6, 7 and 10** use the split UDP serial
 and allow kinds 11–13. Those modes always support TCP `gap`. Other modes
@@ -230,7 +230,7 @@ lengths and incompatible policies.
 
 ### Pairing and path withdrawal
 
-[Each endpoint](../src/forward.cpp) generates a fresh nonzero epoch and
+[Each endpoint](../src/transport/forward.cpp) generates a fresh nonzero epoch and
 probes independently. Control frames use flow and service zero, mode 1 and
 mask zero except for `pause`. Set a pong's destination to the ping's source.
 A matching response to a local probe establishes the peer. Check the
@@ -261,8 +261,8 @@ after connecting to its configured target. Each direction counts segments
 independently. The entry's first data or FIN is 2 and the exit's is 1.
 Write in order, acknowledge cumulatively after local writes and apply FIN
 as a half-close. A gap requests selective repair. Retried segments keep
-their numbers. The [sender](../src/tcp.cpp) starts each direction
-at 16 records. With a capable peer, the [adaptive window](../src/tcp_window.hpp)
+their numbers. The [sender](../src/transport/tcp.cpp) starts each direction
+at 16 records. With a capable peer, the [adaptive window](../src/transport/tcp_window.hpp)
 grows up to `tcp-window` (default 1024, range 16–4096) and shrinks on loss
 or sustained delay. The receive sequence span allows 4096 records even if
 the local sender has a smaller ceiling. Shared send and reorder limits
@@ -278,7 +278,7 @@ A regular serial equals the index. Feedback modes use
 wraps modulo 65,536. The receive window deduplicates the most recent 8,192
 indices and rejects older ones.
 
-The [UDP receipt body](../src/udp.cpp) uses **little-endian** 64-bit words.
+The [UDP receipt body](../src/transport/udp.cpp) uses **little-endian** 64-bit words.
 A standalone receipt carries its high serial in the big-endian header and
 only the bitmap in the body. A piggybacked receipt starts the body with
 `u64le(high) || u64le(bitmap)`. Bit 0 acknowledges `high`, bit `k` the

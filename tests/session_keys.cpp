@@ -1,5 +1,5 @@
-#include "session_keys.hpp"
-#include "device.hpp"
+#include "security/session_keys.hpp"
+#include "security/device.hpp"
 
 #include <cstdlib>
 #include <filesystem>

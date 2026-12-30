@@ -17,7 +17,7 @@ import time
 from pathlib import Path
 
 from control_common import MAX_RESPONSE, check_name, native, parse_url, valid_key
-from service import Problem, absolute, directory, publish, read_private
+from service_files import Problem, absolute, directory, publish, read_private
 
 
 class Denied(ValueError):

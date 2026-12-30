@@ -5,7 +5,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from service import Problem
+from service_files import Problem
 
 
 def main():
