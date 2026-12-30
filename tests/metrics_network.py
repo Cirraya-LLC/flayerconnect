@@ -4,9 +4,8 @@ import json
 from contextlib import ExitStack
 
 from integration import check
-from overlay_tools import active, bundle, replace
-
 from overlay import deliver, quiet, start
+from overlay_tools import active, bundle, replace
 
 HEADER = b"snapshot version=1 role=network\n"
 MEMBERSHIP = (

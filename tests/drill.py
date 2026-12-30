@@ -10,10 +10,9 @@ from pathlib import Path
 
 from integration import LOCAL, Lab, check, udp_roundtrip
 from menu import Menu
+from panel import Session
 from quotas import quota
 from subscriptions import sample
-
-from panel import Session
 
 BINARY = Path(sys.argv[1]).resolve()
 

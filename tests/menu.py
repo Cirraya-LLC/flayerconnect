@@ -16,7 +16,6 @@ from unittest.mock import patch
 
 from direct import free_range
 from integration import LOCAL, check
-
 from panel import Session
 
 
@@ -312,9 +311,8 @@ def first_report(binary, cfg):
     with patch.object(
         sys, "path", [str(Path(__file__).resolve().parents[1] / "panel"), *sys.path]
     ):
-        from terminal_ui.operations import _perform_action
-
         from control import Console
+        from terminal_ui.operations import _perform_action
 
     with contextlib.ExitStack() as stack:
         console = Console(binary, {"ports": cfg}, None, False)

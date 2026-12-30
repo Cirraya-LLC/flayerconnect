@@ -12,9 +12,8 @@ from urllib.parse import quote
 from direct import free_range
 from integration import LOCAL, check, expect_quiet, udp_roundtrip
 from menu import Menu
-from reconfigure import exchange, pair
-
 from panel import PANEL, Session
+from reconfigure import exchange, pair
 
 QUOTA = {
     "limit": "1GB",

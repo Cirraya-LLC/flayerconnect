@@ -10,10 +10,9 @@ import time
 from pathlib import Path
 
 from integration import LOCAL, Child, check, ports
+from overlay import deliver, packet, quiet, start
 from overlay_tools import active, bundle, path_snapshot, replace, setting
 from punch import NatPair
-
-from overlay import deliver, packet, quiet, start
 
 
 def paths(node):

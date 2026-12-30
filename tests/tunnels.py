@@ -9,9 +9,8 @@ from pathlib import Path
 from urllib.parse import quote
 
 from integration import LOCAL, check, ports, udp_roundtrip
-from reconfigure import exchange, pair
-
 from panel import Session
+from reconfigure import exchange, pair
 
 
 def verify(binary, root, protocol):

@@ -1,0 +1,8 @@
+# The command line, consoles and tests import helpers from these directories.
+# src/ contains C and C++ modules. Its directory names can match Python modules.
+target-version = "py310"
+src = ["panel", "tools", "tests", "examples"]
+extend-exclude = ["build", "out"]
+
+[lint]
+extend-select = ["I"]

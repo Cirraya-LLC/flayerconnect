@@ -8,9 +8,8 @@ import sys
 
 from control_helpers import connected, control, revoked, until
 from integration import LOCAL, check
-from overlay_tools import active, replace
-
 from overlay import deliver, packet, quiet, start
+from overlay_tools import active, replace
 
 SECOND = 16  # Second path in each device's reserved 32-port range.
 

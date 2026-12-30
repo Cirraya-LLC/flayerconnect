@@ -34,6 +34,11 @@ ctest --test-dir build -L smoke --output-on-failure --no-tests=error
 | 密钥与平台 | `security`、`platform`、`bpf` | 身份和帧验证集中处理。网卡与内核能力按平台选用，保留可测试的兼容路径 |
 | 终端与运维 | [控制台分层](../panel/README.md)、[服务入口](../tools/service.py)、[指标](../tools/metrics_network.py) | 展示层共享操作，文件读写、服务管理器、进程状态、重载各自独立。新资源要通过安装测试 |
 
+改动 Python 模块时，从仓库根目录运行 `ruff check --no-cache .` 和 `ruff format --check .`。
+[ruff.toml](../ruff.toml) 明确列出 Python 源码目录，避免把 `src/control` 和 `src/overlay`
+等同名 C++ 目录误当成 Python 包。新增脚本目录时同步检查这些目录和安装清单，
+再用安装目录中的程序验证导入路径。
+
 ## 从调用路径找代码
 
 1. **程序从哪里启动**　[main.cpp](../src/main.cpp) 解析命令，读取配置，按角色创建服务并派发信号。[config.hpp](../src/config/config.hpp) 定义配置，[loader.cpp](../src/config/loader.cpp) 加载文件，[directives.cpp](../src/config/directives.cpp) 解析指令，[validation.cpp](../src/config/validation.cpp) 检查跨字段约束。`forward` 在一台机器上映射端口，`entry`、`exit` 持有应用连接，`relay` 连接固定对端，`transit` 按拓扑中继，`rendezvous` 负责登记及可选的受限转发。

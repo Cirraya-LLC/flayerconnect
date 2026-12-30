@@ -19,6 +19,11 @@ cmake --build build --parallel 2
 ctest --test-dir build -L smoke --output-on-failure --no-tests=error
 ```
 
+For Python changes, run `ruff check --no-cache .` and `ruff format --check .`
+from the project root. [ruff.toml](ruff.toml) lists the Python import roots
+explicitly because several native modules under `src/` share their names.
+Keep each script runnable from the installed layout as well as from source.
+
 For a change to path selection, start with the
 [shared routing logic](src/routing/routing.cpp), [demand estimator](src/routing/demand.cpp)
 and [C interface](include/flayer/route.h). Fixed mappings use

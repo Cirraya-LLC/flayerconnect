@@ -15,9 +15,8 @@ from pathlib import Path
 
 from control_helpers import control
 from integration import LOCAL, check, paced_wait
-from overlay_tools import active, path_snapshot, replace
-
 from overlay import deliver, packet, quiet, start
+from overlay_tools import active, path_snapshot, replace
 
 PREFIX = "10.71.5.0/24"
 HOST = "10.71.5.9"

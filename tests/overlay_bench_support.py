@@ -11,7 +11,6 @@ import time
 from pathlib import Path
 
 from integration import check, paced_wait
-
 from overlay import checksum, packet
 
 

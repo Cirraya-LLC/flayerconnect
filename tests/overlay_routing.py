@@ -8,9 +8,8 @@ import sys
 from pathlib import Path
 
 from integration import check
-from overlay_tools import path_snapshot
-
 from overlay import active, bundle, deliver, packet, quiet, replace, start
+from overlay_tools import path_snapshot
 
 BINARY = Path(sys.argv[1]).resolve()
 LOCAL_PLAN = "network.local.conf"

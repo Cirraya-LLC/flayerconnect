@@ -12,7 +12,6 @@ from pathlib import Path
 from integration import LOCAL, Child, check, read_exact
 from menu import Menu
 from mesh import reserve
-
 from panel import Session
 
 BINARY = Path(sys.argv[1]).resolve()

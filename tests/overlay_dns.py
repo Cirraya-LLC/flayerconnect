@@ -14,9 +14,8 @@ from pathlib import Path
 from control_helpers import connected, control, revoked
 from control_policy import export, submit
 from integration import LOCAL, check, read_exact
-from overlay_tools import active, address, bundle, replace
-
 from overlay import deliver, start
+from overlay_tools import active, address, bundle, replace
 
 
 def free_port(ip):

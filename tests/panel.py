@@ -421,9 +421,8 @@ def numeric_listener(_binary):
 def delayed_snapshot(binary):
     sys.path.insert(0, str(PANEL.parent))
     try:
-        from monitor import Problem
-
         from control import Console
+        from monitor import Problem
     finally:
         sys.path.pop(0)
     with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:

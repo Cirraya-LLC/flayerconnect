@@ -14,10 +14,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from socketserver import TCPServer
 from urllib.parse import parse_qs, urlsplit
 
+from control import HERE, options, workspace
 from translations import english
 from validation import Problem
-
-from control import HERE, options, workspace
 
 FILES = {
     "/": (HERE / "index.html", "text/html; charset=utf-8"),

@@ -11,11 +11,10 @@ from pathlib import Path
 from control_helpers import control
 from device_sessions import mismatch, network, rotate
 from integration import LOCAL, Lab, check, stream
+from overlay import deliver, quiet, start_node
 from overlay_tools import active, bundle
 from pool import scenario as exercise_pool
 from services import backend
-
-from overlay import deliver, quiet, start_node
 
 
 def quota(binary, path, action, *options):

@@ -11,9 +11,8 @@ from pathlib import Path
 
 from integration import LOCAL, Child, check
 from mesh import reserve
-from overlay_tools import active, bundle, path_snapshot, replace
-
 from overlay import deliver, quiet, start
+from overlay_tools import active, bundle, path_snapshot, replace
 
 FRAGMENT = "network.local.conf"
 

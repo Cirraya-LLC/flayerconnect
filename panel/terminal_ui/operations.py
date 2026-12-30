@@ -7,11 +7,10 @@ import subprocess
 import sys
 import time
 
+from control import workspace
 from experiment import MEASUREMENT_NOTE
 from experiment import report as lab_report
 from validation import Problem
-
-from control import workspace
 
 from .paths import change_path, replace_ip, show_addresses
 from .prompts import Cancel, choice, integer, show_error, terminal_input, yes

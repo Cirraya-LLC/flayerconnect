@@ -14,11 +14,10 @@ from pathlib import Path
 
 from integration import LOCAL, check
 from mesh import reserve
+from overlay import packet, quiet, start
 from overlay_bench_support import cpu_reader, stop_and_measure
 from overlay_dns import lookup
 from overlay_tools import active, bundle, replace
-
-from overlay import packet, quiet, start
 
 
 def ip(slot, v6):
