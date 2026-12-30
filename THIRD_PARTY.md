@@ -17,8 +17,8 @@ The two embedded Linux programs in `src/bpf/` retain their existing
 guide](https://docs.kernel.org/process/license-rules.html) describes the
 role of loader-visible declarations.
 
-Installed Python tools use the standard library. The optional
-[HTTP/3 test](tests/quic_http3.py) uses [aioquic](https://pypi.org/project/aioquic/)
+Installed Python tools use the standard library. The optional HTTP/3 test
+in the source tree (`tests/quic_http3.py`) uses [aioquic](https://pypi.org/project/aioquic/)
 (BSD-3-Clause) and [cryptography](https://pypi.org/project/cryptography/)
 (Apache-2.0 or BSD-3-Clause).
 These test packages are installed separately and are not bundled.

@@ -9,6 +9,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -22,6 +23,19 @@ def compare_files(destination, files):
             raise ValueError(f"missing or empty source file {source}")
         if target.read_bytes() != source.read_bytes():
             raise ValueError(f"installed file differs from source {target}")
+
+
+def check_notices(directory):
+    """Local links in the installed notices must work without a source tree."""
+    directory = directory.resolve()
+    text = (directory / "THIRD_PARTY.md").read_text(encoding="utf-8")
+    for link in re.findall(r"\]\(([^\s)]+)\)", text):
+        url = urlsplit(link)
+        if url.scheme or url.netloc or not url.path:
+            continue
+        target = (directory / unquote(url.path)).resolve()
+        if not target.is_relative_to(directory) or not target.is_file():
+            raise ValueError(f"unresolved installed notice link {link}")
 
 
 def check_gateways(home, run):
@@ -169,10 +183,9 @@ def smoke(prefix):
     licenses = [path for path in (ROOT / "licenses").rglob("*") if path.is_file()]
     if not licenses:
         raise ValueError("missing third-party license files")
-    compare_files(
-        prefix / "share/doc/flayer",
-        [ROOT / "LICENSE", ROOT / "THIRD_PARTY.md", *licenses],
-    )
+    notices = prefix / "share/doc/flayer"
+    compare_files(notices, [ROOT / "LICENSE", ROOT / "THIRD_PARTY.md", *licenses])
+    check_notices(notices)
     resources = [
         ROOT / "tools/control.py",
         ROOT / "tools/control_common.py",
