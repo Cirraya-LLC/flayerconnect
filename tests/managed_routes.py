@@ -6,10 +6,11 @@ import itertools
 import socket
 import sys
 
-from control_helpers import control, revoked, until
+from control_helpers import connected, control, revoked, until
 from integration import LOCAL, check
+from overlay_tools import active, replace
+
 from overlay import deliver, packet, quiet, start
-from overlay_tools import active
 
 SECOND = 16  # Second path in each device's reserved 32-port range.
 
@@ -144,7 +145,42 @@ def simultaneous_revocation(binary, transport):
         quiet(fds)
 
 
+def idle_adoption(binary):
+    """A quiet interval on the first member also applies to later additions."""
+    with control(binary) as lab, contextlib.ExitStack() as stack:
+        lab.enroll("a")
+        first = lab.root / "a" / "network.local.conf"
+        replace(first, "idle-probe-ms 249\n")
+        lab.run("check", first.parent, success=False)
+        plan = "idle-probe-ms 1250\n"
+        replace(first, plan)
+        lab.owner("mode", "a", "economy")
+        lab.sync("a")
+        nodes, fds = start(stack, binary, lab.root, "a")
+        # A membership refresh must retain the accepted local configuration.
+        replace(first, "idle-probe-ms 5000\n")
+        lab.enroll("b")
+        lab.owner("mode", "b", "economy")
+        lab.sync("b")
+        replace(lab.root / "b" / "network.local.conf", plan)
+        peers, ends = start(stack, binary, lab.root, "b")
+        nodes.update(peers)
+        fds.update(ends)
+        lab.sync("a")
+        connected(nodes)
+        for node in nodes.values():
+            node.wait("probe-mode idle interval_ms=1250", timeout=6)
+        for src, dst in ("ab", "ba"):
+            deliver(fds, src, dst, 1280)
+        for node in nodes.values():
+            node.wait("probe-mode active interval_ms=250", timeout=3)
+            node.wait("probe-mode idle interval_ms=1250", 2, timeout=6)
+        deliver(fds, "b", "a", 1280, True)
+        quiet(fds)
+
+
 if __name__ == "__main__":
+    idle_adoption(sys.argv[1])
     for protocol in ("udp", "tcp"):
         blocked_addition(sys.argv[1], protocol)
         simultaneous_revocation(sys.argv[1], protocol)

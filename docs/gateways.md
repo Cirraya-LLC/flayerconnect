@@ -123,6 +123,19 @@ deadline per frame. Other local users may query loopback. Route only the
 relevant internal zone to this listener. It performs no recursion, does not
 change your system resolver and does not publish hosts behind a gateway.
 
+## Reduce idle work
+
+Set `idle-probe-ms 1000` once on both machines. It applies to all local peers,
+including future additions. The normal interval on managed nodes is 250 ms.
+The idle interval must be at least the active interval and at most 60000 ms.
+On offline nodes this overrides the plan's idle interval. Omit it to preserve
+the original settings. Paired paths can slow their probes after warmup when
+there are no flows. To slow probes on quiet open sessions, choose `economy`,
+`auto`, `game` or `cost`. Check for `probe-mode idle` after traffic and pending
+feedback settle, then `probe-mode active` when traffic returns.
+Fault detection can take longer while idle. Registration and lease timers
+continue independently.
+
 ## Set up the underlay
 
 These directives apply to existing path IDs for one peer on this machine.

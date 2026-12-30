@@ -188,7 +188,8 @@ struct Config {
     bool device_mode() const { return !device_key.empty(); }
     bool device_revoked() const { return device_mode() && peer_key == "revoked"; }
     std::optional<PermitFile> permit;
-    Millis interval{250};
+    static constexpr Millis default_interval{250};
+    Millis interval{default_interval};
     Millis idle_interval{};
     std::vector<Link> links;
     std::vector<QuotaBinding> quotas;
@@ -211,6 +212,7 @@ struct Config {
     }
 };
 
+Millis parse_idle_interval(std::string_view value);
 Mode mode_for(std::string_view mode);
 Address parse_ip(std::string_view text);
 Endpoint parse_endpoint(std::string_view text);

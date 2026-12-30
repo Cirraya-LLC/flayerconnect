@@ -78,6 +78,10 @@ Source parse_source(const std::string& network) {
     return {asio::ip::make_network_v4(network).canonical()};
 }
 
+Millis parse_idle_interval(std::string_view value) {
+    return Millis{number(value, 50, 60000)};
+}
+
 Mode mode_for(std::string_view mode) {
     for (const auto m : {Mode::best, Mode::duplicate, Mode::adaptive, Mode::stripe, Mode::economy,
                          Mode::automatic, Mode::game, Mode::bandwidth, Mode::stable, Mode::cost})

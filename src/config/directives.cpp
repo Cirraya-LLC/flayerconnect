@@ -227,7 +227,7 @@ void Draft::parse(const std::string& key, const std::vector<std::string>& args,
     else if (key == "client-rtt-ms")
         c.client_rtt_ms = number(args[0], 1, 60000);
     else if (key == "idle-probe-ms")
-        c.idle_interval = Millis{number(args[0], 50, 60000)};
+        c.idle_interval = parse_idle_interval(args[0]);
     else if (key == "relay-paths")
         c.relay_paths = parse_paths(args[0]);
     else if (key == "relay-limit")

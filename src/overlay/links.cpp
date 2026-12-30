@@ -81,6 +81,22 @@ void quota(Config& cfg, const fs::path& root, const Words& args) {
 
 void LocalLinks::parse(Overlay& network, const fs::path& root,
                        const std::vector<std::string>& args) {
+    if (args.front() == "idle-probe-ms") {
+        if (idle_set_ || args.size() != 2)
+            throw Error("expected idle-probe-ms once per node");
+        const auto interval = parse_idle_interval(args[1]);
+        // The first managed member may have no peers yet. Validate against
+        // the same active interval that future signed peers will inherit.
+        if (network.peers.empty() && interval < Config::default_interval)
+            throw Error("idle-probe-ms must be at least probe-ms");
+        for (auto& [name, peer] : network.peers) {
+            if (interval < peer.tunnel.interval)
+                throw Error("idle-probe-ms must be at least probe-ms");
+            peer.tunnel.idle_interval = interval;
+        }
+        idle_set_ = true;
+        return;
+    }
     if (args.size() < 3 || !network.peers.contains(args[1]))
         throw Error("expected a known network peer and path");
     auto& cfg = network.peers.at(args[1]).tunnel;

@@ -12,6 +12,7 @@ public:
     static void check(Overlay&);
 
 private:
+    bool idle_set_{};
     std::set<std::tuple<std::string, PathId, std::string>> seen_;
 };
 } // namespace flayer

@@ -139,7 +139,14 @@ python3 tests/overlay_scale.py build/flayer --nodes 32 --transport udp
 python3 tests/overlay_scale.py build/flayer --nodes 32 --transport tcp
 ```
 
-真实 Linux 用例只修改新建的两个网络命名空间，需要 Python 3.12+、iproute2、
+规模测试加 `--gateways` 后，每台节点都导入其他站点并向每个对端导出自己的双栈 LAN，
+通过回环核对 A 和 AAAA。32 节点时每台有 124 条资源设置。加 `--idle-seconds 10`
+可在业务安静后测量全部节点合计 CPU 时间，并检查业务能否恢复。分别加 `--idle-probe-ms 75`
+和 `--idle-probe-ms 1000` 运行，可对比正常探测间隔相同的两种 `economy` 设置。
+CPU 占用按所有进程累计、一个逻辑核为 100% 计算，峰值 RSS 按各进程整个生命周期统计。
+这些测试使用套接字对，不创建系统网卡。
+
+基础 Linux 用例 `overlay_linux` 只修改新建的两个网络命名空间，需要 Python 3.12+、iproute2、
 iputils-ping、TUN、veth 和相应权限。普通环境缺少条件时该项跳过。要在一次性 Linux 虚拟机中
 要求它实际执行，用 `FLAYER_TEST_REQUIRE_TUN=1 ctest --test-dir build -R '^overlay_linux$' --no-tests=error --output-on-failure`。
 

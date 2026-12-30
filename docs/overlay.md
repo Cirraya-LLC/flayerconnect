@@ -177,7 +177,17 @@ python3 tests/overlay_scale.py build/flayer --nodes 32 --transport udp
 python3 tests/overlay_scale.py build/flayer --nodes 32 --transport tcp
 ```
 
-The real Linux test changes only two fresh network namespaces. It requires
+For site-to-site coverage, add `--gateways` to the scale command. Each node
+imports every other LAN, exports its own IPv4 and IPv6 LAN to each peer and
+checks A and AAAA answers on loopback. At 32 nodes this exercises 124 entries
+per node. Add `--idle-seconds 10` to sample the sum of endpoint CPU time after
+traffic settles and verify that packets still flow afterwards. Set
+`--idle-probe-ms 75` and then `--idle-probe-ms 1000` in separate runs to
+compare `economy` at the same active interval. CPU is expressed as a percentage
+of one core for all processes together. Peak RSS is per process over its
+lifetime. The tests use socketpairs and leave host interfaces alone.
+
+The baseline `overlay_linux` test changes only two fresh network namespaces. It requires
 Python 3.12+, iproute2, iputils-ping, TUN, veth and suitable privileges.
 It skips if prerequisites are absent. In a disposable Linux VM use
 `FLAYER_TEST_REQUIRE_TUN=1 ctest --test-dir build -R '^overlay_linux$' --no-tests=error --output-on-failure`

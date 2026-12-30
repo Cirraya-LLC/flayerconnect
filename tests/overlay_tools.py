@@ -25,6 +25,7 @@ def bundle(
     v4=True,
     v6=True,
     links=None,
+    settings=(),
 ):
     with tempfile.TemporaryDirectory() as work:
         directory = Path(work)
@@ -33,6 +34,7 @@ def bundle(
             "mtu 1500",
             f"transport {transport}",
             "probe-ms 75",
+            *settings,
         ]
         if v4:
             options.append("ipv4 100.80.0.0/24")
