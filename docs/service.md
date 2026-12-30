@@ -8,6 +8,11 @@ You can close the terminal and use a different terminal under the same
 account to manage the node. Python 3.10+ is needed for the management command.
 The GUI and terminal menu continue to own only the processes they start.
 
+This command manages a single configuration file. For a network directory,
+follow the [node startup procedure](overlay.md), run a separate [sync helper](control.md)
+if managed and review [gateway privileges and rollback](gateways.md).
+Installing the user service grants no additional network permissions.
+
 ## Register and start
 
 Use a stable executable path and a trusted configuration file, or a single

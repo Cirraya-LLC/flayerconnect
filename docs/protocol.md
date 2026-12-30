@@ -21,6 +21,14 @@ configuration directives. Renewals at one revision must retain the payload
 and move neither timestamp backwards. The packet loop enforces the lease
 independently of the sync helper.
 
+In 0.6 the signed payload may end with directed `route PEER CIDR` and
+`export PEER CIDR` records. An exit uses `0.0.0.0/0` or `::/0` here. Each
+device intersects [these grants](control-routes.md) with its own
+[local choices](gateways.md), active peer authorization and lease. Older
+readers reject the additional records. Upgrade both participants first.
+The local plan supplies DNS, forwarding choices and underlay overrides.
+Those values are outside the signed membership format.
+
 ## Trust and compatibility
 
 Both endpoints use the same 32-byte record key `K` at a given generation.
@@ -102,6 +110,10 @@ exit-to-entry packets. Each stream has independent scheduling and feedback.
 Receipts refer to the original stream and policy. The receiving endpoint
 enforces its own allowed path mask and rechecks the two inner addresses
 before delivering a complete datagram. No IP packet is queued for initial pairing.
+Gateway traffic uses the same format. Each direction checks the authenticated
+peer against both the inner host and permitted subnet or exit. Authorization
+changes invalidate queued work for that pair. Bytes accepted by the kernel
+or released to another machine may already be in flight.
 
 The exit installs the result
 after validating the client's final message, then sends an encrypted probe.

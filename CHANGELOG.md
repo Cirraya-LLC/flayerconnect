@@ -2,7 +2,24 @@
 
 ## Unreleased
 
-The development version is 0.5.0. No release date has been set.
+The development version is 0.6.0. No release date has been set.
+
+### Gateways and virtual network paths in 0.6.0
+
+- [Connect private sites, use an exit and resolve names](docs/gateways.md).
+  Each node opts in locally. Linux can route by virtual source. The internal
+  DNS listener serves visible devices on loopback over UDP and TCP.
+- [Upgrade the registry and issue route grants](docs/control-routes.md).
+  Existing host pairs can stay in place. Upgrade participating devices and
+  sync helpers before granting routes. Withdrawal preserves requested routes
+  while stopping unauthorized traffic. Host firewalls remain essential.
+- [Generate paired relay plans](docs/relay-plan.md) for UDP registration,
+  relay fallback and fixed chains. Inspect path cost, capacity, quota state,
+  counters and queued bytes through [metrics](docs/metrics.md).
+- Index virtual hosts, prefixes and DNS records on configuration changes.
+  Limit each TUN and overlay UDP read burst to eight packets. Split native,
+  terminal, metrics, service and build modules by responsibility. The C API
+  is unchanged. Use `find_package(FlayerRoute 0.6 CONFIG REQUIRED)`.
 
 ### Self-hosted device networks in 0.5.0
 

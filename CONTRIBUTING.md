@@ -29,6 +29,28 @@ The [protocol guide](docs/protocol.md) and its
 The [maintainer guide in Chinese](docs/maintaining.zh-CN.md) traces a
 request through these modules and lists focused regression tests.
 
+## Find the code to change
+
+Use the [build entry point](CMakeLists.txt) to locate the native core, command,
+route SDK, tests and installation manifests in `cmake/`. Keep `src/main.cpp`
+as the composition point. Put command parsing in `src/cli`. Core headers must
+stay independent of the CLI. The [boundary test](tests/module_boundaries.py)
+also checks include cycles and the standalone SDK's local dependencies.
+
+| If changing | Start here | Check |
+| --- | --- | --- |
+| Owner policy or signed updates | [Grant storage](tools/control_routes.py), [verification](src/control/managed.cpp), [adoption](src/control/managed_watch.cpp) | A failed addition must still revoke lost access. Run `control_routes` and `managed_routes` |
+| Virtual packet routing | [Local plan](src/overlay/local.cpp), [constraints](src/overlay/routes.cpp), [lookup](src/overlay/lookup.cpp), [I/O](src/overlay/service.cpp) | Run `overlay_lookup`, `overlay_routing` and `overlay_withdraw` for both directions and grant changes |
+| Host integration | [Interface](src/tun/tun.cpp), [Linux](src/tun/linux.cpp), [macOS](src/tun/macos.cpp), [DNS](src/overlay/dns.cpp) | Run `tun_io` and `overlay_dns`. Use an isolated Linux VM for `overlay_gateway_linux` |
+| Underlay selection | [Overrides](src/overlay/links.cpp), [transport](src/transport/transport.cpp), [scheduling](src/transport/selection.cpp), [accounting](src/transport/accounting.cpp) | Exercise `overlay_relays`, `overlay_punch` and isolated `overlay_nat_linux` |
+| Operations | [Service management](tools/service.py), [path metrics](tools/metrics_network.py), [console layout](panel/README.md) | Verify old snapshots and both consoles, then check the installed prefix with [installed.py](tests/installed.py) |
+
+Build indexes on membership or policy changes. Keep filesystem reads, DNS name
+normalization and topology calculations out of the packet loop. Bound queues,
+receives per event and retry work. Report matched baseline and candidate samples,
+including drops, resource use and test conditions. Time-sensitive tests share
+the loopback interface. Run them serially and keep benchmarks separate.
+
 ## Keep a change easy to follow
 
 - Give each rule one owner. Both consoles should use the same action and

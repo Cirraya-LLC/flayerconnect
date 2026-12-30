@@ -2,7 +2,7 @@
 
 [中文首页](../README.zh-CN.md) · [运行指南](guide.zh-CN.md) · [维护与交接](maintaining.zh-CN.md) · [项目路线图](roadmap.md)
 
-按 0.5.0 开发版的命令、配置、控制台和测试整理。范围是可自建的开源工具。**可用**表示已有实现，**需配套**表示还依赖特定部署、外部服务或平台，**未提供**表示当前版本没有相应操作。清单不代表生产认证，也不承诺开发时间。
+按 0.6.0 开发版的命令、配置、控制台和测试整理。范围是可自建的开源工具。**可用**表示已有实现，**需配套**表示还依赖特定部署、外部服务或平台，**未提供**表示当前版本没有相应操作。清单不代表生产认证，也不承诺开发时间。
 
 表中命令省略 `flayer` 前缀。**向导**指图形控制台和中文终端菜单。**配置**指编写配置文件后用 `check` 验证、`run` 启动。能从控制台载入一份配置，不代表所有字段都能在控制台编辑。
 
@@ -26,13 +26,16 @@
 | --- | --- | --- | --- |
 | [自托管入网](control.zh-CN.md) | 可用 | `control init`、`control serve`、`control invite`、`join`、`control approve` | 单个控制目录管理一个独立网络。一次性邀请，默认人工核对公钥后审批，可显式预批准。新网络默认隔离 |
 | 按设备组授权 | 可用 | `control policy`、`control access`、`control block`、`control allow` | 最多 32 组。可预览新增和移除的设备对，按版本发布。非活跃、手工阻断、组拒绝优先。仅双向整机权限 |
-| 运行中增员和撤销 | 可用 | `sync`、`up`、`status`、`control mode`、`control revoke` | 最多 32 个保留设备名。已有节点保留身份和地址。只用固定直连线路，设备撤销后保留主机路由并丢弃报文 |
+| 运行中增员和撤销 | 可用 | `sync`、`up`、`status`、`control mode`、`control revoke` | 最多 32 个保留设备名。已有节点保留身份和地址。默认直连，设备撤销后保留主机路由并丢弃报文 |
 | 离线租约与防回退 | 需配套 | `sync --watch`、`run NODE`、`metrics` | 每个节点独立验签，断联使用有效缓存，默认 1 小时。保护时钟、信任配置及两份签名状态。撤销传播受更新和租约限制 |
 | 设备与管理记录 | 可用 | `control list`、`control show`、`control events` | 本机 SQLite，保留最近 256 条管理事件。上报的缓存版本不证明进程已执行。无多管理员、SSO 或外部审计服务 |
 | 离线分址和配对 | 可用 | `network init PLAN DIR` | 2–32 台设备，按固定槽号或名字顺序分配 IPv4、IPv6 或双栈地址。每对主机单独配对，重新生成会更换身份 |
 | 主机间互通 | 需配套 | `run NODE` | Linux TUN 真实网卡测试已通过。macOS 有 utun 实现，无特权适配器已测，特权创建未测。应用可使用 TCP、UDP、ICMP 和 ICMPv6 |
-| 路由与撤销 | 可用 | `network show NODE [--json]`、`network route NODE IP`、`SIGUSR2` | 仅 /32、/128。收发均核对来源和目标，按对端撤销、切换策略。每个方向独立选路 |
-| 子网、全局出口与内部 DNS | 未提供 | — | 不更改默认路由，不管理第三方子网、全局 DNS 或账号体系 |
+| 路由与撤销 | 可用 | `network show NODE [--json]`、`network route NODE IP`、`SIGUSR2` | 默认主机路由 /32、/128。收发均核对来源和目标，按对端撤销、切换策略。每个方向独立选路 |
+| [子网和站点互联](gateways.zh-CN.md) | 需配套 | `route`、`export`、[`control route`](control-routes.zh-CN.md) | 双栈私网，每台最多 128 条资源。两端独立选择，托管节点还需签名授权。系统转发、回程和防火墙另配 |
+| 出口节点 | 需配套 | `exit`、`serve-exit`、`external-routes` | 按地址族选择。Linux 自动出口只匹配虚拟源地址。全机策略和 macOS 出口路由由管理员维护 |
+| 内部 DNS | 可用 | `network.local.conf` 中的 `dns` | 仅回环 UDP/TCP，按授权回答本机和对端的 A、AAAA 和 PTR。无递归，不接管系统 DNS |
+| [虚拟网络多路径](relay-plan.zh-CN.md) | 需配套 | `network relay-plan`、`punch`、`via`、`relay` | UDP 登记、受限中继、固定链最多六跳。支持成本、权重、容量、故障域、备用和额度。三层暂不接动态拓扑 |
 
 ## 1. 端口、服务与协议
 

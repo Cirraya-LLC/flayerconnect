@@ -137,6 +137,22 @@ Prometheus 的 `flayer_session_keys_device` 在设备模式为 1，预共享模�
 控制端连通性需要另查同步进程。Prometheus 使用 `flayer_membership_` 前缀的 gauge，
 到期时间为 `flayer_membership_expires_timestamp_seconds`。输出不含设备名、凭据或网络编号。
 
+## 虚拟网络的逐路径快照
+
+0.6 起，原始 `network_peer` 行后面每条配置线路各有一行 `network_path`。请保护原始日志。
+JSON 继续使用 `schema_version=1`。有路径记录时输出 `network_paths`，旧版快照可继续读取。
+按本次快照的数字 `peer_index` 关联对端，按对端内的 `id` 关联线路。成员改变时序号可能变化。
+导出结果省略名称、地址和文件路径。
+
+- 先看 `enabled`、`live`、`standby`，再比较 `tx_payload_bytes` 的增量。健康备用线路可能
+  只在传探测包。`paused` 和 `peer_paused` 分别表示本地与远端的额度暂停。`exhausted`
+  对应进程发送上限。补额后检查双方。
+- `tx_bytes` 和 `rx_bytes` 统计路径流量，另有登记和握手计数。复制与补发会增加线路流量。
+  `queued_bytes` 表示当前用户态队列积压字节。运营商计费请单独核对。
+- Prometheus 使用 `flayer_network_path_` 前缀，标签为 `peer_index` 和 `path_id`。
+  `kind` 的 0、1、2 分别表示普通直连或固定链、punch、via。`transport` 的 0、1 分别表示
+  UDP、TCP。JSON 的 `capacity_kbps` 乘 1000 后输出为 `capacity_bits_per_second`。
+
 ## 输入和错误处理
 
 - 每份报告以 `snapshot version=1 role=…` 开始，以带换行符的 `summary` 行结束。

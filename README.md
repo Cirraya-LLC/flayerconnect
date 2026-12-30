@@ -15,7 +15,13 @@ an application connection open.
 - **Share a tunnel.** Give each port its own sources, paths, rate limits and backup targets.
 - **Update a running network.** Publish signed changes to relay pools without changing the client port.
 
-**New in 0.5.0** · [Manage your own device network](docs/control.md).
+**New in 0.6.0** · [Connect subnets, select an exit and resolve device names](docs/gateways.md).
+Opt in on each node. Managed networks also require [matching owner grants](docs/control-routes.md).
+Linux automatic exits match the virtual source address. Host forwarding, return
+routes, NAT and firewall policy stay under your control. Use a [relay plan](docs/relay-plan.md)
+for UDP registration, fallback or a fixed chain of up to six relays.
+
+[Manage your own device network](docs/control.md).
 Invite one host at a time, verify the device key and preview which pairs a
 group policy would connect or isolate. New networks deny access by default.
 Signed changes reach running nodes on sync. During a controller outage,

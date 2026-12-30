@@ -3,6 +3,7 @@
 import argparse
 import contextlib
 import hashlib
+import itertools
 import subprocess
 import tempfile
 from pathlib import Path
@@ -10,10 +11,11 @@ from pathlib import Path
 from control_helpers import control
 from device_sessions import mismatch, network, rotate
 from integration import LOCAL, Lab, check, stream
-from overlay import deliver, quiet, start_node
 from overlay_tools import active, bundle
 from pool import scenario as exercise_pool
 from services import backend
+
+from overlay import deliver, quiet, start_node
 
 
 def quota(binary, path, action, *options):
@@ -161,16 +163,17 @@ def network_upgrade(previous, candidate):
     print("older build rejected both network and peer configuration")
 
 
-def control_upgrade(previous, candidate):
-    """Exercise 0.4 host plans across both ends of a 0.5 rollout."""
+def mixed_overlay(previous, candidate):
+    """Keep the original pinned host format working during staged upgrades."""
     for transport in ("tcp", "udp"):
-        for generator in (previous, candidate):
+        versions = (previous, candidate)
+        for generator, order in itertools.product(versions, (versions, versions[::-1])):
             with (
                 bundle(generator, transport=transport, dual_path=True) as root,
                 contextlib.ExitStack() as stack,
             ):
                 nodes, fds = {}, {}
-                for name, binary in zip("ab", (previous, candidate)):
+                for name, binary in zip("ab", order):
                     nodes[name], fds[name] = start_node(stack, binary, root / name)
                 for node in nodes.values():
                     node.wait("ready")
@@ -184,7 +187,13 @@ def control_upgrade(previous, candidate):
                 transport,
                 "mixed overlay passed, plan from",
                 "baseline" if generator == previous else "candidate",
+                "with baseline on",
+                "ab"[order.index(previous)],
             )
+
+
+def control_upgrade(previous, candidate):
+    mixed_overlay(previous, candidate)
     with control(candidate) as lab:
         lab.enroll("a")
         lab.run("check", lab.root / "a")
@@ -208,6 +217,11 @@ def main():
         help="also exercise signed subscriptions, mixed relays and stored state",
     )
     modes = parser.add_mutually_exclusive_group()
+    modes.add_argument(
+        "--mixed-overlay",
+        action="store_true",
+        help="exercise dual-stack host compatibility with a device-enabled 0.5 baseline",
+    )
     modes.add_argument(
         "--control-upgrade",
         action="store_true",
@@ -242,6 +256,8 @@ def main():
         device_upgrade(previous, candidate)
     if args.network_upgrade:
         network_upgrade(previous, candidate)
+    if args.mixed_overlay:
+        mixed_overlay(previous, candidate)
     if args.control_upgrade:
         control_upgrade(previous, candidate)
 

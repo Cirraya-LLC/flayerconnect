@@ -2,7 +2,7 @@
 
 [简体中文](control.zh-CN.md) · [Project home](../README.md) · [Offline host networks](overlay.md) · [Metrics](metrics.md)
 
-In 0.5 a network owner can invite, approve and withdraw individual devices.
+A network owner can invite, approve and withdraw individual devices.
 The owner manages policy locally. Each node periodically fetches signed
 membership, chooses its own paths and exchanges traffic directly with its peers.
 Existing offline `network init` installations continue to work.
@@ -190,9 +190,10 @@ directory and invitations securely.
 A listener uses its local `BASE + remote slot − 1`. For UDP both ends listen.
 For TCP the lexicographically earlier name dials, with case-sensitive ordering.
 The UDP example uses 21001 on east and 22000 on west. Reserve enough ports
-and limit underlay sources. Managed links require direct reachability.
-Automatic NAT traversal, multi-hop relays, subnet routing, default exits and
-internal DNS are unavailable in this mode.
+and limit underlay sources. Direct connectivity is the default. Add
+[a relay plan](relay-plan.md) for UDP registration or a fixed chain.
+For LANs and exits, combine [owner grants](control-routes.md) with
+[each node's local plan](gateways.md). Internal DNS is a separate local opt-in.
 
 ## Authorization and operations
 

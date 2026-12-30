@@ -2,7 +2,7 @@
 
 Use a Git checkout with Python 3.10 or newer. The [build instructions](../README.md)
 cover the compiler and library dependencies. The commands below use version
-`0.5.0` as an example.
+`0.6.0` as an example.
 
 ## Prepare the candidate
 
@@ -17,7 +17,7 @@ cover the compiler and library dependencies. The commands below use version
 git status --short
 git rev-parse HEAD
 python3 tests/source_dist.py
-python3 tools/source_dist.py --expect-version 0.5.0 --output out/dist
+python3 tools/source_dist.py --expect-version 0.6.0 --output out/dist
 ```
 
 The packager reads the committed tree at `HEAD`. Staged edits, other working
@@ -39,8 +39,8 @@ can also recalculate the checksum. The following commands run from the repositor
 root on Linux. On macOS use `shasum -a 256 -c` in place of `sha256sum -c`.
 
 ```sh
-(cd out/dist && sha256sum -c flayerconnect-0.5.0.tar.gz.sha256)
-gzip -dc out/dist/flayerconnect-0.5.0.tar.gz | git get-tar-commit-id
+(cd out/dist && sha256sum -c flayerconnect-0.6.0.tar.gz.sha256)
+gzip -dc out/dist/flayerconnect-0.6.0.tar.gz | git get-tar-commit-id
 ```
 
 Check the displayed commit against the candidate. Extract the reviewed archive
@@ -48,8 +48,8 @@ into a temporary directory, then build, run the tests and verify the installatio
 
 ```sh
 work=$(mktemp -d)
-tar -xzf out/dist/flayerconnect-0.5.0.tar.gz -C "$work"
-src="$work/flayerconnect-0.5.0"
+tar -xzf out/dist/flayerconnect-0.6.0.tar.gz -C "$work"
+src="$work/flayerconnect-0.6.0"
 cmake -S "$src" -B "$work/build" -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build "$work/build" --parallel 2
 ctest --test-dir "$work/build" --parallel 1 --output-on-failure --no-tests=error
@@ -59,8 +59,8 @@ python3 "$src/tests/installed.py" "$work/install"
 
 The last command checks the version, console commands, installed assets and
 license files from an empty working directory. It also checks the installed
-device tools and the English and Chinese pairing examples on a device-enabled
-build. It starts no network listeners.
+device tools and the English and Chinese pairing, network and gateway examples
+on a device-enabled build. It starts no network listeners.
 
 For transport changes, also run the [HTTP/3 interoperability test](transport.md#udp-services-and-http3)
 and record the [benchmark configuration and results](transport-bench.md). Run
@@ -82,7 +82,7 @@ The test prints both SHA-256 digests and rejects identical binaries.
 
 ```sh
 python3 "$src/tests/upgrade.py" "$baseline" "$work/install/bin/flayer" --signed-pool
-# With a 0.2 PSK baseline and a device-enabled 0.5 candidate, append --device above.
+# With a 0.2 PSK baseline and a device-enabled 0.6 candidate, append --device above.
 # When the baseline is 0.1, also check capability changes across a live peer restart.
 python3 "$src/tests/transport_limits.py" "$work/install/bin/flayer" --baseline "$baseline"
 ```
@@ -99,11 +99,19 @@ relay with the candidate and stops the
 other relay. The same TCP connection or UDP mapping must keep working.
 Both builds must agree on the usage and read a limit updated by the candidate.
 
+With an installed 0.5 baseline, append `--mixed-overlay` to test dual-stack
+host traffic over TCP and UDP, changing the version of the plan generator
+and each endpoint. Also run
+`python3 tests/control_routes.py CANDIDATE --baseline BASELINE` with the two
+executable paths to check registry migration, legacy sync and withdrawal. Follow the [deployment sequence](control-routes.md). Test the
+actual TUN dataplane in an isolated Linux VM with `overlay_gateway_linux`
+and `overlay_nat_linux` before enabling gateway roles.
+
 With a device-enabled 0.4 baseline, append `--control-upgrade`. It generates
 offline plans with each build and passes IPv4 and IPv6 over mixed two-path
 TCP and UDP tunnels. The older checker must reject managed directories.
 Keep the original offline directories during an upgrade. Managed mode
-requires new enrollment and a 0.5 installation on every participant.
+requires new enrollment and at least version 0.5 on every participant.
 
 For an installed 0.3 baseline with device TLS, append `--network-upgrade` instead.
 It checks TCP and UDP service pairs with the old binary on each side, a five-second
@@ -156,10 +164,11 @@ python3 "$src/tests/control_store.py" "$work/install/bin/flayer" --scale
 The configuration check signs and parses 32 devices with 32 paths each
 over loopback HTTPS. For real TUNs, run the following as an authorized
 administrator **inside a disposable Linux guest** with TUN, network namespaces,
-veth, bridge, iproute2 and Python `os.setns`. Use only trusted binaries and source.
+veth, bridge, iproute2, nftables and Python `os.setns`. Use only trusted binaries and source.
 
 ```sh
-FLAYER_TEST_REQUIRE_TUN=1 ctest --test-dir "$work/build" --output-on-failure --no-tests=error -R '^(overlay|control)_linux$'
+FLAYER_TEST_REQUIRE_TUN=1 FLAYER_TEST_REQUIRE_VETH=1 ctest --test-dir "$work/build" \
+    --parallel 1 --output-on-failure --no-tests=error -R '^(overlay|control|overlay_gateway|overlay_nat)_linux$'
 python3 "$src/tests/control_mesh_linux.py" "$work/install/bin/flayer" --transport udp
 python3 "$src/tests/control_mesh_linux.py" "$work/install/bin/flayer" --transport tcp
 ```
@@ -176,7 +185,8 @@ functional coverage within a guest. Evaluate WAN performance separately.
 The [CI workflow](../.github/workflows/ci.yml) runs on pull requests, pushes
 to `main` and manual requests. Linux and macOS build the extracted archive,
 check HTTPS support, run the regular tests and verify a private installation.
-Linux also builds the two optional BPF objects. Kernel attachment tests remain
+Linux also builds the two optional BPF objects and exercises virtual hosts,
+gateways and NAT fallback in private network namespaces. Kernel attachment tests remain
 opt-in and tests requiring extra privileges can be skipped. A portable Linux
 debug build runs the smoke tests with ASan and UBSan, with HTTPS, BPF and
 batched UDP disabled.

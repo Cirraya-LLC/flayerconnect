@@ -15,8 +15,10 @@ addresses. Existing port tunnels can run separately.
 authorized to communicate. Peers can reach any service your host firewall
 allows on the virtual address, including wildcard listeners. To restrict
 ports or users, configure the host firewall or use [numbered services](ports.md).
-Offline plans do not configure subnets, default routes, exit nodes, Ethernet
-broadcasts or private DNS.
+This example configures host routes only. To add subnets, source-specific exits
+or internal DNS, follow the [gateway guide](gateways.md). For UDP registration
+and fixed chains, see [relay plans](relay-plan.md). Ethernet broadcast is outside
+the scope of this layer-three interface.
 
 ## Generate private node directories
 
@@ -97,7 +99,7 @@ from east or `ping -6 fd42:1234::2` on Linux. Applications can now connect
 to those addresses. Stop with Ctrl+C or SIGTERM. The OS removes routes
 attached to the nonpersistent interface when it closes.
 
-Each configured host gets an IPv4 `/32` or IPv6 `/128`. Startup rejects
+By default, each configured host gets an IPv4 `/32` or IPv6 `/128`. Startup rejects
 occupied interface names, assigned addresses and conflicting host routes.
 These specific routes can still take precedence over a broader VPN, LAN or
 carrier route. Pick nonoverlapping ranges. The process leaves default routes,
@@ -133,8 +135,9 @@ applications remain up and the surviving path recovers before timeout.
 ## Authorization, changes and status
 
 - The handshake binds the network ID, virtual addresses at both ends and MTU.
-  Egress requires a local source and an assigned destination. Ingress checks
+  In a host-only plan, egress requires a local source and an assigned destination. Ingress checks
   the authenticated peer's source and a local destination after decryption.
+  With gateway settings, both addresses must match the peer's authorized resources.
   Use plain IPv4 headers and IPv6 base headers, optionally with an IPv6
   Fragment header directly preceding TCP, UDP or ICMPv6. IPv4 options,
   IPv6 routing headers and other unsupported extensions are rejected.

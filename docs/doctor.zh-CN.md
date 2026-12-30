@@ -22,6 +22,12 @@ flayer doctor --json ./client-bundle
 `tun_permissions` 提醒用户，接口创建、
 路由冲突和运行权限要在启动时验证。预检不创建测试接口。
 
+[网关](gateways.zh-CN.md)出现 `route_inactive` 时，对比两端的 `network show NODE --json`，
+检查本机申请是否获得有效授权。`gateway_forwarding` 提醒检查转发和回程，`external_routes`
+提醒检查自管路由。`exit_source` 提醒 Linux 应用使用虚拟源地址，`exit_platform` 表示当前平台
+的出口客户端需要自管路由。`network_dns` 只确认配置，启动后还要验证两种协议。估算文件描述符时
+会计入两个监听套接字和最多 32 个 TCP 客户端。
+
 ## 看懂结果
 
 退出码 **0** 表示没有发现错误，允许存在警告。**1** 表示检查失败。

@@ -158,6 +158,28 @@ for controller reachability. Prometheus uses gauges prefixed with
 `flayer_membership_` and `flayer_membership_expires_timestamp_seconds`
 for the lease deadline. No node names, credentials or network IDs are exported.
 
+## Paths to a virtual peer
+
+In 0.6 a raw `network_peer` line is followed by one `network_path` line
+per configured path. Treat raw logs as private. JSON keeps
+`schema_version=1` and adds `network_paths` only when path records exist.
+Join rows by numeric `peer_index` within this snapshot and `id` within that
+peer. Peer order can change with membership. The exporter omits names,
+addresses and file paths. Older snapshots remain readable.
+
+- Check `enabled`, `live` and `standby` before comparing `tx_payload_bytes`.
+  A healthy standby may carry only probes. `paused` and `peer_paused`
+  distinguish local and remote quota pauses. `exhausted` refers to the
+  per-process transmit limit. Check both ends after replenishing a quota.
+- `tx_bytes` and `rx_bytes` cover path traffic. Registration and handshake
+  counters identify overhead. Copies and repairs can increase path bytes
+  without more application data. `queued_bytes` measures the current
+  user-space queue. The path counters do not measure an ISP invoice.
+- Prometheus exports `flayer_network_path_` with `peer_index` and `path_id`
+  labels. The `kind` gauge maps direct including fixed hops, punch and via to
+  0, 1 and 2. The `transport` gauge maps UDP and TCP to 0 and 1. JSON
+  `capacity_kbps` becomes `capacity_bits_per_second` after multiplying by 1000.
+
 ## Input and failure handling
 
 - Each report starts with `snapshot version=1 role=…` and ends with a

@@ -12,6 +12,8 @@ configuration expiry and local traffic budgets still apply.
 | --- | --- | --- |
 | Manage devices and groups | [Self-hosted enrollment and policy](control.md) | One controller and one network per owner directory. Device-level two-way grants, previews and bounded offline operation. |
 | Connect trusted hosts | [Virtual IP networks](overlay.md) | Opt-in TUN, 2–32 hosts, exact IPv4 and IPv6 routes. Privileged macOS utun needs field verification. |
+| Link sites or select an exit | [Node settings](gateways.md) · [Signed grants](control-routes.md) | Opt-in routing. Operators provide forwarding, firewall policy and return paths. DNS listens on loopback. |
+| Connect hosts through relays | [Relay plans](relay-plan.md) | UDP registration with fallback, or fixed chains of up to six relays. |
 | Run one service | [Local encrypted tunnel](quickstart.md) | The endpoints must remain available. |
 | Forward multiple ports | [Direct mappings](usage.md#forward-a-port-on-one-machine) | One-to-one mappings, up to 256 ports per rule. Direct mode adds no encryption. |
 | Share encrypted paths | [Numbered services and reverse TCP paths](ports.md) · [Payload limits](rates.md) | One application protocol per pair. Limits apply on the sending endpoint. |
@@ -46,16 +48,18 @@ configuration expiry and local traffic budgets still apply.
 
 ## Next milestone
 
-The 0.5 tree supports a self-hosted registry with device-group access and
+The 0.6 tree supports a self-hosted registry with device-group access and
 a single local administrator. The next identity milestone should distinguish
 people from devices, scope administrator roles to resources and support
 temporary access with an attributable audit trail. Test recovery after a
 controller restore and rotation of trust roots before widening deployment.
 Preserve local path selection and bounded offline operation.
 
-Host networks still require directly reachable underlays. NAT traversal and
-multi-hop transport for host traffic, subnet routing, DNS management and exit
-nodes remain separate work.
+Validate gateway rollouts and rollback on more platforms, starting with
+privileged macOS utun. Windows and OpenWrt adapters should share the native
+routing and authorization code. Measure CPU, memory and tail latency on
+real links before extending the 32-device limit or adding dynamic topologies
+to host networks.
 
 ## Longer-term work
 

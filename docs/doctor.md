@@ -28,6 +28,14 @@ streams would exceed it. These estimates are lower bounds.
 that native interface creation, route conflicts and privileges are checked
 only at startup. No test interface is created.
 
+For [gateways](gateways.md), `route_inactive` calls out a requested route
+without effective permission. Compare `network show NODE --json` on both
+devices. `gateway_forwarding` and `external_routes` flag host responsibilities.
+`exit_source` reminds Linux users to select the virtual source. `exit_platform`
+requires manual routes on other platforms. `network_dns` confirms local
+configuration only. Budget for two listeners and up to 32 TCP clients.
+Verify both protocols after startup.
+
 ## Read the result
 
 Exit status **0** means no errors were found. Warnings are allowed.

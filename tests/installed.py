@@ -24,6 +24,38 @@ def compare_files(destination, files):
             raise ValueError(f"installed file differs from source {target}")
 
 
+def check_gateways(home, run):
+    """Read only the documented data, never interpret examples as commands."""
+    examples = []
+    for page in ("gateways.md", "gateways.zh-CN.md"):
+        text = (ROOT / "docs" / page).read_text(encoding="utf-8")
+        examples.append(re.findall(r"```sh\n(.*?)\n```", text, flags=re.DOTALL))
+    if len(examples[0]) != 3 or examples[0] != examples[1]:
+        raise ValueError("gateway examples differ between guides")
+    for name, peer in (("east", "west"), ("west", "east")):
+        folder = Path(home) / "hosts" / name
+        marker = f"cat > hosts/{name}/network.local.conf <<'EOF'\n"
+        data = "\n".join(examples[0]).partition(marker)[2].partition("\nEOF\n")[0]
+        config = folder / "network.local.conf"
+        config.touch(mode=0o600, exist_ok=False)
+        config.write_text(data + "\n")
+        run("check", folder)
+        plan = json.loads(run("network", "show", folder, "--json"))
+        (route,) = plan["routes"]
+        if (
+            route["peer"] != peer
+            or route["cidr"] != "10.27.8.0/24"
+            or route["export"] != (name == "west")
+            or not all(route[k] for k in ("effective", "granted", "requested"))
+            or plan["dns_zone"] != ("flayer.internal" if name == "east" else "")
+        ):
+            raise ValueError(f"unexpected installed gateway policy for {name}")
+    if "peer=west " not in run("network", "route", "hosts/east", "10.27.8.10"):
+        raise ValueError("installed network subnet route missing")
+    if "usage:" not in run("control", "route", "--help"):
+        raise ValueError("installed route grant helper missing")
+
+
 def check_devices(binary, home, env):
     def run(*args):
         return subprocess.check_output(
@@ -91,6 +123,8 @@ def check_devices(binary, home, env):
         for ip in peer["addresses"]:
             if f"peer={other} " not in run("network", "route", folder, ip):
                 raise ValueError("installed network route missing")
+
+    check_gateways(home, run)
 
     manifests = []
     examples = []
