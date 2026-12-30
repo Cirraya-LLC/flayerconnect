@@ -219,10 +219,10 @@ def measure(
     def cost(link, lo=before, hi=after):
         return sum(n for t, n in link.events if lo <= t < hi)
 
-    def latency(lo, hi):
+    def latency(lo, hi, statistic=statistics.median):
         samples = [1000 * (t - starts[n]) for n, t in replies.items() if lo <= n < hi]
         check(samples, "该阶段没有收到应答")
-        return round(statistics.median(samples), 2)
+        return round(statistic(samples), 2)
 
     def gap(seen):
         # Arrival order is intentional. A live UDP stream may deliver
@@ -237,6 +237,15 @@ def measure(
         "protocol": protocol,
         "probe": probe,
         "rtt_ms": latency(BEGIN, END),
+        # Compute diagnostics after the trial, outside the timed relay loop.
+        # A median can hide a single stall followed by a path change.
+        "steady_max_rtt_ms": latency(BEGIN, END, max),
+        "steady_max_send_lag_ms": round(
+            1000 * max(starts[i] - (begin + i * PERIOD) for i in range(BEGIN, END)), 2
+        ),
+        "steady_backup_max_frame_bytes": max(
+            (n for t, n in slow.events if before <= t < after), default=0
+        ),
         "slow_rtt_ms": latency(FAIL + 32, RETURN - 6),
         "restored_ms": latency(STOP - 20, STOP),
         "fast_bytes": fast_bytes,

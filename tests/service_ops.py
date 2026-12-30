@@ -687,7 +687,7 @@ def test(f):
         check(f.cfg.read_text() == initial, "removed user input")
 
 
-def test_permit(f, role, device):
+def test_permit(f, role, device, backend, client):
     def native(*args):
         result = subprocess.run(
             [f.binary, *args], capture_output=True, text=True, timeout=8, check=False
@@ -695,7 +695,12 @@ def test_permit(f, role, device):
         check(result.returncode == 0, "native permit fixture setup")
         return result.stdout.strip()
 
-    app, origin, left, right = ports(socket.SOCK_DGRAM, 4)
+    # Bind both long-lived sockets before choosing ports for the subprocesses.
+    # A UDP connect() can otherwise take the peer's port while it is starting.
+    backend.bind((LOCAL, 0))
+    client.bind((LOCAL, 0))
+    origin = backend.getsockname()[1]
+    app, left, right = ports(socket.SOCK_DGRAM, 3)
     plan, bundle = f.home / "plan", f.home / "pair"
     auth = "auth device\n" if device else ""
     plan.write_text(
@@ -728,8 +733,17 @@ def test_permit(f, role, device):
         # The receiving endpoint can confirm its own probe before its peer.
         # Wait for both directions, including the remote loss detection.
         until = time.monotonic() + 8
-        while any(path.read_text().count(event) < count for path in (f.log, peer_log)):
-            check(time.monotonic() < until, f"missing {event} at {role} or peer")
+        while True:
+            local = f.log.read_text().count(event)
+            remote = peer_log.read_text().count(event)
+            if min(local, remote) >= count:
+                return
+            status = f.child.poll(), peer.poll()
+            if status != (None, None) or time.monotonic() >= until:
+                raise AssertionError(
+                    f"expected {count} × {event.strip()}, got {role}={local}, "
+                    f"peer={remote}, exit codes={status}"
+                )
             time.sleep(0.03)
 
     def reload_permit(ack=None):
@@ -765,8 +779,6 @@ def test_permit(f, role, device):
         check(not f.hangups, "signalled a different live role")
         f.cli("stop", NAME)
     with (
-        socket.socket(type=socket.SOCK_DGRAM) as backend,
-        socket.socket(type=socket.SOCK_DGRAM) as client,
         peer_log.open("wb") as output,
         subprocess.Popen(
             [f.binary, "run", other],
@@ -776,7 +788,6 @@ def test_permit(f, role, device):
         ) as peer,
     ):
         try:
-            backend.bind((LOCAL, origin))
             backend.settimeout(4)
             client.connect((LOCAL, app))
             client.settimeout(4)
@@ -875,8 +886,10 @@ def run(binary, platforms):
             with (
                 tempfile.TemporaryDirectory(prefix="flayer permit ") as tmp,
                 Manager(Path(tmp).resolve(), platform, binary) as fixture,
+                socket.socket(type=socket.SOCK_DGRAM) as backend,
+                socket.socket(type=socket.SOCK_DGRAM) as client,
             ):
-                test_permit(fixture, role, device and role == "entry")
+                test_permit(fixture, role, device and role == "entry", backend, client)
         print(platform, "user manager fixture and loopback OK")
 
 

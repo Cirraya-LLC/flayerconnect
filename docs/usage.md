@@ -130,6 +130,13 @@ Compare stable latency, backup bytes, a single dropped packet and an outage
 lasting 1.9 seconds. A full comparison takes about 27 seconds. The test
 uses no public network or saved credentials.
 
+For an unexpected backup cost, run `flayer lab udp --mode economy --json`.
+Compare the median `rtt_ms` with `steady_max_rtt_ms` for replies to records
+sent in the steady window. `steady_max_send_lag_ms` measures how late the
+local client started a send relative to its schedule. The largest datagram
+received by the backup relay in that window, `steady_backup_max_frame_bytes`,
+includes framing and may be a probe. A spike alone cannot identify its cause.
+
 ## Check a network before sending traffic
 
 `flayer net` lists local interface counters, flags, MTUs and address counts.

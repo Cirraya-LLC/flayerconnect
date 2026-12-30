@@ -42,6 +42,8 @@ def test(root):
             [BINARY, "lab", "udp", "--mode", "economy", "--json"], timeout=24
         )
     )
+    # CTest retains stdout on failure, including the measured cost and timing.
+    print("LAB " + json.dumps(row, sort_keys=True), flush=True)
     check(row["protocol"] == "udp" and row["mode"] == "economy", "wrong mode")
     check(
         row["sent"] == 484 and row["up_missing"] == row["echo_missing"] == 0,
@@ -55,6 +57,12 @@ def test(root):
         < row["steady_total_bytes"]
         == row["fast_bytes"] + row["backup_bytes"],
         "inconsistent steady-state cost",
+    )
+    check(
+        row["steady_max_rtt_ms"] >= row["rtt_ms"]
+        and row["steady_max_send_lag_ms"] >= 0
+        and 0 < row["steady_backup_max_frame_bytes"] <= row["backup_bytes"],
+        "inconsistent steady-state diagnostics",
     )
     check(row["slow_rtt_ms"] > 240 and row["rtt_ms"] < 100, "delays were not applied")
     check(
