@@ -3,7 +3,8 @@
 [Quick start](../README.md) · [Simplified Chinese](../README.zh-CN.md)
 
 For host access, choose [managed enrollment and group rules](control.md)
-or [offline provisioning](overlay.md).
+or [offline provisioning](overlay.md). For routed sites, exits and internal DNS,
+see [gateways](gateways.md). For NAT and relay options, see [relay plans](relay-plan.md).
 The service forwarding examples below only expose the configured ports.
 
 This is a **research prototype** for trusted endpoints. Bind the entry to a specific

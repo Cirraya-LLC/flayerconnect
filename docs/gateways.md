@@ -80,7 +80,8 @@ Append the relevant rows to each file and check both sides.
   or IPv6 ULA. IPv4 excludes the network and directed broadcast addresses except
   on `/31` and `/32`. Imports cannot overlap other imports, exports, virtual hosts
   or underlay addresses. A gateway can share one LAN with several peers. The
-  limit is 128 entries per node. Dual-stack exits count as two.
+  local limit is 128 entries per node. Dual-stack exits count as two. Managed
+  networks also limit the owner to 128 signed grants across the network.
 - Choose `ipv4`, `ipv6` or `both` explicitly. A client can have one exit per family
   and cannot also serve that family. An exit serves the peer's virtual host
   address only. Private destinations need separate grants. IPv6 is limited to

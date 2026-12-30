@@ -86,4 +86,4 @@ cmake --build out/native --parallel 2
 - **部署服务**　[多端口和反向线路](docs/ports.zh-CN.md) · [业务限速](docs/rates.zh-CN.md) · [TCP 后端](docs/backend.zh-CN.md) · [UDP 后端](docs/udp-backend.zh-CN.md) · [后台运行](docs/service.zh-CN.md)
 - **管理线路**　[节点池订阅与逐段选路](docs/pool.zh-CN.md) · [多 IP 自动选路](docs/ip-pool.zh-CN.md) · [服务器流量包](docs/traffic.zh-CN.md)
 - **组网与容错**　[多跳组网](docs/mesh.zh-CN.md) · [NAT 与中继](docs/nat.zh-CN.md) · [网关故障保护](docs/protect.zh-CN.md) · [省流与恢复](docs/economy.zh-CN.md)
-- **诊断与性能**　[本机网络与故障预演](docs/diagnostics.zh-CN.md) · [硬件优化](docs/hardware.zh-CN.md) · [Linux eBPF 与 XDP](docs/kernel.zh-CN.md) · [中继耐久测试](docs/soak.zh-CN.md) · [中继故障实验记录（英文）](docs/relay-test.md)
+- **诊断与性能**　[虚拟网络吞吐、CPU 和内存](docs/overlay-performance.zh-CN.md) · [本机网络与故障预演](docs/diagnostics.zh-CN.md) · [硬件优化](docs/hardware.zh-CN.md) · [Linux eBPF 与 XDP](docs/kernel.zh-CN.md) · [中继耐久测试](docs/soak.zh-CN.md) · [中继故障实验记录（英文）](docs/relay-test.md)

@@ -65,6 +65,8 @@ on a device-enabled build. It starts no network listeners.
 For transport changes, also run the [HTTP/3 interoperability test](transport.md#udp-services-and-http3)
 and record the [benchmark configuration and results](transport-bench.md). Run
 throughput tests separately from other tests that exercise loopback.
+For the virtual network, record the [paired throughput and idle cost](overlay-performance.md)
+with both binary digests. Report skipped samples, late deliveries and drops.
 
 For device builds, check both enabled and disabled configurations. Run the
 [device expiry, rotation and duplex checks](device.md#upgrade-and-verify) on

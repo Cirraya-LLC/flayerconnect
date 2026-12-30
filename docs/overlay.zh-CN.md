@@ -129,6 +129,8 @@ flayer network route hosts/west fd42:1234::1
 
 ## 无特权验证
 
+双版本吞吐、每包 CPU 和内存开销的复测步骤见[虚拟网络性能](overlay-performance.zh-CN.md)。
+
 `flayer run NODE --tun-fd N` 只接受从父进程继承的匿名、已连接的 `AF_UNIX SOCK_DGRAM`
 套接字对端点，描述符至少为 3。每条消息一个原始 IP 包，没有地址族前缀。该模式不打开系统接口，
 不安装路由，适合在受控进程中测试。下列命令在本机回环运行。

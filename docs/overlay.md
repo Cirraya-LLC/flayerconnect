@@ -166,6 +166,9 @@ applications remain up and the surviving path recovers before timeout.
 
 ## Test without privileges
 
+For paired throughput, CPU and memory measurements, use the
+[virtual network benchmark](overlay-performance.md).
+
 `flayer run NODE --tun-fd N` accepts an inherited endpoint of an anonymous,
 connected `AF_UNIX SOCK_DGRAM` socket pair (descriptor 3 or above). Each
 message carries one raw IP packet without a family prefix. This adapter

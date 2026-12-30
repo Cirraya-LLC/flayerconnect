@@ -111,6 +111,7 @@ a session. DNS steers new lookups. It cannot move an established TCP connection.
 ## Documentation
 
 - [Multiple ports and reverse paths](docs/ports.md) · [Rate limits](docs/rates.md) · [TCP failover](docs/backend.md) · [UDP health pools](docs/udp-backend.md)
+- [Virtual network throughput, CPU and memory](docs/overlay-performance.md) · [Managed gateway upgrades](docs/control-routes.md)
 - [Background services](docs/service.md) · [Relay endurance test](docs/soak.md)
 - [Configuration](docs/usage.md) · [Preflight checks](docs/doctor.md) · [JSON and Prometheus](docs/metrics.md)
 - [Standalone C routing library](docs/route-api.md) · [Tunnel protocol](docs/protocol.md) · [Relay tests](docs/relay-test.md)

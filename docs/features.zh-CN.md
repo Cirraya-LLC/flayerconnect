@@ -32,7 +32,7 @@
 | 离线分址和配对 | 可用 | `network init PLAN DIR` | 2–32 台设备，按固定槽号或名字顺序分配 IPv4、IPv6 或双栈地址。每对主机单独配对，重新生成会更换身份 |
 | 主机间互通 | 需配套 | `run NODE` | Linux TUN 真实网卡测试已通过。macOS 有 utun 实现，无特权适配器已测，特权创建未测。应用可使用 TCP、UDP、ICMP 和 ICMPv6 |
 | 路由与撤销 | 可用 | `network show NODE [--json]`、`network route NODE IP`、`SIGUSR2` | 默认主机路由 /32、/128。收发均核对来源和目标，按对端撤销、切换策略。每个方向独立选路 |
-| [子网和站点互联](gateways.zh-CN.md) | 需配套 | `route`、`export`、[`control route`](control-routes.zh-CN.md) | 双栈私网，每台最多 128 条资源。两端独立选择，托管节点还需签名授权。系统转发、回程和防火墙另配 |
+| [子网和站点互联](gateways.zh-CN.md) | 需配套 | `route`、`export`、[`control route`](control-routes.zh-CN.md) | 双栈私网，每台最多 128 条本机设置，托管网络最多 128 条签名授权。两端独立选择，托管节点还需签名授权。系统转发、回程和防火墙另配 |
 | 出口节点 | 需配套 | `exit`、`serve-exit`、`external-routes` | 按地址族选择。Linux 自动出口只匹配虚拟源地址。全机策略和 macOS 出口路由由管理员维护 |
 | 内部 DNS | 可用 | `network.local.conf` 中的 `dns` | 仅回环 UDP/TCP，按授权回答本机和对端的 A、AAAA 和 PTR。无递归，不接管系统 DNS |
 | [虚拟网络多路径](relay-plan.zh-CN.md) | 需配套 | `network relay-plan`、`punch`、`via`、`relay` | UDP 登记、受限中继、固定链最多六跳。支持成本、权重、容量、故障域、备用和额度。三层暂不接动态拓扑 |
