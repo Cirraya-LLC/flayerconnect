@@ -470,8 +470,14 @@ private:
         const auto& uplink = it->second;
         const auto& source = uplink.source;
         if (source == base(cfg_).address) {
-            if (bind_device(control_.native_handle(), uplink.device, source.is_v6()))
-                return nullptr;
+            // All uplinks sharing this source must use the same device, and
+            // neither can change on reload. Linux can deny even a same-device
+            // rebind on an unprivileged socket. Retry only a failed first bind.
+            if (!control_pinned_) {
+                if (bind_device(control_.native_handle(), uplink.device, source.is_v6()))
+                    return nullptr;
+                control_pinned_ = true;
+            }
             return &control_;
         }
         auto& port = extra_[source];
@@ -543,7 +549,7 @@ private:
     Config cfg_;
     PoolDownload download_;
     Time next_fetch_{};
-    bool expired_ = false, retired_ = false;
+    bool expired_ = false, retired_ = false, control_pinned_ = false;
     std::uint64_t failures_ = 0, checked_ = 0, succeeded_ = 0;
     std::shared_ptr<Quotas> quotas_;
     std::unique_ptr<Identity> identity_;

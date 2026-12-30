@@ -144,19 +144,28 @@ def run(lab, stack, roaming=False, mode="best"):
         )
 
     def verify_segments(ch):
+        # The first four circuits share one pinned source. A single
+        # successful measurement on the first circuit is insufficient.
+        expected = {
+            (f"id={path}", f"hop={hop}") for path in range(1, 9) for hop in range(1, 5)
+        }
+        missing = expected
         timeout = time.monotonic() + 7
         while time.monotonic() < timeout:
             ch.traffic(1)
-            snapshots = ch.log.read_text().split("summary ")
-            recent = [
-                x
-                for x in snapshots[-2].splitlines()
-                if x.startswith("segment id=1 ") and "known=1 " in x
-            ]
-            if len(recent) == 4:
+            snapshot = ch.log.read_text().split("summary ")[-2]
+            known = {
+                tuple(line.split()[1:3])
+                for line in snapshot.splitlines()
+                if line.startswith("segment ") and "known=1 " in line
+            }
+            missing = expected - known
+            if not missing:
                 return
             time.sleep(0.15)
-        raise AssertionError("incomplete per-hop observations")
+        raise AssertionError(
+            f"{ch.name}: missing per-hop observations {sorted(missing)}"
+        )
 
     verify(1)
     for ch in ends:
