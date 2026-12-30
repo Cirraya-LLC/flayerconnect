@@ -46,7 +46,7 @@ public:
         : socket_(io), local_(udp_endpoint(link.bind)), peer_(udp_endpoint(link.peer)),
           receiver_(std::move(receiver)),
           pool_id_((config.ip_pool || !link.device.empty()) ? link.path.id : 0),
-          device_(link.device) {
+          device_(link.device), overlay_(config.ip_policy.has_value()) {
         if (config.punches.contains(link.path.id) || !config.access_key.empty())
             punch_ = std::make_unique<PunchClient>(socket_, receiver_, config, link);
         if (pool_id_)
@@ -156,27 +156,33 @@ public:
     }
 
 private:
+    void dispatch(std::size_t size) {
+        const auto packet = std::span(buffer_).first(size);
+        if (punch_ && from_ == peer_)
+            punch_->receive(packet);
+        else if (size <= max_wire(Protocol::udp) && punch_ && punch_->peer() == from_) {
+            if (receiver_.incoming(packet) == Reception::authenticated)
+                punch_->authenticated();
+        } else if (size <= max_wire(Protocol::udp) && !punch_ && from_ == peer_)
+            receiver_.incoming(packet);
+    }
+
     void receive() {
-        // Check the current tuple on completion. An old relay's packet can
-        // already be queued when the operator replaces its address.
+        // Keep the buffer exclusively until the callback yields. A policy
+        // change during dispatch can close the socket or replace its address.
         receiving_ = true;
         socket_.async_receive_from(
             asio::buffer(buffer_), from_,
             [this, generation = generation_](Error ec, std::size_t size) {
-                receiving_ = false;
-                if (!ec && enabled_ && generation == generation_) {
-                    const auto packet = std::span(buffer_).first(size);
-                    if (punch_ && from_ == peer_)
-                        punch_->receive(packet);
-                    else if (size <= max_wire(Protocol::udp) && punch_ && punch_->peer() == from_) {
-                        if (receiver_.incoming(packet) == Reception::authenticated)
-                            punch_->authenticated();
-                    } else if (size <= max_wire(Protocol::udp) && !punch_ && from_ == peer_)
-                        receiver_.incoming(packet);
+                const auto budget = overlay_ ? overlay_receive_burst : 1u;
+                for (unsigned i = 0; i < budget && enabled_ && generation == generation_; ++i) {
+                    if (i != 0)
+                        size = socket_.receive_from(asio::buffer(buffer_), from_, 0, ec);
+                    if (ec)
+                        break;
+                    dispatch(size);
                 }
-                // Closing an IP can leave a completion in the event queue.
-                // Only release the receive buffer here, even if a new socket
-                // for the same address was already created.
+                receiving_ = false;
                 if (socket_.is_open())
                     receive();
             });
@@ -186,6 +192,7 @@ private:
     Receiver receiver_;
     PathId pool_id_{};
     std::string device_;
+    const bool overlay_;
     bool enabled_ = true;
     bool receiving_ = false;
     std::uint64_t generation_ = 0;

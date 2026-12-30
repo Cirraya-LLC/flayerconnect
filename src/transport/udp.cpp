@@ -97,10 +97,11 @@ public:
     }
 
     bool inject(std::span<const Byte> bytes) override {
-        if (!ip_ || !peer_v2() || !allowed(*cfg_.ip_policy) || !has_budget(*cfg_.ip_policy) ||
-            !any_live(cfg_.ip_policy->allowed) || !accepts(bytes.size()))
+        if (!cfg_.ip_policy || !peer_v2() || !allowed(*cfg_.ip_policy) ||
+            !has_budget(*cfg_.ip_policy) || !any_live(cfg_.ip_policy->allowed) ||
+            !accepts(bytes.size()))
             return false;
-        auto& f = ip_flow(ip_stream(true), *cfg_.ip_policy);
+        auto& f = *ip_flow(ip_stream(true), *cfg_.ip_policy);
         f.last = Clock::now();
         f.route.observe(bytes.size(), f.last);
         select(f.route, f.last);
@@ -135,17 +136,17 @@ private:
     // own receipt bitmap. Feedback follows the sender's mask intersected with
     // the receiver's local grant. It cannot enlarge either host's path set.
     std::uint64_t ip_stream(bool outbound) const { return entry() == outbound ? 1 : 2; }
-    DatagramFlow& ip_flow(std::uint64_t id, const Policy& policy) {
+    const Ptr& ip_flow(std::uint64_t id, const Policy& policy) {
         if (auto it = flows_.find(id); it != flows_.end()) {
+            if (it->second->route.policy == policy)
+                return it->second;
             auto prior = it->second;
-            if (prior->route.policy == policy)
-                return *prior;
             close(*prior);
         }
         auto f = std::make_shared<DatagramFlow>(io_);
         f->route = {id, policy};
         opened(0);
-        return *flows_.emplace(id, std::move(f)).first->second;
+        return flows_.emplace(id, std::move(f)).first->second;
     }
     void report_flows() const override {
         backends_.report();
@@ -757,11 +758,12 @@ private:
     }
 
     void receive(Frame message, PathId path) override {
-        if (ip_ && (!peer_v2() || message.flow != ip_stream(message.kind == Kind::receipt) ||
-                    message.kind == Kind::datagram_receipt || !has_budget(message.policy) ||
-                    !(bit(path) & cfg_.ip_policy->allowed) ||
-                    (message.kind == Kind::fragment &&
-                     DatagramFragment::read(message.body).total > 1500))) {
+        if (cfg_.ip_policy &&
+            (!peer_v2() || message.flow != ip_stream(message.kind == Kind::receipt) ||
+             message.kind == Kind::datagram_receipt || !has_budget(message.policy) ||
+             !(bit(path) & cfg_.ip_policy->allowed) ||
+             (message.kind == Kind::fragment &&
+              DatagramFragment::read(message.body).total > 1500))) {
             ++rejected_;
             return;
         }
@@ -805,10 +807,11 @@ private:
     }
 
     void deliver(const Frame& message, Arrival arrival, const UdpBinding* expected) {
+        Ptr f;
         if (ip_)
-            ip_flow(message.flow, message.policy);
-        auto it = flows_.find(message.flow);
-        Ptr f = it != flows_.end() ? it->second : nullptr;
+            f = ip_flow(message.flow, message.policy);
+        else if (const auto it = flows_.find(message.flow); it != flows_.end())
+            f = it->second;
         if (f && f->route.policy != message.policy) {
             ++rejected_;
             return;

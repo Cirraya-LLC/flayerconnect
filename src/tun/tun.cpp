@@ -82,10 +82,14 @@ public:
                                        if (error)
                                            throw std::system_error(error, "wait for TUN packet");
                                        self->read();
-                                       self->listen();
+                                       if (!self->stopped_)
+                                           self->listen();
                                    }
                                });
     }
+
+    // A receive callback may destroy the interface in the middle of a burst.
+    void stop() noexcept { stopped_ = true; }
 
     bool send(Packet packet) {
         if (packet.empty() || packet.size() > mtu_)
@@ -124,12 +128,18 @@ private:
                 throw std::runtime_error("TUN adapter disconnected");
         }
 #endif
+        for (unsigned i = 0; i < overlay_receive_burst && !stopped_; ++i)
+            if (!read_one(fd))
+                break;
+    }
+
+    bool read_one(int fd) {
         // Leave one byte beyond the maximum legal datagram to detect truncation.
         const auto n = adapter_ ? ::recv(fd, input_.data(), input_.size(), MSG_DONTWAIT)
                                 : ::read(fd, input_.data(), input_.size());
         if (n < 0) {
             if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)
-                return;
+                return false;
             failed("read TUN packet");
         }
         if (!n && !adapter_)
@@ -139,17 +149,18 @@ private:
         if (!adapter_) {
             std::uint32_t family{};
             if (packet.size() <= sizeof(family))
-                return;
+                return true;
             std::memcpy(&family, packet.data(), sizeof(family));
             packet = packet.subspan(sizeof(family));
             const auto version = packet.front() >> 4;
             if (!((version == 4 && ntohl(family) == AF_INET) ||
                   (version == 6 && ntohl(family) == AF_INET6)))
-                return;
+                return true;
         }
 #endif
         if (!packet.empty() && packet.size() <= mtu_)
             receive_(packet);
+        return true;
     }
 
     asio::posix::stream_descriptor descriptor_;
@@ -158,6 +169,7 @@ private:
     std::optional<Fd> adapter_socket_;
 #endif
     bool adapter_;
+    bool stopped_{};
     unsigned mtu_;
     Receive receive_;
     std::array<Byte, 1500 + sizeof(std::uint32_t) + 1> input_{};
@@ -174,6 +186,7 @@ public:
             exit_rules_.install(index_, settings);
 #endif
     }
+    ~Interface() override { channel_->stop(); }
     std::string_view name() const override { return name_; }
     bool write(Packet packet) override { return channel_->send(packet); }
     void add_peers(const std::vector<Address>& peers) override {

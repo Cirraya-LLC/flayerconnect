@@ -304,7 +304,7 @@ private:
     std::shared_ptr<Resolver> resolver_;
     std::shared_ptr<UdpListener> udp_;
     std::shared_ptr<TcpListener> tcp_;
-    std::array<std::weak_ptr<Client>, 32> clients_{};
+    std::array<std::weak_ptr<Client>, max_dns_clients> clients_{};
 };
 } // namespace
 

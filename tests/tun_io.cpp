@@ -198,7 +198,7 @@ void packets() {
     const Bytes ipv4(20, 0x45), ipv6(1280, 0x60);
     pair.inject(ipv4);
     pair.inject(ipv6);
-    require(loop.run_one_for(1s) && loop.run_one_for(1s), "timed out waiting for packets");
+    require(loop.run_one_for(1s), "timed out waiting for packet burst");
     require(received == std::vector<Bytes>{ipv4, ipv6}, "packet framing or order changed");
     require(tun->write(ipv6) && pair.take() == ipv6, "IPv6 write changed");
     require(tun->write(ipv4) && pair.take() == ipv4, "IPv4 write changed");
@@ -221,13 +221,32 @@ void packets() {
     require(::fcntl(pair.fd[0], F_GETFL) == flags, "adapter took ownership of caller's fd");
 }
 
+void bounded_reads() {
+    Pair pair;
+    Loop loop;
+    unsigned delivered = 0;
+    auto tun = open_tun(loop, {}, pair.fd[0], [&](Packet packet) {
+        require(packet.back() == delivered, "burst reordered");
+        ++delivered;
+    });
+    for (Byte sequence = 0; sequence < 10; ++sequence)
+        pair.inject(Bytes{0x45, sequence});
+    require(loop.run_one_for(1s) && delivered > 1 && delivered < 10,
+            "burst did not yield to other callbacks");
+    require(loop.run_one_for(1s) && delivered == 10, "burst tail stalled");
+}
+
 void backpressure() {
     Pair pair;
     Loop loop;
     TunSettings settings;
     settings.mtu = 1500;
     std::unique_ptr<Tun> tun;
-    tun = open_tun(loop, settings, pair.fd[0], [&](Packet) { tun.reset(); });
+    unsigned delivered = 0;
+    tun = open_tun(loop, settings, pair.fd[0], [&](Packet) {
+        ++delivered;
+        tun.reset();
+    });
     // Closing the caller's fd must not cancel the driver's independent copy.
     require(::close(pair.fd[0]) == 0, "close caller's fd");
     pair.fd[0] = -1;
@@ -242,8 +261,9 @@ void backpressure() {
     const Bytes next(20, 0x45);
     require(tun->write(next) && pair.take() == next, "stale queued write after backpressure");
     pair.inject(packet);
+    pair.inject(next);
     loop.run_for(1s);
-    require(!tun && loop.stopped(), "destruction inside callback leaked a read");
+    require(!tun && loop.stopped() && delivered == 1, "destruction inside callback leaked a read");
 }
 } // namespace
 
@@ -253,6 +273,7 @@ int main() {
         route_updates();
         subnet_routes();
         packets();
+        bounded_reads();
         backpressure();
     } catch (const std::exception& e) {
         std::cerr << "tun_io: " << e.what() << '\n';

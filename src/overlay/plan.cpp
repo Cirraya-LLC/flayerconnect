@@ -74,7 +74,7 @@ void add_link(Plan& plan, bool primary, const std::vector<std::string>& args) {
     if (!overlay_node_name(name))
         throw Error("node names require 1..40 letters, digits, underscores or hyphens");
     auto& node = plan.nodes[name];
-    if (plan.nodes.size() > 32)
+    if (plan.nodes.size() > max_network_nodes)
         throw Error("a network supports at most 32 nodes");
     if (primary && args.size() == 3)
         node.slot = number(args[2], 1, 254);
@@ -310,7 +310,8 @@ Config managed_overlay(ManagedLease lease, std::string_view body) {
             continue;
         }
         if (!network->grants.empty() || !(fields >> key) || directive != "node" ||
-            !overlay_node_name(name) || !keys.emplace(name, key).second || keys.size() > 32)
+            !overlay_node_name(name) || !keys.emplace(name, key).second ||
+            keys.size() > max_network_nodes)
             throw Error("invalid membership node");
         if (key != "revoked") {
             parse_device_peer(key);

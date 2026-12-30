@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <iomanip>
 #include <iostream>
+#include <set>
 
 namespace flayer {
 namespace {
@@ -84,6 +85,10 @@ void descriptors(Report& out, const Config* cfg) {
         // Lower bounds. A TCP listener stays open alongside the stream it
         // accepts. A dialer only needs the stream when its path is enabled.
         std::size_t fixed = 4, streams = 0; // standard streams and TUN
+        if (cfg->overlay->dns) {
+            fixed += 2; // One UDP and one TCP listener.
+            streams += max_dns_clients;
+        }
         for (const auto& [name, peer] : cfg->overlay->peers) {
             const auto& tunnel = peer.tunnel;
             for (const auto& link : tunnel.links) {
@@ -100,8 +105,9 @@ void descriptors(Report& out, const Config* cfg) {
             return;
         }
         if (limit.rlim_cur < fixed + streams) {
-            out.checks.push_back({"warning", "fd_network_capacity",
-                                  "Raise the open file limit for simultaneous TCP peer paths."});
+            out.checks.push_back(
+                {"warning", "fd_network_capacity",
+                 "Raise the open file limit for concurrent TCP paths and DNS clients."});
             return;
         }
     }
@@ -272,6 +278,58 @@ void addresses(Report& out, const Config* cfg, Mask allowed) {
                               "Required local listener and source addresses passed inspection."});
 }
 
+void network_checks(Report& out, const Overlay& network) {
+    std::set<std::string_view> peers;
+    for (const auto& [name, peer] : network.peers)
+        if (validate_config(peer.tunnel))
+            peers.insert(name);
+    if (peers.empty())
+        out.checks.push_back(
+            {"warning", "network_no_peers", "No peer currently has an authorized path."});
+    else
+        out.checks.push_back(
+            {"ok", "network_credentials", "Checked network device keys and route permissions."});
+    if (!native_tun_name(network.interface))
+        out.checks.push_back(
+            {"error", "tun_interface", "Use interface auto or a TUN name for this platform."});
+    out.checks.push_back({"warning", "tun_permissions",
+                          "Native TUN needs OS permission and unused routes. "
+                          "Offline checks do not open an interface or change routes."});
+    if (network.dns)
+        out.checks.push_back({"ok", "network_dns",
+                              "Checked the local DNS configuration. Verify both UDP and TCP "
+                              "listeners after startup."});
+    if (network.routes.empty())
+        return;
+    if (std::ranges::any_of(network.routes, [&](const NetworkRoute& route) {
+            return !route_granted(network, route) || !peers.contains(route.peer);
+        }))
+        out.checks.push_back({"warning", "route_inactive",
+                              "Some requested routes have no current authorization. Compare "
+                              "network show NODE --json on both nodes."});
+    if (network.external_routes)
+        out.checks.push_back({"warning", "external_routes",
+                              "Verify the operator-managed subnet and exit routes separately."});
+    if (std::ranges::any_of(network.routes, &NetworkRoute::exported))
+        out.checks.push_back(
+            {"warning", "gateway_forwarding",
+             "Verify gateway forwarding, firewall rules and return routes or NAT."});
+    if (!network.external_routes &&
+        std::ranges::any_of(network.routes, [](const NetworkRoute& route) {
+            return !route.exported && route.exit();
+        })) {
+#if defined(__linux__)
+        out.checks.push_back({"warning", "exit_source",
+                              "Only applications using the virtual source address select the "
+                              "automatic exit. Check policy rule priority 32000."});
+#else
+        out.checks.push_back({"error", "exit_platform",
+                              "Native exit clients on this platform need external-routes and "
+                              "operator-managed policy routing."});
+#endif
+    }
+}
+
 void inspect(Report& out, const std::filesystem::path& file) {
     std::optional<Config> config;
     if (!file.empty()) {
@@ -314,21 +372,7 @@ void inspect(Report& out, const std::filesystem::path& file) {
             return;
         try {
             if (cfg->overlay) {
-                bool authorized = false;
-                for (const auto& [name, peer] : cfg->overlay->peers)
-                    authorized |= validate_config(peer.tunnel) != 0;
-                if (authorized)
-                    out.checks.push_back({"ok", "network_credentials",
-                                          "Checked network device keys and route permissions."});
-                else
-                    out.checks.push_back({"warning", "network_no_peers",
-                                          "No peer currently has an authorized path."});
-                if (!native_tun_name(cfg->overlay->interface))
-                    out.checks.push_back({"error", "tun_interface",
-                                          "Use interface auto or a TUN name for this platform."});
-                out.checks.push_back({"warning", "tun_permissions",
-                                      "Native TUN needs OS permission and unused host routes. "
-                                      "Offline checks do not open an interface or change routes."});
+                network_checks(out, *cfg->overlay);
             } else {
                 allowed = validate_config(*cfg);
                 if (cfg->ip_policy)

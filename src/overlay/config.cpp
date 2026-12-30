@@ -160,7 +160,7 @@ Config read_overlay(std::istream& input, const std::filesystem::path& root, std:
             } else if (key == "peer") {
                 if (!overlay_node_name(arg) || !(row >> ips >> file) || file != arg + ".conf")
                     throw Error("expected peer NAME IP[,IP] NAME.conf");
-                if (network->peers.size() >= 31 || network->peers.contains(arg))
+                if (network->peers.size() >= max_network_nodes - 1 || network->peers.contains(arg))
                     throw Error("expected at most 31 distinct peers");
                 auto& peer = network->peers[arg];
                 const auto comma = ips.find(',');

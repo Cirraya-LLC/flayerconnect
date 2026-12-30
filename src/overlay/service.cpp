@@ -91,7 +91,7 @@ public:
 
         // Never carry queued retransmissions or partial IP datagrams across
         // a grant boundary. Other peers keep their queues and sessions.
-        std::array<bool, 32> changed{};
+        std::array<bool, max_network_nodes> changed{};
         for (const auto& route : network_->routes)
             if (route_granted(*network_, route) != route_granted(*next, route))
                 changed[tunnels_.at(route.peer).id] = true;
@@ -234,7 +234,7 @@ private:
     std::shared_ptr<const Overlay> network_;
     NetworkLookup lookup_;
     std::map<std::string, ActivePeer> tunnels_;
-    std::array<DatagramTunnel*, 32> slots_{};
+    std::array<DatagramTunnel*, max_network_nodes> slots_{};
     std::unique_ptr<NetworkDnsDirectory> directory_;
     std::unique_ptr<NetworkDns> dns_;
     std::unique_ptr<Tun> tun_;

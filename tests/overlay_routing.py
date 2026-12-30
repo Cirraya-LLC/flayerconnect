@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 from integration import check
+from overlay_tools import path_snapshot
 
 from overlay import active, bundle, deliver, packet, quiet, replace, start
 
@@ -93,6 +94,57 @@ def invalid_inputs():
         for line in ("exit b both", "export b fd12::/64"):
             configure(root, "a", line)
             run("check", root / "a", ok=False)
+
+
+def link_policy(binary):
+    """Exercise the local plan end to end without editing generated peer files."""
+    with bundle(binary, dual_path=True) as root, contextlib.ExitStack() as stack:
+        meter = root / "a" / "main.quota"
+        run("quota", "create", meter, "1MB", "--day", "0")
+        configure(
+            root,
+            "a",
+            """cost b 1 7
+weight b 1 3
+capacity b 1 8000
+limit b 1 5000000
+quota b 1 main.quota
+domain b 1 wired
+standby b 2
+""",
+        )
+        configure(root, "b", "standby a 2\n")
+        nodes, fds = start(stack, binary, root, "ab")
+        active(nodes, 3)
+
+        def verify(selected):
+            before = path_snapshot(nodes["a"])
+            check(
+                before[1]["cost"] == "7"
+                and before[1]["weight"] == "3"
+                and before[1]["capacity_kbps"] == "8000"
+                and before[2]["standby"] == "1",
+                "local path settings not applied",
+            )
+            check(int(before[1]["paused"]) == int(selected == 2), "wrong quota state")
+            deliver(fds, "a", "b", 1500, v6=True)
+            deliver(fds, "b", "a", 1500)
+            quiet(fds)
+            after = path_snapshot(nodes["a"])
+            used = {
+                i
+                for i, row in after.items()
+                if int(row["tx_payload_bytes"]) > int(before[i]["tx_payload_bytes"])
+            }
+            check(used == {selected}, f"expected path {selected}, got {used}")
+
+        verify(1)
+        run("quota", "update", meter, "--used", "1MB")
+        active(nodes, 2)
+        verify(2)
+        run("quota", "update", meter, "--used", "0")
+        active(nodes, 3)
+        verify(1)
 
 
 def routing(binary, transport):
@@ -199,6 +251,7 @@ external-routes
 
 if __name__ == "__main__":
     invalid_inputs()
+    link_policy(BINARY)
     for kind in ("tcp", "udp"):
         routing(BINARY, kind)
     print("IPv4/IPv6 overlay route selection and gateway authorization passed")

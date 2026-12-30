@@ -9,6 +9,8 @@
 #include <unordered_map>
 
 namespace flayer {
+inline constexpr std::size_t max_dns_clients = 32;
+
 struct NetworkDnsSettings {
     Endpoint listen;
     std::string zone = "flayer.internal";

@@ -8,6 +8,7 @@
 #include <cerrno>
 #include <sstream>
 #include <stdexcept>
+#include <utility>
 
 namespace flayer {
 namespace {
@@ -76,7 +77,6 @@ LocalPlan read_network_local(const std::filesystem::path& root) {
 
 void apply_network_local(Overlay& network, const std::filesystem::path& root, LocalPlan text) {
     if (text) {
-        network.local_plan = text;
         LocalLinks links;
         std::istringstream lines(*text);
         std::size_t line_no = 0;
@@ -98,6 +98,7 @@ void apply_network_local(Overlay& network, const std::filesystem::path& root, Lo
         check_network_routes(network, network.routes);
     }
     LocalLinks::check(network);
+    network.local_plan = std::move(text);
 }
 
 void load_network_local(Overlay& network, const std::filesystem::path& root) {

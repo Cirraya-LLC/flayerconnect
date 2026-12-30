@@ -15,6 +15,9 @@ namespace flayer {
 using Tcp = asio::ip::tcp;
 using Udp = asio::ip::udp;
 using Error = std::error_code;
+// Consume only already queued packets. Match TUN reads to UDP reads, reuse
+// each reader's buffer and yield to control events after a small burst.
+inline constexpr unsigned overlay_receive_burst = 8;
 using Loop = asio::io_context;
 inline Tcp::endpoint tcp_endpoint(const Endpoint& ep) {
     return {ep.address, ep.port};

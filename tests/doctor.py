@@ -227,6 +227,31 @@ def test(binary, root):
             and codes["local_addresses"] == "ok",
             "network preflight failed",
         )
+        settings = node / "network.local.conf"
+        settings.touch(mode=0o600)
+        settings.write_text(
+            "dns 127.0.0.1:5303 private-test.internal\n"
+            "external-routes\nexport west 10.71.9.0/24\n"
+        )
+        secrets.extend(["5303", "10.71.9.0"])
+        codes = doctor(node, role="network", limit=24)
+        check(
+            codes["network_dns"] == "ok"
+            and codes["external_routes"] == codes["gateway_forwarding"] == "warning"
+            and codes["fd_network_capacity"] == "warning",
+            "missing gateway diagnosis",
+        )
+        settings.write_text("exit west both\n")
+        if sys.platform == "linux":
+            check(
+                doctor(node, role="network")["exit_source"] == "warning", "exit policy"
+            )
+        else:
+            check(
+                doctor(node, role="network", status=1)["exit_platform"] == "error",
+                "missing external routing requirement",
+            )
+        settings.unlink()
         if sys.platform in ("darwin", "linux"):
             host_file = node / "flayer.local.conf"
             auto = host_file.read_text()

@@ -6,6 +6,8 @@
 #include "routes.hpp"
 
 namespace flayer {
+inline constexpr std::size_t max_network_nodes = 32;
+
 struct OverlayPeer {
     std::vector<Address> addresses;
     Config tunnel;

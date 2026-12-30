@@ -19,6 +19,7 @@ public:
 
 private:
     static constexpr Slot collision = 255;
+    static_assert(max_network_nodes <= collision);
     struct Hosts {
         const std::vector<Address>* addresses{};
         bool matches(const Address&) const;
@@ -36,12 +37,12 @@ private:
     };
     struct Gateways {
         Resources remote;
-        std::array<Resources, 32> local;
+        std::array<Resources, max_network_nodes> local;
     };
     static bool exit_address(const Address&);
     Slot host(const Address&) const;
     std::array<Slot, 256> index_{};
-    std::array<Hosts, 32> hosts_{};
+    std::array<Hosts, max_network_nodes> hosts_{};
     std::unique_ptr<Gateways> gateways_;
 };
 } // namespace flayer
