@@ -152,6 +152,15 @@ def interrupted(binary):
         pending = relay.pending[0]
         pump, run_for, inject = relay.pump, relay.run_for, relay.inject
         spare = backend(stack, lab, lab.extra[0])
+        commands = stack.enter_context(ThreadPoolExecutor(max_workers=1))
+
+        def control(command, *args):
+            # A slow CLI launch or reload can outlast the 60 ms probe
+            # cadence. Keep the relay on this thread while the command runs.
+            job = commands.submit(command, *args)
+            pump(job.done)
+            job.result()
+
         # The relay can read record kinds in authentication-only mode. It
         # forwards the original records without modifying them.
         common = "cipher none\nkey-file test.key\nprobe-ms 60\npath-mtu 576\n"
@@ -212,7 +221,10 @@ def interrupted(binary):
         inject(retired[1:])
         marker(target)
         old = lab.exit.path.read_text()
-        lab.exit.replace_config(old.replace(f":{lab.origin}\n", f":{lab.extra[0]}\n"))
+        control(
+            lab.exit.replace_config,
+            old.replace(f":{lab.origin}\n", f":{lab.extra[0]}\n"),
+        )
         inject(retired)
         marker(spare)
         check(not ready(target), "sent old datagram on a retired mapping")
@@ -236,12 +248,12 @@ def interrupted(binary):
             lab.exit.path.read_text()
             + f"udp-pool 7 health primary backup={LOCAL}:{lab.origin}\n"
         )
-        lab.exit.replace_config(pool)
+        control(lab.exit.replace_config, pool)
         withdrawn = collect(os.urandom(1500))
         inject(withdrawn[:1])
         marker(spare)
         publish("down")
-        lab.exit.replace_config(pool)
+        control(lab.exit.replace_config, pool)
         inject(withdrawn)
         marker(target)
         check(not ready(spare), "old datagram survived a backend withdrawal")
@@ -249,20 +261,15 @@ def interrupted(binary):
         # Exhaust every authorized path mid-datagram. Replenishing the quota
         # must not make its old pieces deliverable again.
         meter = lab.root / "limit.quota"
-        quota("create", meter, "1MB")
-        lab.exit.replace_config(pool + "quota 1 limit.quota\n")
+        control(quota, "create", meter, "1MB")
+        control(lab.exit.replace_config, pool + "quota 1 limit.quota\n")
         suspended = collect(os.urandom(1500))
         inject(suspended[:1])
         marker(target)
         up = lab.exit.log.read_text().count("path-up id=1 ")
-        # Starting the quota CLI must not suspend the relay's probe handling.
-        with ThreadPoolExecutor(max_workers=1) as commands:
-            for used in ("1MB", "0"):
-                update = commands.submit(quota, "update", meter, "--used", used)
-                pump(update.done)
-                update.result()
-                if used == "1MB":
-                    pump(lambda: "quota-paused id=1" in lab.exit.log.read_text())
+        control(quota, "update", meter, "--used", "1MB")
+        pump(lambda: "quota-paused id=1" in lab.exit.log.read_text())
+        control(quota, "update", meter, "--used", "0")
         pump(lambda: lab.exit.log.read_text().count("path-up id=1 ") > up)
         inject(suspended)
         # Replay the old pieces immediately. Only the new marker needs the
