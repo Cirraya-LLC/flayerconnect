@@ -14,7 +14,7 @@ from ipaddress import ip_address
 
 from integration import LOCAL, Child, check
 from mesh import reserve
-from overlay_tools import Node, active, address, bundle, replace, setting
+from overlay_tools import Node, active, address, buffered_pair, bundle, replace, setting
 
 
 def checksum(data):
@@ -45,8 +45,12 @@ def packet(src, dst, size=96, v6=False):
     return head + udp[:6] + struct.pack("!H", checksum(pseudo + udp) or 65535) + body
 
 
-def start_node(stack, binary, directory):
-    link, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
+def start_node(stack, binary, directory, *, buffered=False):
+    link, child = (
+        buffered_pair()
+        if buffered
+        else socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
+    )
     stack.enter_context(link)
     link.settimeout(3)
     with child:
@@ -54,10 +58,12 @@ def start_node(stack, binary, directory):
     return node, link
 
 
-def start(stack, binary, root, names):
+def start(stack, binary, root, names, *, buffered=False):
     nodes, fds = {}, {}
     for name in names:
-        nodes[name], fds[name] = start_node(stack, binary, root / name)
+        nodes[name], fds[name] = start_node(
+            stack, binary, root / name, buffered=buffered
+        )
     for node in nodes.values():
         node.wait("ready")
     return nodes, fds

@@ -4,7 +4,6 @@ import ctypes
 import errno
 import os
 import select
-import socket
 import struct
 import subprocess
 import sys
@@ -65,20 +64,6 @@ def stop_and_measure(process):
             return usage.ru_maxrss if peak is None else peak
         check(time.monotonic() < deadline, "overlay shutdown timed out")
         paced_wait(0.005)
-
-
-def socket_pair():
-    # Darwin's default Unix datagram receive buffer can be only 4 KiB.
-    pair = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
-    try:
-        for sock in pair:
-            for option in (socket.SO_RCVBUF, socket.SO_SNDBUF):
-                sock.setsockopt(socket.SOL_SOCKET, option, 128 * 1024)
-    except BaseException:
-        for sock in pair:
-            sock.close()
-        raise
-    return pair
 
 
 def prefix(source, destination, size, warmup):

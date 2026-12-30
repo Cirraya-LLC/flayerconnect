@@ -27,8 +27,8 @@ from pathlib import Path
 
 from integration import LOCAL, check
 from mesh import reserve
-from overlay_bench_support import cpu_reader, exchange, socket_pair, stop_and_measure
-from overlay_tools import Node, active
+from overlay_bench_support import cpu_reader, exchange, stop_and_measure
+from overlay_tools import Node, active, buffered_pair
 
 NAMES = ("a", "b")
 DIRECTIONS = ("a_to_b", "b_to_a")
@@ -75,7 +75,7 @@ def setup(binary, directory, transport):
 
 def reference_rate(size, args):
     """Exercise the selected sender and verifier over a direct socketpair."""
-    left, right = socket_pair()
+    left, right = buffered_pair()
     with left, right:
         count = min(args.packets, 8192)
         sample = exchange(
@@ -99,7 +99,7 @@ def measure(binary, size, args):
         root = setup(binary, Path(folder), args.transport)
         nodes, links = {}, {}
         for name in NAMES:
-            link, peer = socket_pair()
+            link, peer = buffered_pair()
             links[name] = stack.enter_context(link)
             with peer:
                 node = Node(binary, root / name, tun_fd=peer.fileno())

@@ -14,7 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from control_helpers import control
-from integration import LOCAL, check
+from integration import LOCAL, check, paced_wait
 from overlay_tools import active, path_snapshot, replace
 
 from overlay import deliver, packet, quiet, start
@@ -204,7 +204,9 @@ def streams(binary):
     with control(binary, transport="tcp") as lab, contextlib.ExitStack() as stack:
         gate = StreamGate(stack, lab)
         root, revoke, restore = prepare(lab, "a", gate.sock.getsockname()[1], udp=False)
-        nodes, fds = start(stack, binary, root, "abc")
+        # Fill the stalled TCP sender before its health probes expire. The
+        # simulated TUN must support a burst even on a 4 KiB Darwin socket.
+        nodes, fds = start(stack, binary, root, "abc", buffered=True)
         active(nodes)
         routed(fds, 1280)
         gate.hold.set()
@@ -217,19 +219,31 @@ def streams(binary):
         # Kernels have different send buffer sizes. Stop at the first batch
         # that actually queues user-space records, with a fixed upper bound.
         raw = packet("a", HOST, 1280)
-        for _ in range(32):
-            for _ in range(160):
+        sent = blocked = peak = 0
+        threshold = 64 * 1024
+        deadline = time.monotonic() + 3
+        for batch in range(1, 33):
+            while sent < batch * 160 and time.monotonic() < deadline:
                 try:
                     fds["a"].send(raw)
+                    sent += 1
                 except OSError as error:
-                    # Darwin reports a full UNIX datagram adapter as ENOBUFS.
+                    # ENOBUFS is backpressure on the test adapter, not a send.
                     if error.errno != errno.ENOBUFS:
                         raise
-                    time.sleep(0.001)
-            if queued() >= 65536:
+                    blocked += 1
+                    paced_wait(0.0002)
+            # A fast burst can race the first async write completion. The
+            # backlog must survive a second snapshot with no new test input.
+            pending = queued()
+            if pending >= threshold:
+                peak = max(peak, min(pending, queued()))
+            if peak >= threshold or time.monotonic() >= deadline:
                 break
-        else:
-            raise AssertionError("no TCP backlog on the stalled path")
+        check(
+            peak >= threshold,
+            f"no TCP backlog on stalled path: {sent=} {blocked=} {peak=}",
+        )
 
         apply(lab, root, a, revoke)
         check(queued() == 0, "pending TCP records survived withdrawal")
