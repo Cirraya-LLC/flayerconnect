@@ -18,7 +18,8 @@ import threading
 import time
 from pathlib import Path
 
-from monitor import Node, Problem
+from monitor import Node
+from validation import Problem
 
 LOCAL = "127.0.0.1"
 MODES = {

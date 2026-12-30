@@ -2,19 +2,45 @@
 
 import argparse
 import io
-import ipaddress
 import json
-import math
 import os
 import re
 import stat
 import sys
 
+if __package__:
+    from . import metrics_fields as common
+    from . import metrics_network as network
+else:
+    import metrics_fields as common
+    import metrics_network as network
+
+Invalid = common.Invalid
+MAX_PATHS = common.MAX_PATHS
+fields = common.fields
+key_metrics = common.key_metrics
+network_metrics = network.network_metrics
+
 WINDOW = 16 * 1024 * 1024
 LINE = 16 * 1024
-MAX_PATHS = 32
 MAX_SERVICE = 65535
 MAX_BACKENDS = 8
+DETAIL_TAGS = (
+    "rate",
+    "backend",
+    "udp-backend",
+    "transport",
+    "session_keys",
+    *network.TAGS,
+)
+PREFIXES = (
+    b"ready",
+    b"cipher=",
+    b"snapshot",
+    b"health",
+    b"traffic",
+    b"summary",
+) + tuple(tag.encode("ascii") for tag in DETAIL_TAGS)
 ENDPOINT = (
     "opened delivered duplicates packets duplicated retries unsent early_switches "
     "peer_handoffs cache_evictions idle_probe idle_ticks probe_ms rejected invalid"
@@ -26,9 +52,7 @@ SUMMARY = {
     "relay": "relayed rejected bytes errors batches batch_peak",
     "rendezvous": "registrations active relayed relay_bytes relay_limit relay_exhausted answers rejected",
     "transit": "bytes",
-    "network": (
-        "peers online tx_packets rx_packets tx_bytes rx_bytes dropped invalid_ip unavailable tun_errors"
-    ),
+    "network": network.SUMMARY,
 }
 HEALTH = "id enabled live standby rtt_ms loss available jitter_ms queue_bytes"
 TRAFFIC = (
@@ -39,37 +63,12 @@ TRAFFIC = (
 RATE = "service send_kib_s source_kib_s waits dropped dropped_bytes source_overflow"
 BACKEND = "slot state cooldown_ms pending active connected failures timeouts skipped"
 UDP_BACKEND = "slot eligible active opened withdrawn"
-STATES = {"unknown": 0, "ready": 1, "cooldown": 2, "retry": 3, "probing": 4}
-KEY_STATES = {"static": 0, "pending": 1, "active": 2, "rotating": 3, "revoked": 4}
-FLAGS = {
-    "idle_probe",
-    "relay_exhausted",
-    "enabled",
-    "live",
-    "standby",
-    "available",
-    "exhausted",
-    "quota_blocked",
-    "peer_blocked",
-    "usable",
-    "eligible",
-    "revoked",
-    "restricted",
-    "update_error",
-}
-DECIMALS = {"rtt_ms", "jitter_ms", "loss"}
 GAUGES = (
-    FLAGS
-    | DECIMALS
+    common.FLAGS
+    | common.DECIMALS
+    | network.GAUGES
     | {
         "generation",
-        "revision",
-        "seen",
-        "expires",
-        "peers",
-        "online",
-        "live_mask",
-        "enabled_mask",
         "rekey_seconds",
         "device",
         "maps",
@@ -93,183 +92,6 @@ GAUGES = (
 )
 
 
-class Invalid(Exception):
-    pass
-
-
-def number(key, text):
-    if key == "state":
-        if text not in STATES:
-            raise Invalid
-        return STATES[text]
-    if key in DECIMALS:
-        if len(text) > 32 or not re.fullmatch(
-            r"[0-9]+(?:\.[0-9]+)?(?:e[+-]?[0-9]+)?", text
-        ):
-            raise Invalid
-        value = float(text)
-        if not math.isfinite(value) or (key == "loss" and value > 1):
-            raise Invalid
-        return value
-    if not (0 < len(text) <= 20 and text.isdecimal()):
-        raise Invalid
-    value = int(text)
-    if value >= 2**64 or (key in FLAGS and value > 1):
-        raise Invalid
-    return value
-
-
-def listener_index(text, listeners):
-    # Native forward maps have no service ID. Assign a local ordinal in
-    # snapshot order, keeping both the address and port out of the result.
-    if text not in listeners:
-        host, _, port = text.rpartition(":")
-        brackets = host.startswith("[") and host.endswith("]")
-        if len(host) > 128 or not 1 <= number("port", port) <= 65535:
-            raise Invalid
-        try:
-            address = ipaddress.ip_address(host[1:-1] if brackets else host)
-        except ValueError:
-            raise Invalid from None
-        if (
-            (address.version == 6) != brackets
-            or address.is_unspecified
-            or address.is_multicast
-        ):
-            raise Invalid
-        listeners[text] = len(listeners) + 1
-    return listeners[text]
-
-
-def fields(row, schema, listeners=None, *, optional=()):
-    # Only known numeric fields can leave this process. Never echo a bad row.
-    names = schema.split()
-    values = {}
-    for token in row.split()[1:]:
-        key, _, text = token.partition("=")
-        if listeners is not None and key in ("listen", "service") and key not in names:
-            raise Invalid
-        if key in names or key in optional:
-            if key in values:
-                raise Invalid
-            values[key] = (
-                listener_index(text, listeners)
-                if key == "listen"
-                else number(key, text)
-            )
-    if not all(key in values for key in names):
-        raise Invalid
-    return values
-
-
-def key_metrics(line):
-    # Only these fixed labels and counters are public. Never export identity
-    # material, paths on disk or arbitrary text from process output.
-    labels = {}
-    for token in line.split()[1:]:
-        name, _, text = token.partition("=")
-        if name in ("mode", "state"):
-            if name in labels:
-                raise Invalid
-            labels[name] = text
-    state = labels.get("state")
-    if state not in KEY_STATES or labels.get("mode") != (
-        "psk" if state == "static" else "device"
-    ):
-        raise Invalid
-    required = "generation rotations"
-    if state != "static":
-        required += " expirations handshake_retries handshake_failures"
-        if state != "revoked":
-            required += " rekey_seconds"
-    counters = fields(line, required)
-    generation = counters["generation"]
-    if (
-        (state == "static" and generation)
-        or (state in ("active", "rotating") and not generation)
-        or counters["rotations"] > max(0, generation - 1)
-        or not 5 <= counters.get("rekey_seconds", 5) <= 86400
-    ):
-        raise Invalid
-    return {**labels, **counters}
-
-
-def network_metrics(report, details):
-    # Peer aliases and paths are private. Slot numbers follow the sorted
-    # snapshot order and are meaningful only within the current node.
-    summary = report["summary"]
-    if summary["peers"] > 31 or summary["dropped"] != sum(
-        summary[key] for key in ("invalid_ip", "unavailable", "tun_errors")
-    ):
-        raise Invalid
-    peers, names = [], set()
-    details.seek(0)
-    for raw in details:
-        if raw.startswith(b"membership "):
-            if peers or "membership" in report:
-                raise Invalid
-            values = fields(
-                raw.decode("ascii", errors="replace"),
-                "revision seen expires active revoked restricted update_error",
-            )
-            if (
-                not 1 <= values["revision"] <= values["seen"]
-                or not values["expires"]
-                or values["active"] > 1
-                or (values["revoked"] and values["active"])
-            ):
-                raise Invalid
-            report["membership"] = values
-            continue
-        if not raw.startswith(b"network_peer ") or len(peers) >= summary["peers"]:
-            raise Invalid
-        line = raw.decode("ascii", errors="replace")
-        keys = key_metrics(line)
-        if keys.pop("mode") != "device":
-            raise Invalid
-        values = fields(line, "online duplicates rejected invalid retries")
-        labels = {}
-        for token in line.split()[1:]:
-            name, _, value = token.partition("=")
-            if name in ("peer", "enabled", "live"):
-                if name in labels:
-                    raise Invalid
-                labels[name] = value
-        name = labels.get("peer", "")
-        live = number("mask", labels.get("live", ""))
-        enabled = number("mask", labels.get("enabled", ""))
-        if (
-            not re.fullmatch(r"[A-Za-z0-9_-]{1,40}", name)
-            or name.lower() in names
-            or enabled >= 2**MAX_PATHS
-            or live & ~enabled
-            or values["online"] > 1
-            or (
-                values["online"]
-                and (not live or keys["state"] not in ("active", "rotating"))
-            )
-            or (keys["state"] == "revoked" and enabled)
-        ):
-            raise Invalid
-        names.add(name.lower())
-        peers.append(
-            dict(
-                peer_index=len(peers) + 1,
-                live_mask=live,
-                enabled_mask=enabled,
-                **values,
-                **keys,
-            )
-        )
-    if not peers and "membership" not in report:
-        raise Invalid
-    if len(peers) != summary["peers"] or summary["online"] != sum(
-        p["online"] for p in peers
-    ):
-        raise Invalid
-    report["peers"] = peers
-
-
 def service_metrics(report, details):
     role = report["role"]
     direct = role == "forward"
@@ -279,7 +101,7 @@ def service_metrics(report, details):
     details.seek(0)
     for raw in details:
         line = raw.decode("ascii", errors="replace")
-        if line.startswith(("network_peer ", "membership ")):
+        if line.partition(" ")[0] in network.TAGS:
             raise Invalid
         if line.startswith("session_keys "):
             if role not in ("entry", "exit") or "session_keys" in report:
@@ -344,7 +166,8 @@ def service_metrics(report, details):
                 raise Invalid
         elif (
             backend["cooldown_ms"] > 600000
-            or bool(backend["cooldown_ms"]) != (backend["state"] == STATES["cooldown"])
+            or bool(backend["cooldown_ms"])
+            != (backend["state"] == common.STATES["cooldown"])
             or backend["timeouts"] > backend["failures"]
             or backend["active"] > backend["connected"]
             or backend["pending"] + backend["active"] > (65535 if direct else 128)
@@ -444,23 +267,7 @@ def read_report(stream, size=None):
         if raw.find(b"snapshot version=", 1) >= 0:
             latest = header = None
             continue
-        if not raw.startswith(
-            (
-                b"ready",
-                b"cipher=",
-                b"snapshot",
-                b"health",
-                b"traffic",
-                b"transport ",
-                b"session_keys ",
-                b"network_peer ",
-                b"membership ",
-                b"summary",
-                b"backend",
-                b"udp-backend",
-                b"rate",
-            )
-        ):
+        if not raw.startswith(PREFIXES):
             continue
         line = raw.rstrip(b"\r\n").decode("ascii", errors="replace")
         tag = line.partition(" ")[0]
@@ -473,16 +280,8 @@ def read_report(stream, size=None):
                 if len(rows) >= 2 * MAX_PATHS:
                     raise Invalid
                 rows.append(line)
-            elif tag in (
-                "rate",
-                "backend",
-                "udp-backend",
-                "transport",
-                "session_keys",
-                "network_peer",
-                "membership",
-            ):
-                # Retain at most the input window as bytes. Parse service rows
+            elif tag in DETAIL_TAGS:
+                # Retain at most the input window as bytes. Parse detail rows
                 # only for the final committed report, never for a torn tail.
                 details.write(raw)
             elif tag == "summary":
@@ -512,29 +311,20 @@ def load(path):
 
 def prometheus(report):
     label_names = {
+        "peer_index": "peer_index",
         "id": "path_id",
         "service": "service_id",
         "listener_index": "listener_index",
-        "peer_index": "peer_index",
         "slot": "slot",
     }
     keys = report.get("session_keys", {}).copy()
     if keys:
         keys["device"] = int(keys.pop("mode") == "device")
-        keys["state"] = KEY_STATES[keys["state"]]
-    peers = [
-        {
-            **peer,
-            "state": KEY_STATES[peer["state"]],
-            "rekey_seconds": peer.get("rekey_seconds", 0),
-        }
-        for peer in report.get("peers", [])
-    ]
+        keys["state"] = common.KEY_STATES[keys["state"]]
     for prefix, rows in (
         ("", [report["summary"]]),
         ("session_keys_", [keys] if keys else []),
-        ("network_peer_", peers),
-        ("membership_", [report["membership"]] if "membership" in report else []),
+        *network.prometheus_rows(report),
         ("transport_", [report["transport"]] if "transport" in report else []),
         ("path_", report["paths"]),
         ("backend_", report.get("backends")),

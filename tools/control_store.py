@@ -11,16 +11,11 @@ import time
 from contextlib import closing, contextmanager
 
 import control_policy
+import control_routes
 from control_common import check_name, parse_url, sign_roster, valid_key
 from service import private_info, publish, read_private
 
 DB = "control.sqlite3"
-NETWORKS = tuple(
-    map(
-        ipaddress.ip_network,
-        ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "fc00::/7"),
-    )
-)
 SCHEMA = """
 CREATE TABLE controller (settings TEXT NOT NULL, revision INTEGER NOT NULL);
 CREATE TABLE devices (
@@ -60,9 +55,7 @@ def pools(v4, v6):
             or subnet.num_addresses < 4
             or "%" in cidr
             or not re.fullmatch(r"[^/]+/[0-9]+", cidr)
-            or not any(
-                subnet.subnet_of(p) for p in NETWORKS if p.version == subnet.version
-            )
+            or not control_routes.private_network(subnet)
         ):
             raise ValueError(
                 "expected an IPv4 private or shared pool, or IPv6 ULA pool"
@@ -148,6 +141,7 @@ def initialize(root, settings):
     with closing(sqlite3.connect(root / DB)) as db, db:
         db.executescript(SCHEMA)
         db.execute("INSERT INTO controller VALUES (?, 1)", (json.dumps(settings),))
+        control_routes.migrate(db, write=True)
 
 
 @contextmanager
@@ -164,7 +158,7 @@ def transaction(root, *, write=True):
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA trusted_schema = OFF")
         db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
-        yield Registry(root, db)
+        yield Registry(root, db, write)
 
 
 def digest(token):
@@ -182,12 +176,13 @@ def authenticate(value, expected):
 
 
 class Registry:
-    def __init__(self, root, db):
+    def __init__(self, root, db, write):
         self.root = root
         self.db = db
         settings, self.revision = db.execute("SELECT * FROM controller").fetchone()
         self.settings = json.loads(settings)
         self.networks = pools(self.settings["ipv4"], self.settings["ipv6"])
+        self.route_schema = control_routes.migrate(db, write)
         self.now = int(time.time())
 
     def log(self, action, name, detail="", *, changed=True):
@@ -210,6 +205,16 @@ class Registry:
         if row is None or (states and row["status"] not in states):
             raise ValueError("unknown device or wrong state for this operation")
         return row
+
+    def underlay(self):
+        rows = self.db.execute(
+            """SELECT links FROM devices WHERE published=1 OR status='pending'
+               OR (status='invited' AND until_time>?)""",
+            (self.now,),
+        )
+        for (links,) in rows:
+            for address in links.split():
+                yield endpoint(address)[0]
 
     def invite(self, args):
         name = check_name(args.name)
@@ -259,6 +264,7 @@ class Registry:
         check_topology(
             nodes, self.networks, self.settings["transport"], self.settings["url"]
         )
+        control_routes.check_links(self.db, links)
         token = secrets.token_hex(32)
         self.db.execute(
             """INSERT OR REPLACE INTO devices
@@ -575,17 +581,23 @@ class Registry:
                 f"settings {s['ipv4'] or '-'} {s['ipv6'] or '-'} {s['mtu']} {s['transport']} {d['mode']}"
             )
             access = self.access()
+            allowed_peers = set()
             rows = self.db.execute(
                 "SELECT * FROM devices WHERE published=1 ORDER BY name"
             )
             for peer in rows:
-                pin = (
-                    peer["public"]
-                    if peer["name"] == d["name"]
-                    or access.allowed(d["name"], peer["name"])
-                    else "revoked"
-                )
+                if peer["name"] == d["name"]:
+                    pin = peer["public"]
+                elif access.allowed(d["name"], peer["name"]):
+                    pin = peer["public"]
+                    allowed_peers.add(peer["name"])
+                else:
+                    pin = "revoked"
                 lines.append(
                     f"node {peer['name']} {peer['slot']} {pin} {peer['links']}"
+                )
+            if allowed_peers and self.route_schema:
+                lines.extend(
+                    control_routes.assignments(self.db, d["name"], allowed_peers)
                 )
         return "\n".join(lines) + "\n"

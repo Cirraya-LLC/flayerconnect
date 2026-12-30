@@ -18,6 +18,7 @@ from pathlib import Path
 from socketserver import TCPServer
 
 import control_policy
+import control_routes
 from control_common import (
     MAX_RESPONSE,
     MODES,
@@ -108,6 +109,7 @@ def arguments(argv):
         "--apply", action="store_true", help="commit the proposed policy"
     )
     policy.add_argument("--json", action="store_true")
+    control_routes.arguments(command)
     for name, help_text in (
         ("list", "list reserved slots"),
         ("show", "inspect effective peers"),
@@ -202,6 +204,9 @@ def report(result, as_json):
         print(json.dumps(result, indent=2, sort_keys=True))
         return
     print(f"revision={result['revision']} organization={result['organization']}")
+    if "routes" in result or "gateway" in result:
+        control_routes.report(result)
+        return
     if "allowed" in result:
         verdict = "allow" if result["allowed"] else "deny"
         print(
@@ -452,6 +457,11 @@ def main(binary, argv):
                 )
                 with transaction(root, write=args.apply) as registry:
                     result = registry.policy(draft, args.apply)
+                report(result, args.json)
+                return 0
+            if args.command in ("route", "routes"):
+                with transaction(root, write=args.command == "route") as registry:
+                    result = control_routes.manage(registry, args)
                 report(result, args.json)
                 return 0
             if args.command in ("list", "show", "events", "access"):

@@ -449,14 +449,20 @@ void PunchClient::set_server(const Udp::endpoint& server) {
     if (!access_ || server == server_)
         return;
     server_ = server;
-    stage_ = Stage::idle;
-    peer_.reset();
-    next_ = {};
+    forget_route();
     if (server.port() <= id_)
         return;
     ingress_key(access_->bytes,
                 {server.address(), static_cast<unsigned short>(server.port() - id_)}, key_.bytes);
     sent_.set(random_epoch(), key_);
+}
+
+void PunchClient::forget_route() {
+    // Abandon any in-flight confirmation as well as the learned tuple.
+    // Keep the relay replay windows across suspension and reauthorization.
+    stage_ = Stage::idle;
+    peer_.reset();
+    next_ = {};
 }
 
 void PunchClient::send(bool proof) {
@@ -564,7 +570,8 @@ void PunchClient::receive(std::span<const Byte> packet) {
         } else {
             if (m->action != Action::answer || !m->endpoint || *m->endpoint == server_ ||
                 *m->endpoint == socket_.local_endpoint() ||
-                !scope_->matches(m->endpoint->address()))
+                !scope_->matches(m->endpoint->address()) ||
+                !receiver_.allow_candidate(m->endpoint->address()))
                 return;
             changed = peer_ != m->endpoint;
             peer_ = m->endpoint;

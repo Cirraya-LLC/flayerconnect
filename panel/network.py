@@ -4,7 +4,7 @@ import re
 import subprocess
 import time
 
-from monitor import Problem
+from validation import Problem
 
 FIELDS = (
     "index",

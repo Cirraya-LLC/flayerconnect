@@ -2,6 +2,7 @@
 #include "device.hpp"
 #include "doctor.hpp"
 #include "overlay.hpp"
+#include "overlay/local.hpp"
 #include "overlay_plan.hpp"
 #include "permit.hpp"
 
@@ -276,6 +277,14 @@ Config load_membership(const fs::path& root, bool active_only) {
         throw Error("no approved membership, run flayer sync");
     if (active_only && !cfg.overlay->membership().active())
         throw Error("membership expired or revoked");
+    if (active_only) {
+        auto plan = read_network_local(root);
+        if (plan) {
+            auto network = std::make_shared<Overlay>(*cfg.overlay);
+            apply_network_local(*network, root, std::move(plan));
+            cfg.overlay = std::move(network);
+        }
+    }
     return cfg;
 #endif
 }

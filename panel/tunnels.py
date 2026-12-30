@@ -10,8 +10,9 @@ import tempfile
 
 import service_rows
 from budget import FILENAME
-from monitor import PATH_HINTS, Problem, number, path_hints, rows
+from node_config import PATH_HINTS, path_hints, rows
 from sessions import endpoint, session_name
+from validation import Problem, number
 
 DEFAULT_CIPHER = "xchacha20-poly1305"
 CIPHERS = {

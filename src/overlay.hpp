@@ -2,6 +2,8 @@
 
 #include "config.hpp"
 #include "managed.hpp"
+#include "overlay/routes.hpp"
+#include "overlay_dns.hpp"
 
 namespace flayer {
 struct OverlayPeer {
@@ -14,6 +16,14 @@ struct Overlay {
     unsigned mtu = 1280;
     std::vector<Address> local;
     std::map<std::string, OverlayPeer> peers;
+    // Local intent and signed authority are separate. A controller cannot
+    // install kernel routes, start listeners or enable a gateway remotely.
+    NetworkRoutes routes, grants;
+    std::optional<NetworkDnsSettings> dns;
+    bool external_routes{};
+    // Retain the verified local input so membership renewals cannot start
+    // using partially edited routes or DNS settings on disk.
+    std::shared_ptr<const std::string> local_plan;
     std::optional<ManagedLease> managed;
     const ManagedLease& membership() const;
 };

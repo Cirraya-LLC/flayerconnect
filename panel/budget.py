@@ -5,7 +5,7 @@ import secrets
 import socket
 import subprocess
 
-from monitor import Problem, number
+from validation import Problem, number
 
 FILENAME = re.compile(r"[A-Za-z0-9_-]{1,40}\.quota")
 SERVERS = ("relay", "transit", "rendezvous")

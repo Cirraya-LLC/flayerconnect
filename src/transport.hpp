@@ -53,6 +53,7 @@ struct Receiver {
     std::function<bool(std::size_t)> control_room;
     std::function<bool(std::size_t, std::size_t)> control_bytes;
     std::function<void(std::size_t)> control_refund;
+    std::function<bool(const Address&)> allow_candidate;
 };
 
 class Transport {
@@ -71,6 +72,8 @@ public:
     virtual Rebind prepare_local(const Endpoint&, bool active) = 0;
     virtual void maintain(Time) {}
     virtual void lost_probes() {}
+    virtual void refresh_underlay() {}
+    virtual void discard_queued() {}
     virtual void enable(bool) {}
 };
 std::unique_ptr<Transport> connect_link(Loop&, const Config&, const Link&, Receiver);
@@ -92,10 +95,10 @@ public:
     Relay(const Config& config, std::shared_ptr<Quotas> shared)
         : quotas_(shared ? std::move(shared) : std::make_shared<Quotas>(config.quotas)),
           protocol_(config.protocol), listen_(config.listen), left_(config.left),
-          right_(config.right) {}
+          right_(config.right), target_source_(config.target_source) {}
     void reconfigure(Config&& next) override {
         if (next.role != Role::relay || protocol_ != next.protocol || listen_ != next.listen ||
-            left_ != next.left || right_ != next.right)
+            left_ != next.left || right_ != next.right || target_source_ != next.target_source)
             throw std::runtime_error("relay addresses and protocol require a restart");
         Quotas checked(next.quotas);
         prepare_quotas(next);
@@ -112,6 +115,7 @@ protected:
 private:
     Protocol protocol_;
     Endpoint listen_, left_, right_;
+    std::optional<Address> target_source_;
 };
 
 class Tunnel : public Service {

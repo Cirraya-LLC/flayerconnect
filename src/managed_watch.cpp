@@ -1,4 +1,7 @@
 #include "managed_watch.hpp"
+#include "overlay/local.hpp"
+
+#include <algorithm>
 
 #include <sys/stat.h>
 
@@ -71,6 +74,19 @@ void ManagedWatch::restrict_pins(const Overlay& next) {
             limited = std::make_shared<Overlay>(*current_);
         limited->peers.at(name).tunnel.peer_key = "revoked";
     }
+    // A lost subnet or exit grant takes effect even if an unrelated
+    // new endpoint cannot be staged. Never resuscitate removed authority
+    // by renewing an earlier snapshot on a failed activation.
+    for (const auto& grant : current_->grants) {
+        if (std::ranges::find(next.grants, grant) == next.grants.end()) {
+            if (!limited)
+                limited = std::make_shared<Overlay>(*current_);
+            std::erase_if(limited->grants, [&](const auto& route) {
+                return std::ranges::find(next.grants, route) == next.grants.end();
+            });
+            break;
+        }
+    }
     if (limited) {
         try {
             apply(limited);
@@ -132,7 +148,13 @@ void ManagedWatch::refresh(bool force) {
         applied_.gate = gate;
     } else {
         restrict_pins(*config.overlay);
-        apply(config.overlay);
+        if (current_->local_plan) {
+            auto staged = std::make_shared<Overlay>(*config.overlay);
+            apply_network_local(*staged, applied_.root, current_->local_plan);
+            apply(staged);
+        } else {
+            apply(config.overlay);
+        }
         applied_ = next;
         suspended_ = restricted_ = false;
     }

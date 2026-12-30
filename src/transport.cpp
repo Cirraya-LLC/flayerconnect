@@ -9,6 +9,9 @@
 #include <asio/post.hpp>
 #include <asio/read.hpp>
 #include <asio/write.hpp>
+#include <sys/ioctl.h>
+#include <sys/socket.h>
+
 #include <deque>
 #include <iostream>
 
@@ -87,9 +90,13 @@ public:
         };
     }
     void enable(bool value) override {
-        if (!pool_id_ || enabled_ == value)
+        if (enabled_ == value)
             return;
         enabled_ = value;
+        if (!enabled_ && punch_)
+            punch_->forget_route();
+        if (!pool_id_)
+            return;
         retry_ = {};
         if (!enabled_) {
             ++generation_;
@@ -100,6 +107,13 @@ public:
     void lost_probes() override {
         if (punch_)
             punch_->lost_probes();
+    }
+    void refresh_underlay() override {
+        if (punch_ && !punch_->relayed() && punch_->peer() &&
+            !receiver_.allow_candidate(punch_->peer()->address())) {
+            punch_->forget_route();
+            receiver_.down();
+        }
     }
     void maintain(Time now) override {
         if (pool_id_ && enabled_ && !socket_.is_open() && now >= retry_) {
@@ -124,7 +138,7 @@ public:
             if (!receiving_)
                 receive();
         }
-        if (punch_ && socket_.is_open())
+        if (enabled_ && punch_ && socket_.is_open())
             punch_->maintain(now);
     }
     std::size_t extra() const override { return punch_ && punch_->relayed() ? relay_wrapper : 0; }
@@ -150,7 +164,7 @@ private:
             asio::buffer(buffer_), from_,
             [this, generation = generation_](Error ec, std::size_t size) {
                 receiving_ = false;
-                if (!ec && generation == generation_) {
+                if (!ec && enabled_ && generation == generation_) {
                     const auto packet = std::span(buffer_).first(size);
                     if (punch_ && from_ == peer_)
                         punch_->receive(packet);
@@ -308,6 +322,20 @@ public:
         });
     }
     std::size_t queued_bytes() const override { return pipe_ ? pipe_->output.bytes() : 0; }
+    void discard_queued() override {
+        if (!pipe_ || !pipe_->connected)
+            return;
+        // An Asio write completion only means the kernel accepted the bytes.
+        // Check the kernel queue at grant changes, never in the send loop.
+        if (pipe_->output.empty() && kernel_drained(pipe_->socket))
+            return;
+        // A record may already be partially written. Abort this stream instead
+        // of letting another record complete its length prefix. Outstanding
+        // callbacks retain the old pipe and its buffers until completion.
+        Error ignored;
+        pipe_->socket.set_option(Tcp::socket::linger(true, 0), ignored);
+        close(pipe_);
+    }
     bool send(Bytes packet, Priority priority) override {
         const bool start_write = pipe_ && pipe_->output.empty();
         if (!pipe_ || !pipe_->connected || !pipe_->output.try_push(packet, priority)) {
@@ -320,6 +348,22 @@ public:
     }
 
 private:
+    static bool kernel_drained(Tcp::socket& socket) {
+        // If the queue cannot be inspected, do not reuse this stream.
+#if defined(__linux__) && defined(TIOCOUTQ)
+        int bytes = 0;
+        return ::ioctl(socket.native_handle(), TIOCOUTQ, &bytes) == 0 && bytes == 0;
+#elif defined(__APPLE__) && defined(SO_NWRITE)
+        int bytes = 0;
+        socklen_t length = sizeof(bytes);
+        return ::getsockopt(socket.native_handle(), SOL_SOCKET, SO_NWRITE, &bytes, &length) == 0 &&
+               length == sizeof(bytes) && bytes == 0;
+#else
+        (void)socket;
+        return false;
+#endif
+    }
+
     void close(const Ptr& p) {
         if (pipe_ != p)
             return;
@@ -501,8 +545,9 @@ class TcpRelay final : public Relay {
 public:
     TcpRelay(Loop& io, const Config& c, std::shared_ptr<Quotas> shared)
         : Relay(c, std::move(shared)), io_(io), acceptor_(io, tcp_endpoint(c.listen)),
-          peer_(c.left.address), target_(tcp_endpoint(c.right)), source_(c.listen.address),
-          pin_source_(c.role == Role::transit) {
+          peer_(c.left.address), target_(tcp_endpoint(c.right)),
+          source_(c.target_source.value_or(c.listen.address)),
+          pin_source_(c.role == Role::transit || c.target_source.has_value()) {
         accept();
     }
     void report() const override {

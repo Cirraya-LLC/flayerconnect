@@ -1,47 +1,65 @@
 #include "overlay_service.hpp"
 #include "doctor.hpp"
 #include "forward.hpp"
-#include "overlay.hpp"
+#include "overlay/lookup.hpp"
 #include "overlay_packet.hpp"
-#include "overlay_plan.hpp"
 #include "tun.hpp"
-
-#include <algorithm>
 #include <iostream>
-#include <sstream>
 
 namespace flayer {
 namespace {
-bool contains(const std::vector<Address>& group, const Address& ip) {
-    return std::ranges::find(group, ip) != group.end();
+struct ActivePeer {
+    std::unique_ptr<DatagramTunnel> tunnel;
+    NetworkLookup::Slot id{};
+};
+
+TunSettings tun_settings(const Overlay& network) {
+    TunSettings settings{network.interface, network.mtu, network.local, {}};
+    for (const auto& [name, peer] : network.peers)
+        settings.peers.insert(settings.peers.end(), peer.addresses.begin(), peer.addresses.end());
+    // Even when a grant is absent the requested destination stays on the
+    // interface. Sending it via the machine's normal default would leak it.
+    if (!network.external_routes) {
+        for (const auto& route : network.routes) {
+            if (route.exported)
+                continue;
+            if (!route.exit())
+                settings.prefixes.push_back(route.prefix);
+            else if (route.v4())
+                settings.exit_v4 = true;
+            else
+                settings.exit_v6 = true;
+        }
+    }
+    return settings;
 }
 
 class Network final : public Service {
 public:
-    Network(Loop& io, const Config& cfg, int fd) : io_(io), network_(cfg.overlay) {
+    Network(Loop& io, const Config& cfg, int fd)
+        : io_(io), network_(cfg.overlay), lookup_(*network_) {
         validate_config(cfg);
-        TunSettings settings{network_->interface, network_->mtu, network_->local, {}};
-        for (const auto& [name, peer] : network_->peers) {
-            auto& tunnel = tunnels_[name];
-            tunnel = stage(peer);
-            for (const auto& address : peer.addresses) {
-                routes_.emplace(address, tunnel.get());
-                settings.peers.push_back(address);
-            }
+        for (const auto& [name, peer] : network_->peers)
+            stage(tunnels_[name], peer);
+        bind_slots();
+        if (network_->dns) {
+            directory_ = std::make_unique<NetworkDnsDirectory>(*network_);
+            dns_ = start_network_dns(io, *network_->dns,
+                                     [this](const auto& name) { return dns_lookup(name); });
         }
-        // Create host routes only after validating all identities and opening
-        // every underlying socket. No endpoint owns a system-wide route.
+        // Configure the interface only after all listener binds have succeeded.
+        auto settings = tun_settings(*network_);
         tun_ = open_tun(io, settings, fd, [this](auto bytes) { outbound(bytes); });
-        for (const auto& [name, tunnel] : tunnels_)
-            tunnel->start_io();
+        for (const auto& [name, peer] : tunnels_)
+            peer.tunnel->start_io();
         std::cout << "network interface=" << tun_->name() << " mtu=" << settings.mtu
                   << " peers=" << tunnels_.size() << '\n';
     }
 
     void report() const override {
         std::size_t online = 0;
-        for (const auto& [name, tunnel] : tunnels_)
-            online += tunnel->report_peer(name);
+        for (const auto& [name, active] : tunnels_)
+            online += active.tunnel->report_peer(name);
         std::cout << "summary peers=" << tunnels_.size() << " online=" << online
                   << " tx_packets=" << tx_packets_ << " rx_packets=" << rx_packets_
                   << " tx_bytes=" << tx_bytes_ << " rx_bytes=" << rx_bytes_
@@ -53,11 +71,14 @@ public:
         const auto& next = config.overlay;
         if (!next || next->id != network_->id || next->node != network_->node ||
             next->interface != network_->interface || next->mtu != network_->mtu ||
-            next->local != network_->local ||
+            next->local != network_->local || next->routes != network_->routes ||
+            next->dns != network_->dns || next->external_routes != network_->external_routes ||
             next->managed.has_value() != network_->managed.has_value() ||
             (next->managed && next->managed->identity != network_->managed->identity) ||
             (!next->managed && next->peers.size() != tunnels_.size()))
-            throw std::runtime_error("network identity and host routes require a restart");
+            throw std::runtime_error("network identity, routes and DNS require a restart");
+        NetworkLookup candidate(*next);
+        auto directory = dns_ ? std::make_unique<NetworkDnsDirectory>(*next) : nullptr;
         // A removed device retains a revoked pin and its host routes. Accept
         // additions only from the verified managed roster, never a local edit.
         std::vector<std::pair<DatagramTunnel*, Forwarder::Update>> updates;
@@ -65,41 +86,47 @@ public:
             const auto it = next->peers.find(name);
             if (it == next->peers.end() || it->second.addresses != peer.addresses)
                 throw std::runtime_error("network peers and host routes require a restart");
-            auto* tunnel = tunnels_.at(name).get();
+            auto* tunnel = tunnels_.at(name).tunnel.get();
             updates.emplace_back(tunnel, tunnel->prepare(it->second.tunnel));
         }
+
+        // Never carry queued retransmissions or partial IP datagrams across
+        // a grant boundary. Other peers keep their queues and sessions.
+        std::array<bool, 32> changed{};
+        for (const auto& route : network_->routes)
+            if (route_granted(*network_, route) != route_granted(*next, route))
+                changed[tunnels_.at(route.peer).id] = true;
 
         // Reserve every new socket before adding routes. These peers have
         // no pending Asio operations, even if a later bind or route fails.
         decltype(tunnels_) additions;
-        decltype(routes_) destinations;
         std::vector<Address> hosts;
         for (const auto& [name, peer] : next->peers) {
             if (network_->peers.contains(name))
                 continue;
             validate_config(peer.tunnel);
-            auto& tunnel = additions[name];
-            tunnel = stage(peer);
-            for (const auto& ip : peer.addresses) {
-                if (routes_.contains(ip) || !destinations.emplace(ip, tunnel.get()).second)
-                    throw std::runtime_error("duplicate peer route");
-                hosts.push_back(ip);
-            }
+            stage(additions[name], peer);
+            hosts.insert(hosts.end(), peer.addresses.begin(), peer.addresses.end());
         }
         for (auto& [tunnel, update] : updates)
             update.stage_permit();
         if (!hosts.empty())
             tun_->add_peers(hosts);
         try {
+            for (std::size_t i = 1; i <= tunnels_.size(); ++i)
+                if (changed[i])
+                    slots_[i]->withdraw_routes();
             for (auto& [tunnel, update] : updates)
                 tunnel->commit(std::move(update));
             // Keep ownership in the live map before any callback can be queued.
             tunnels_.merge(additions);
-            routes_.merge(destinations);
+            const auto previous = std::exchange(network_, next);
+            lookup_ = std::move(candidate);
+            directory_ = std::move(directory);
+            bind_slots();
             for (const auto& [name, peer] : next->peers)
-                if (!network_->peers.contains(name))
-                    tunnels_.at(name)->start_io();
-            network_ = next;
+                if (!previous->peers.contains(name))
+                    tunnels_.at(name).tunnel->start_io();
         } catch (...) {
             // All expected errors (binding, conflicting routes, credentials)
             // fail before commit. Never run a partially activated roster if
@@ -117,7 +144,7 @@ public:
                 continue;
             found = true;
             try {
-                const bool changed = tunnels_.at(name)->reload_network_permit();
+                const bool changed = tunnels_.at(name).tunnel->reload_network_permit();
                 std::cout << "network-permit peer=" << name
                           << " status=" << (changed ? "applied" : "unchanged") << '\n';
             } catch (const std::exception& e) {
@@ -134,24 +161,40 @@ public:
     }
 
 private:
-    std::unique_ptr<DatagramTunnel> stage(const OverlayPeer& peer) {
-        return make_ip_forwarder(io_, peer.tunnel,
-                                 [this, sources = peer.addresses](std::span<const Byte> packet) {
-                                     return inbound(sources, packet);
-                                 });
+    void stage(ActivePeer& active, const OverlayPeer& peer) {
+        // Node references stay valid when map::merge publishes additions.
+        // The event loop never consults the name map for data packets.
+        active.tunnel = make_ip_forwarder(
+            io_, peer.tunnel, [this, &active](auto packet) { return inbound(active.id, packet); });
+    }
+
+    void bind_slots() noexcept {
+        NetworkLookup::Slot slot = 0;
+        for (auto& [name, active] : tunnels_) {
+            active.id = ++slot;
+            slots_[slot] = active.tunnel.get();
+        }
+    }
+
+    NetworkDnsResult dns_lookup(const std::string& name) const {
+        if (!authorized())
+            return {};
+        const auto* host = directory_->find(name);
+        if (host && host->slot && !slots_[host->slot]->network_authorized())
+            host = nullptr;
+        return {true, host};
     }
 
     bool authorized() const { return !network_->managed || network_->managed->active(); }
 
-    bool inbound(const std::vector<Address>& sources, std::span<const Byte> packet) {
+    bool inbound(NetworkLookup::Slot sender, std::span<const Byte> packet) {
         if (!authorized()) {
             ++unavailable_;
             ++dropped_;
             return false;
         }
         const auto hosts = ip_hosts(packet, network_->mtu);
-        if (!hosts || !contains(sources, hosts->source) ||
-            !contains(network_->local, hosts->destination)) {
+        if (!hosts || lookup_.select(hosts->destination, hosts->source) != sender) {
             ++invalid_;
         } else if (!tun_->write(packet)) {
             ++tun_errors_;
@@ -171,10 +214,10 @@ private:
             return;
         }
         const auto hosts = ip_hosts(packet, network_->mtu);
-        if (hosts && contains(network_->local, hosts->source)) {
-            const auto route = routes_.find(hosts->destination);
-            if (route != routes_.end()) {
-                if (route->second->inject(packet)) {
+        if (hosts) {
+            const auto slot = lookup_.select(hosts->source, hosts->destination);
+            if (slot) {
+                if (slots_[slot]->inject(packet)) {
                     ++tx_packets_;
                     tx_bytes_ += packet.size();
                     return;
@@ -190,103 +233,20 @@ private:
 
     Loop& io_;
     std::shared_ptr<const Overlay> network_;
-    std::map<std::string, std::unique_ptr<DatagramTunnel>> tunnels_;
-    std::map<Address, DatagramTunnel*> routes_;
+    NetworkLookup lookup_;
+    std::map<std::string, ActivePeer> tunnels_;
+    std::array<DatagramTunnel*, 32> slots_{};
+    std::unique_ptr<NetworkDnsDirectory> directory_;
+    std::unique_ptr<NetworkDns> dns_;
     std::unique_ptr<Tun> tun_;
     std::uint64_t tx_packets_{}, rx_packets_{}, tx_bytes_{}, rx_bytes_{}, dropped_{};
     std::uint64_t invalid_{}, unavailable_{}, tun_errors_{};
 };
 
-std::string list(const std::vector<Address>& group, bool json) {
-    std::string result;
-    for (const auto& address : group) {
-        if (!result.empty())
-            result += ',';
-        const auto ip = address.to_string();
-        result += json ? "\"" + ip + "\"" : ip;
-    }
-    return result;
-}
-
-void show(const Overlay& network, bool json) {
-    // Only names from the restricted ASCII alphabet, normalized IPs and
-    // enum values are displayed. Never show keys, file paths or underlays.
-    std::ostringstream out;
-    if (json)
-        out << "{\"schema_version\":1,\"node\":\"" << network.node << "\",\"interface\":\""
-            << network.interface << "\",\"mtu\":" << network.mtu << ",\"addresses\":["
-            << list(network.local, true) << "],\"peers\":[";
-    else
-        out << "node=" << network.node
-            << " interface=" << network.interface << " mtu=" << network.mtu
-            << " addresses=" << list(network.local, false) << '\n';
-    bool first = true;
-    for (const auto& [name, peer] : network.peers) {
-        const auto& cfg = peer.tunnel;
-        const auto allowed = validate_config(cfg);
-        if (!cfg.ip_policy)
-            throw std::runtime_error("expected an IP peer policy");
-        const auto mode = mode_name(cfg.ip_policy->mode);
-        const auto transport = cfg.outer() == Protocol::udp ? "udp" : "tcp";
-        if (json) {
-            out << (first ? "" : ",") << "{\"name\":\"" << name << "\",\"addresses\":["
-                << list(peer.addresses, true) << "],\"mode\":\"" << mode << "\",\"transport\":\""
-                << transport << "\",\"cipher\":\"" << cipher_name(cfg.cipher)
-                << "\",\"allowed\":" << allowed << ",\"revoked\":" << std::boolalpha
-                << cfg.device_revoked() << "}";
-        } else {
-            out << "peer=" << name << " addresses=" << list(peer.addresses, false)
-                << " mode=" << mode << " transport=" << transport
-                << " cipher=" << cipher_name(cfg.cipher) << " allowed=" << allowed
-                << " revoked=" << cfg.device_revoked() << '\n';
-        }
-        first = false;
-    }
-    if (json)
-        out << "]}\n";
-    std::cout << out.str();
-}
 } // namespace
 
 std::unique_ptr<Service> make_overlay(Loop& io, const Config& cfg, int fd) {
     return std::make_unique<Network>(io, cfg, fd);
 }
 
-int overlay_command(int argc, char** argv) {
-    constexpr auto usage = "Usage: flayer network init PLAN DIRECTORY | show NODE [--json] | route "
-                           "NODE DESTINATION_IP";
-    if (argc == 3 && std::string_view(argv[2]) == "--help") {
-        std::cout << usage << '\n';
-        return 0;
-    }
-    if (argc < 4 || argc > 5)
-        throw std::runtime_error(usage);
-    const std::string_view action(argv[2]);
-    if (action == "init" && argc == 5) {
-        init_overlay(argv[3], argv[4]);
-        std::cout << "Network initialized. Keep each node directory private.\n";
-        return 0;
-    }
-    const bool route = action == "route" && argc == 5;
-    if (!route && (action != "show" || (argc == 5 && std::string_view(argv[4]) != "--json")))
-        throw std::runtime_error(usage);
-    const auto network = load_config(argv[3]).overlay;
-    if (!network)
-        throw std::runtime_error("expected role network");
-    if (route) {
-        const auto ip = parse_ip(argv[4]);
-        for (const auto& [name, peer] : network->peers)
-            if (contains(peer.addresses, ip)) {
-                const auto allowed = validate_config(peer.tunnel);
-                if (!allowed || !peer.tunnel.ip_policy)
-                    break;
-                std::cout << "peer=" << name << " mode=" << mode_name(peer.tunnel.ip_policy->mode)
-                          << " allowed=" << allowed << '\n';
-                return 0;
-            }
-        throw std::runtime_error("no authorized host route");
-    }
-    show(*network, argc == 5);
-    return 0;
-}
 } // namespace flayer

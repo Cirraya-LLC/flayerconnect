@@ -8,6 +8,11 @@ struct TunSettings {
     unsigned mtu = 1280;
     std::vector<Address> local;
     std::vector<Address> peers;
+    // Extra routes require local opt-in. Exit routing selects only traffic
+    // sourced from the requested family's virtual address.
+    std::vector<Source> prefixes{};
+    bool exit_v4 = false;
+    bool exit_v6 = false;
 };
 
 class Tun {

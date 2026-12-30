@@ -56,6 +56,8 @@ public:
     Update prepare(Config next) const;
     void commit(Update&&);
     bool report_peer(std::string_view name) const;
+    // Policy visibility is independent of route health and transfer budgets.
+    bool network_authorized() const;
     bool reload_network_permit();
     void relocate(const std::vector<Link>&) override;
     bool meter_control(PathId, std::size_t tx, std::size_t rx) override;
@@ -67,6 +69,7 @@ protected:
     virtual void expire_early(Time) {}
     virtual void path_ready(const Epoch&) {}
     bool any_live(Mask paths = ~Mask{}) const;
+    void discard_queued_output();
     virtual void tick(Time) = 0;
     virtual bool has_flows() const = 0;
     virtual bool can_idle() const = 0;
@@ -240,6 +243,8 @@ public:
     using Forwarder::start_io;
     using PacketSink = std::function<bool(std::span<const Byte>)>;
     virtual bool inject(std::span<const Byte>) = 0;
+    // Called only for a peer whose effective gateway permissions changed.
+    virtual void withdraw_routes() = 0;
 };
 std::unique_ptr<DatagramTunnel> make_ip_forwarder(Loop&, const Config&, DatagramTunnel::PacketSink);
 std::unique_ptr<Tunnel> make_tcp_forwarder(Loop&, const Config&);

@@ -307,7 +307,7 @@ void SessionKeys::expire(const Epoch& fresh) {
     ++expirations_;
 }
 
-Time SessionKeys::next_event() const {
+Time SessionKeys::next_event(bool allow_handshake) const {
     if (!exchange_)
         return Time::max();
     const auto& x = *exchange_;
@@ -316,6 +316,8 @@ Time SessionKeys::next_event() const {
         next = std::min(next, retire_);
     if (x.round)
         next = std::min(next, x.round->deadline);
+    if (!allow_handshake)
+        return next;
     if (!x.flight.empty())
         next = std::min(next, x.repeat);
     else if (!x.round && (x.entry() || !current_))
@@ -325,7 +327,7 @@ Time SessionKeys::next_event() const {
     return next;
 }
 
-void SessionKeys::poll(Time now) {
+void SessionKeys::poll(Time now, bool allow_handshake) {
     if (!exchange_)
         return;
     auto& x = *exchange_;
@@ -335,7 +337,7 @@ void SessionKeys::poll(Time now) {
         ++failures_;
         x.fail(now);
     }
-    if (x.round || now < x.rotate)
+    if (!allow_handshake || x.round || now < x.rotate)
         return;
     try {
         if (x.entry())
@@ -421,8 +423,8 @@ bool SessionKeys::accept(std::span<const Byte> packet, Time now) {
 }
 #else
 void SessionKeys::expire(const Epoch&) {}
-void SessionKeys::poll(Time) {}
-Time SessionKeys::next_event() const {
+void SessionKeys::poll(Time, bool) {}
+Time SessionKeys::next_event(bool) const {
     return Time::max();
 }
 std::span<const Bytes> SessionKeys::outgoing(Time) {

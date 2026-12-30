@@ -131,3 +131,24 @@ def active(nodes, live=1, *, timeout=8):
                 break
             check(time.monotonic() < deadline, f"{name} peers not ready: {peers}")
             paced_wait(0.05)
+
+
+def path_snapshot(node, peer=None):
+    """Return per-path counters for one overlay peer without exposing addresses."""
+    _, peers = node.snapshot()
+    if peer is None:
+        (peer,) = peers
+    check(peer in peers, "unknown peer in path snapshot")
+    snapshot = node.log.read_text().rpartition("snapshot version=1 role=network")[2]
+    rows = {}
+    for row in snapshot.splitlines():
+        if row.startswith("network_path "):
+            fields = dict(token.split("=", 1) for token in row.split()[1:])
+            check(fields["peer"] in peers, "path attached to the wrong peer")
+            check(":" not in row and ".key" not in row, "underlay metadata in snapshot")
+            if fields["peer"] != peer:
+                continue
+            identity = int(fields["id"])
+            check(identity not in rows, "duplicate path counters")
+            rows[identity] = fields
+    return rows

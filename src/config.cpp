@@ -657,10 +657,9 @@ static Config read_config_impl(std::istream& input, const std::filesystem::path&
         throw Error("protocol ip and ip-policy MODE all|PATHS must be used together");
     if (ip) {
         if (!c.device_mode() || !c.services.empty() || !c.rules.empty() || c.target_source ||
-            !c.carrier_files.empty() || !c.mesh_file.empty() || !c.punches.empty() ||
-            c.kernel != KernelMode::off || c.ip_pool || c.xdp != KernelMode::off)
-            throw Error(
-                "protocol ip requires device keys and dedicated fixed paths without services");
+            !c.carrier_files.empty() || !c.mesh_file.empty() || c.kernel != KernelMode::off ||
+            c.ip_pool || c.xdp != KernelMode::off)
+            throw Error("protocol ip requires device keys and dedicated paths without services");
         if (!c.ip_policy->allowed)
             c.ip_policy->allowed = c.mask();
         if (c.ip_policy->allowed & ~c.mask())
@@ -744,8 +743,9 @@ static Config read_config_impl(std::istream& input, const std::filesystem::path&
     }
     if (fields.contains("tcp-window") && (!tunnel || c.protocol != Protocol::tcp))
         throw Error("tcp-window requires a TCP service on a tunnel endpoint");
-    if (c.target_source && c.role != Role::exit)
-        throw Error("target-source only applies to an exit");
+    if (c.target_source && c.role != Role::exit &&
+        !(c.role == Role::relay && c.protocol == Protocol::tcp))
+        throw Error("target-source only applies to an exit or TCP relay");
     if ((c.relay_paths || c.relay_limit) &&
         (c.role != Role::rendezvous || !c.relay_paths || !c.relay_limit))
         throw Error("relay-paths and relay-limit must be used together on rendezvous");
@@ -902,14 +902,17 @@ static Config read_config_impl(std::istream& input, const std::filesystem::path&
         return c;
     }
     if (c.role == Role::relay) {
-        if (!c.services.empty() || !c.links.empty() || !c.rules.empty() || fields.size() != 5 ||
-            !fields.contains("left") || !c.listen.port || !c.right.port ||
-            c.left.address.is_unspecified() || c.right.address.is_unspecified() ||
+        if (!c.services.empty() || !c.links.empty() || !c.rules.empty() ||
+            fields.size() != (c.target_source ? 6u : 5u) || !fields.contains("left") ||
+            !c.listen.port || !c.right.port || c.left.address.is_unspecified() ||
+            c.right.address.is_unspecified() ||
             c.listen.address.is_v4() != c.left.address.is_v4() ||
             (tcp ? c.left.port != 0
                  : (!c.left.port || c.left == c.right ||
                     c.left.address.is_v4() != c.right.address.is_v4())))
-            throw Error("relay requires listen, left (TCP port 0) and right only");
+            throw Error("relay requires listen, left (TCP port 0) and right");
+        if (c.target_source && c.target_source->is_v4() != c.right.address.is_v4())
+            throw Error("target-source must match the relay target address family");
         if (points_to_self(c.listen, c.left) || points_to_self(c.listen, c.right))
             throw Error("relay peer points back to its own listener");
         return c;

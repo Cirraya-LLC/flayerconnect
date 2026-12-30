@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 
 from integration import LOCAL, Lab, check, udp_roundtrip
+from metrics_network import network_paths
 from reconfigure import exchange, pair
 from services import backend
 
@@ -275,6 +276,7 @@ def network_examples(command):
     check(
         report["role"] == "network"
         and not report["paths"]
+        and "network_paths" not in report
         and a["state"] == "revoked"
         and "rekey_seconds" not in a
         and b["live_mask"] == 3
@@ -588,6 +590,7 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as directory:
         examples(cli, Path(directory))
         network_examples(cli)
+        network_paths(executable, cli, run)
         service_examples(cli)
         udp_examples(cli)
         native(executable, cli, Path(directory))

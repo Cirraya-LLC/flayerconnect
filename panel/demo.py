@@ -7,7 +7,7 @@ import subprocess
 import threading
 import time
 
-from monitor import Problem
+from validation import Problem
 
 LOCAL = "127.0.0.1"
 

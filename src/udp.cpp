@@ -110,6 +110,26 @@ public:
         return emit(f, bytes);
     }
 
+    void withdraw_routes() override {
+        if (!ip_)
+            return;
+        // The two IP streams multiplex every destination for this peer.
+        // Fragments may not contain an IP header and TCP records are sealed.
+        // Retire buffered data, keeping replay reservations and live flows.
+        rejected_ += waiting_.size();
+        waiting_.clear();
+        clear_early();
+        for (const auto& [id, flow] : flows_) {
+            if (auto& recovery = flow->recovery) {
+                cached_ -= recovery->pending.size();
+                recovery->pending.clear();
+                // Do not replace the timer while a callback may already be
+                // queued. It will recheck pending and any outstanding receipt.
+            }
+        }
+        discard_queued_output();
+    }
+
 private:
     // Each direction owns a fixed stream, its own scheduling policy and its
     // own receipt bitmap. Feedback follows the sender's mask intersected with

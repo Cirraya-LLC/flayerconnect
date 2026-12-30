@@ -146,14 +146,21 @@ def smoke(prefix):
         ROOT / "tools/control_owner.py",
         ROOT / "tools/control_policy.py",
         ROOT / "tools/control_store.py",
+        ROOT / "tools/control_routes.py",
         ROOT / "tools/edge_health.py",
         ROOT / "tools/metrics.py",
+        ROOT / "tools/metrics_fields.py",
+        ROOT / "tools/metrics_network.py",
         ROOT / "tools/service.py",
+        ROOT / "tools/service_files.py",
+        ROOT / "tools/service_managers.py",
+        ROOT / "tools/service_runtime.py",
+        ROOT / "tools/service_reload.py",
         ROOT / "assets/icon.svg",
     ]
     resources.extend(
         path
-        for path in (ROOT / "panel").iterdir()
+        for path in (ROOT / "panel").rglob("*")
         if path.suffix in {".py", ".js", ".css", ".html"}
     )
     compare_files(prefix / "share/flayer", resources)

@@ -17,7 +17,7 @@ from pathlib import Path
 
 from integration import LOCAL, check, expect_quiet, ports, udp_roundtrip
 
-SCRIPT = Path(__file__).resolve().parents[1] / "tools/service.py"
+TOOLS = Path(__file__).resolve().parents[1] / "tools"
 NAME = "test-1"
 # PATH contains only these two clients and python3. They ask the test process
 # to run a job so that all children are reaped even after a failed assertion.
@@ -34,9 +34,10 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
     print("private-test", file=sys.stderr)
     sys.exit(code)
 """
-# Import before overriding sys.platform, only inside this fixture.
-SIMULATE = """import runpy, sys
+# Match the installed script's import path before overriding sys.platform.
+SIMULATE = """import os, runpy, sys
 _, platform, script, *args = sys.argv
+sys.path[0] = os.path.dirname(script)
 main = runpy.run_path(script)['main']
 sys.argv = [script, *args]
 sys.platform = platform
@@ -70,12 +71,20 @@ class Manager:
         self.binary.parent.mkdir()
         shutil.copyfile(binary, self.binary)
         self.binary.chmod(0o700)
-        resource = self.binary.parent / "share/flayer/tools/service.py"
-        resource.parent.mkdir(parents=True)
-        shutil.copyfile(SCRIPT, resource)
-        shutil.copyfile(
-            SCRIPT.with_name("metrics.py"), resource.with_name("metrics.py")
-        )
+        tools = self.binary.parent / "share/flayer/tools"
+        tools.mkdir(parents=True)
+        self.script = tools / "service.py"
+        for name in (
+            "service.py",
+            "service_files.py",
+            "service_managers.py",
+            "service_reload.py",
+            "service_runtime.py",
+            "metrics.py",
+            "metrics_fields.py",
+            "metrics_network.py",
+        ):
+            shutil.copyfile(TOOLS / name, tools / name)
         self.cfg = home / 'private-test "$USER" %n & \\ cfg/flayer.local.conf'
         self.cfg.parent.mkdir()
         self.xdg = home / ".config"
@@ -262,11 +271,13 @@ class Manager:
         else:
             command = [
                 sys.executable,
-                "-B",
+                "-BEs",
+                "-X",
+                "utf8",
                 "-c",
                 SIMULATE,
                 self.platform,
-                SCRIPT,
+                self.script,
                 "--binary",
                 self.binary,
             ]

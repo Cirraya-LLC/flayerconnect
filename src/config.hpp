@@ -126,6 +126,9 @@ struct Config {
     // IP peers use the datagram engine, with their own authenticated context.
     std::optional<Policy> ip_policy;
     std::string ip_context;
+    // A learned NAT endpoint must not feed its own encrypted packets back
+    // into a host or subnet route installed by this network.
+    std::vector<Source> underlay_exclusions;
     KernelMode kernel = KernelMode::off;
     KernelMode xdp = KernelMode::off;
     Protocol protocol{};

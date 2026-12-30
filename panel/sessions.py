@@ -12,7 +12,8 @@ import tempfile
 import unicodedata
 from pathlib import Path
 
-from monitor import Problem, atomic_write, digest, number
+from node_config import atomic_write, digest
+from validation import Problem, number
 
 PARAMETERS = {"protocol", "listen", "port", "target", "destination", "sources"}
 LIMITS = {

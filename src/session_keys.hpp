@@ -25,8 +25,9 @@ public:
 
     static bool control(std::span<const Byte>);
     bool accept(std::span<const Byte>, Time);
-    void poll(Time);
-    Time next_event() const;
+    // Retire keys and abandoned rounds even while policy forbids handshakes.
+    void poll(Time, bool allow_handshake = true);
+    Time next_event(bool allow_handshake = true) const;
     std::span<const Bytes> outgoing(Time);
     bool expired(Time now) const { return current_ && now >= expires_; }
     void expire(const Epoch&);

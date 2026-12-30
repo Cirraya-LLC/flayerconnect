@@ -16,8 +16,9 @@ import budget
 import service_rows
 from demo import Demo
 from experiment import Experiment
-from monitor import NAME, Node, Problem, atomic_write, number
+from monitor import Node
 from network import Network
+from node_config import atomic_write
 from sessions import Sessions
 from tunnels import (
     SIDES,
@@ -26,6 +27,7 @@ from tunnels import (
     interfaces,
     replacement_pair,
 )
+from validation import NAME, Problem, number
 
 HERE = Path(__file__).resolve().parent
 

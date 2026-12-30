@@ -37,7 +37,7 @@ Forwarder::Forwarder(Loop& io, const Config& cfg)
                  return room(i, n) && claim(i, n, 0);
              },
              [this, i](std::size_t tx, std::size_t rx) {
-                 if (rx && !claim(i, 0, rx))
+                 if (rx && (!room(i, 0) || !claim(i, 0, rx)))
                      return false;
                  auto& usage = usage_[i];
                  usage.tx += tx;
@@ -49,6 +49,10 @@ Forwarder::Forwarder(Loop& io, const Config& cfg)
              [this, i](std::size_t n) {
                  if (auto* q = quotas_[paths_[i].id])
                      q->refund(n);
+             },
+             [this](const Address& address) {
+                 return std::ranges::none_of(cfg_.underlay_exclusions,
+                                             [&](const Source& s) { return s.matches(address); });
              }}));
         if (!l.available || !(enabled_ & bit(l.path.id)))
             links_.back()->enable(false);
@@ -66,7 +70,7 @@ Forwarder::Forwarder(Loop& io, const Config& cfg)
 void Forwarder::start_io() {
     for (const auto& link : links_)
         link->start();
-    if (cfg_.device_mode() && !cfg_.device_revoked())
+    if (cfg_.device_mode() && enabled_)
         schedule_keys(Clock::now() + Millis{2});
     timer_.expires_after(Millis{1});
     timer_.async_wait([this](Error ec) {
@@ -280,7 +284,7 @@ void Forwarder::commit(Update&& update) {
         clear_peer();
         local_ = fresh;
         keys_ = std::move(replacement);
-        schedule_keys(keys_->next_event());
+        schedule_keys(keys_->next_event(false));
         permit_ = grant;
     }
     quotas_ = std::move(quotas);
@@ -309,6 +313,9 @@ void Forwarder::commit(Update&& update) {
     domains_ = shared_domains(paths_);
     rank_dirty_ = true;
     cfg_ = std::move(next);
+    if (!cfg_.punches.empty())
+        for (const auto& link : links_)
+            link->refresh_underlay();
     rates_.configure(cfg_, Clock::now());
     refresh_quotas();
     if (cfg_.ip_pool || cfg_.ip_policy || reset) {
@@ -333,6 +340,8 @@ void Forwarder::apply(Mask enabled) {
         clear_early();
     if (changed & enabled)
         warmup_probes_ = 4;
+    if (cfg_.device_mode() && bool(enabled_) != bool(enabled))
+        schedule_keys(keys_->next_event(enabled != 0));
     enabled_ = enabled;
     for (std::size_t i = 0; i < paths_.size(); ++i) {
         const Mask path = bit(paths_[i].id);
@@ -715,9 +724,10 @@ void Forwarder::key_tick() {
         apply(allowed);
         std::cout << "device-session-expired\n";
     }
-    keys_->poll(now);
-    send_flight(now);
-    schedule_keys(keys_->next_event());
+    keys_->poll(now, enabled_ != 0);
+    if (enabled_)
+        send_flight(now);
+    schedule_keys(keys_->next_event(enabled_ != 0));
 }
 
 void Forwarder::heartbeat() {
@@ -1225,19 +1235,6 @@ void Forwarder::report_route(const Route& r, const Address& client) const {
     }
     if (entry())
         std::cout << " carrier=" << cfg_.carrier_for(client);
-}
-
-bool Forwarder::report_peer(std::string_view name) const {
-    Mask live = 0;
-    for (const auto& path : paths_)
-        if (eligible(path.id))
-            live |= bit(path.id);
-    const bool online = peer_v2() && keys_->sender() && live;
-    std::cout << "network_peer peer=" << name << " live=" << live << " enabled=" << enabled_
-              << " online=" << online << " duplicates=" << duplicates_ << " rejected=" << rejected_
-              << " invalid=" << invalid_ << " retries=" << retries_;
-    keys_->report(std::cout, "");
-    return online;
 }
 
 void Forwarder::report() const {

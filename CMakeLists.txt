@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(FlayerConnect VERSION 0.5.0 LANGUAGES C CXX)
+project(FlayerConnect VERSION 0.6.0 LANGUAGES C CXX)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -72,6 +72,14 @@ add_library(flayer_core STATIC
     src/addresses.cpp
     src/carrier.cpp
     src/config.cpp
+    src/overlay/routes.cpp
+    src/overlay/local.cpp
+    src/overlay/links.cpp
+    src/overlay/lookup.cpp
+    src/overlay/plan_files.cpp
+    src/overlay/relay_plan.cpp
+    src/listeners.cpp
+    src/overlay_dns.cpp
     src/overlay_config.cpp
     src/overlay_packet.cpp
     src/overlay_plan.cpp
@@ -115,9 +123,10 @@ if(FLAYER_HTTPS AND TARGET PkgConfig::CURL)
 endif()
 target_compile_options(flayer_core PRIVATE -Wall -Wextra -Wpedantic -Wconversion -Wshadow)
 
+set(TUN_SOURCES src/tun.cpp src/tun/routes.cpp src/tun/linux.cpp src/tun/macos.cpp)
 add_executable(flayer
-    src/main.cpp src/console.cpp src/transport.cpp src/listeners.cpp src/backend.cpp src/direct.cpp
-    src/overlay_service.cpp src/tun.cpp src/managed_watch.cpp
+    src/main.cpp src/console.cpp src/transport.cpp src/transport/network_path.cpp src/backend.cpp src/direct.cpp
+    src/overlay_service.cpp src/overlay/inspect.cpp ${TUN_SOURCES} src/managed_watch.cpp
     src/forward.cpp src/udp.cpp src/udp_backend.cpp src/tcp.cpp src/mesh_service.cpp src/rendezvous.cpp)
 target_link_libraries(flayer PRIVATE flayer_core)
 set_property(SOURCE src/main.cpp APPEND PROPERTY COMPILE_DEFINITIONS "FLAYER_VERSION=\"${PROJECT_VERSION}\"")
@@ -128,6 +137,9 @@ target_compile_options(flayer PRIVATE -Wall -Wextra -Wpedantic -Wconversion -Wsh
 if(BUILD_TESTING)
     add_executable(flayer_tests tests/core.cpp)
     target_link_libraries(flayer_tests PRIVATE flayer_core)
+    add_executable(flayer_overlay_driver EXCLUDE_FROM_ALL tests/overlay_bench_native.cpp)
+    target_link_libraries(flayer_overlay_driver PRIVATE Threads::Threads)
+    target_compile_options(flayer_overlay_driver PRIVATE -Wall -Wextra -Wpedantic -Wconversion -Wshadow)
     add_executable(flayer_bench EXCLUDE_FROM_ALL tests/bench.cpp)
     target_link_libraries(flayer_bench PRIVATE flayer_core)
     add_test(NAME core COMMAND flayer_tests)
@@ -224,7 +236,7 @@ if(BUILD_TESTING)
             set_tests_properties(${suite}_${scenario} PROPERTIES TIMEOUT 90 RUN_SERIAL TRUE)
         endforeach()
     endfunction()
-    add_executable(flayer_tun_tests tests/tun_io.cpp src/tun.cpp)
+    add_executable(flayer_tun_tests tests/tun_io.cpp ${TUN_SOURCES})
     target_link_libraries(flayer_tun_tests PRIVATE flayer_core)
     add_test(NAME tun_io COMMAND flayer_tun_tests)
     set_tests_properties(tun_io PROPERTIES TIMEOUT 10 LABELS "smoke")
@@ -234,7 +246,8 @@ if(BUILD_TESTING)
     if(FLAYER_DEVICE_TLS)
         flayer_scenarios(overlay mesh paths trust reload)
         flayer_scenarios(control_e2e membership trust expiry)
-        foreach(scenario IN ITEMS control_store control_cache control_policy managed_routes)
+        foreach(scenario IN ITEMS control_store control_cache control_policy managed_routes
+                                  control_routes overlay_dns overlay_punch overlay_relays overlay_routing overlay_withdraw)
             add_test(NAME ${scenario} COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/${scenario}.py" "$<TARGET_FILE:flayer>")
             set_tests_properties(${scenario} PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE)
@@ -251,7 +264,11 @@ if(BUILD_TESTING)
                      "${CMAKE_CURRENT_SOURCE_DIR}/tests/overlay_linux.py" "$<TARGET_FILE:flayer>")
             add_test(NAME control_linux COMMAND "${Python3_EXECUTABLE}"
                      "${CMAKE_CURRENT_SOURCE_DIR}/tests/control_linux.py" "$<TARGET_FILE:flayer>")
-            set_tests_properties(overlay_linux control_linux PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE SKIP_RETURN_CODE 77)
+            add_test(NAME overlay_gateway_linux COMMAND "${Python3_EXECUTABLE}"
+                     "${CMAKE_CURRENT_SOURCE_DIR}/tests/overlay_gateway_linux.py" "$<TARGET_FILE:flayer>")
+            add_test(NAME overlay_nat_linux COMMAND "${Python3_EXECUTABLE}"
+                     "${CMAKE_CURRENT_SOURCE_DIR}/tests/overlay_nat_linux.py" "$<TARGET_FILE:flayer>")
+            set_tests_properties(overlay_linux control_linux overlay_gateway_linux overlay_nat_linux PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE SKIP_RETURN_CODE 77)
         endif()
         add_executable(flayer_device_tls_tests tests/device_tls.cpp)
         target_link_libraries(flayer_device_tls_tests PRIVATE flayer_core OpenSSL::SSL OpenSSL::Crypto)
@@ -323,9 +340,16 @@ if(BUILD_TESTING)
 endif()
 install(TARGETS flayer RUNTIME DESTINATION bin)
 foreach(resource IN ITEMS
-    tools/edge_health.py tools/metrics.py tools/service.py
+    tools/edge_health.py tools/metrics.py tools/metrics_fields.py tools/metrics_network.py
+    tools/service.py tools/service_files.py tools/service_managers.py
+    tools/service_runtime.py tools/service_reload.py
     tools/control.py tools/control_client.py tools/control_common.py tools/control_owner.py
-    tools/control_policy.py tools/control_store.py
+    tools/control_policy.py tools/control_store.py tools/control_routes.py
+    panel/terminal_ui/__init__.py panel/terminal_ui/mappings.py panel/terminal_ui/operations.py
+    panel/terminal_ui/paths.py panel/terminal_ui/prompts.py panel/terminal_ui/quota.py
+    panel/terminal_ui/reports.py panel/terminal_ui/services.py panel/terminal_ui/subscriptions.py
+    panel/terminal_ui/tools.py panel/terminal_ui/topology.py panel/terminal_ui/tunnel_wizard.py
+    panel/node_config.py panel/validation.py
     panel/budget.py panel/control.py panel/demo.py panel/diagnostics.py panel/experiment.py panel/monitor.py panel/network.py
     panel/sessions.py panel/service_rows.py panel/tunnels.py panel/run.py panel/terminal.py panel/translations.py
     panel/i18n.js panel/app.js panel/budget.js panel/subscriptions.js panel/tunnels.js panel/style.css panel/index.html assets/icon.svg)

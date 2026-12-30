@@ -1,5 +1,6 @@
 #include "device.hpp"
 #include "overlay.hpp"
+#include "overlay/local.hpp"
 
 #include <algorithm>
 #include <charconv>
@@ -181,6 +182,7 @@ Config read_overlay(std::istream& input, const std::filesystem::path& root, std:
         network->peers.empty() || network->peers.contains(network->node))
         throw Error("network requires network-id, node, address and at least one other peer");
     bind_peers(*network, root, seen);
+    load_network_local(*network, root);
     Config config;
     config.role = Role::network;
     config.overlay = std::move(network);

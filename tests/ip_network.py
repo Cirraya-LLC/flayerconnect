@@ -11,7 +11,6 @@ import time
 from integration import LOCAL, Child, Lab, check, expect_quiet, udp_roundtrip
 from ip_events import ip, isolate
 from ip_pool import catalog, snapshot
-from quotas import quota
 from reconfigure import exchange, pair
 from services import backend
 
@@ -56,6 +55,9 @@ def connect(left, right):
 
 
 def run(lab, stack, left, right):
+    # The quota CLI fixture reads argv. Namespace helpers must remain safe to import.
+    from quotas import quota
+
     tcp = lab.protocol == "tcp"
     manifest = lab.root / "pair.conf"
     manifest.write_text(f"""protocol {lab.protocol}

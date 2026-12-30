@@ -2,22 +2,14 @@
 #include "device.hpp"
 #include "doctor.hpp"
 #include "overlay.hpp"
+#include "overlay/plan_files.hpp"
 
-#if defined(__linux__)
-#include <fcntl.h>
-#include <linux/fs.h>
-#include <sys/syscall.h>
-#include <unistd.h>
-#endif
 #include <sys/stat.h>
 
 #include <algorithm>
 #include <array>
 #include <cerrno>
 #include <charconv>
-#include <cstdio>
-#include <cstdlib>
-#include <fstream>
 #include <optional>
 #include <set>
 #include <sstream>
@@ -96,61 +88,35 @@ void add_link(Plan& plan, bool primary, const std::vector<std::string>& args) {
 }
 
 Plan read_plan(const fs::path& file) {
-    std::ifstream in(file);
-    if (!in)
-        throw Error("cannot open network plan");
     Plan plan;
     std::set<std::string> seen;
-    // Bound each read too, so a missing newline cannot bypass the size limit.
-    std::array<char, 4098> buffer;
-    std::size_t line_no = 0, bytes = 0;
-    while (in.getline(buffer.data(), buffer.size())) {
-        ++line_no;
-        const auto count_read = static_cast<std::size_t>(in.gcount());
-        bytes += count_read;
-        const std::string line(buffer.data(), count_read - (in.eof() ? 0u : 1u));
-        if (bytes > 256 * 1024 || line.size() > 4096 || line.contains('\0'))
-            throw Error("network plan too large or contains a NUL byte");
-        std::istringstream row(line.substr(0, line.find('#')));
-        std::string key;
-        if (!(row >> key))
-            continue;
-        std::vector<std::string> args;
-        for (std::string value; row >> value;)
-            args.push_back(value);
-        try {
-            const auto count = args.size();
-            if ((key == "node" && (count == 2 || count == 3)) || (key == "link" && count == 3)) {
-                add_link(plan, key == "node", args);
-                continue;
-            }
-            if (count == 2 &&
-                (key == "weight" || key == "capacity" || key == "cost" || key == "limit"))
-                key += " " + std::to_string(number(args[0], 1, max_paths));
-            else if (count != 1)
-                throw Error("unexpected directive or argument count");
-            if (!seen.insert(key).second)
-                throw Error("duplicate network setting");
-            if (key == "ipv4" || key == "ipv6")
-                subnet(plan, key == "ipv4", args[0]);
-            else if (key == "mtu")
-                plan.mtu = number(args[0], 1280, 1500);
-            else if (key == "transport" && (args[0] == "udp" || args[0] == "tcp"))
-                plan.transport = args[0];
-            else if (key == "mode")
-                plan.mode = args[0];
-            else if (count == 2 || key == "probe-ms" || key == "idle-probe-ms" ||
-                     key == "rekey-seconds" || key == "path-mtu" || key == "cipher" ||
-                     key == "standby")
-                plan.settings.emplace(key, args.back());
-            else
-                throw Error("unexpected network directive or value");
-        } catch (const std::exception& e) {
-            throw Error("network plan line " + std::to_string(line_no) + ": " + e.what());
+    const auto parse = [&](std::string key, const std::vector<std::string>& args) {
+        const auto count = args.size();
+        if ((key == "node" && (count == 2 || count == 3)) || (key == "link" && count == 3)) {
+            add_link(plan, key == "node", args);
+            return;
         }
-    }
-    if (in.bad() || !in.eof())
-        throw Error("cannot read network plan or line exceeds 4096 bytes");
+        if (count == 2 && (key == "weight" || key == "capacity" || key == "cost" || key == "limit"))
+            key += " " + std::to_string(number(args[0], 1, max_paths));
+        else if (count != 1)
+            throw Error("unexpected directive or argument count");
+        if (!seen.insert(key).second)
+            throw Error("duplicate network setting");
+        if (key == "ipv4" || key == "ipv6")
+            subnet(plan, key == "ipv4", args[0]);
+        else if (key == "mtu")
+            plan.mtu = number(args[0], 1280, 1500);
+        else if (key == "transport" && (args[0] == "udp" || args[0] == "tcp"))
+            plan.transport = args[0];
+        else if (key == "mode")
+            plan.mode = args[0];
+        else if (count == 2 || key == "probe-ms" || key == "idle-probe-ms" ||
+                 key == "rekey-seconds" || key == "path-mtu" || key == "cipher" || key == "standby")
+            plan.settings.emplace(key, args.back());
+        else
+            throw Error("unexpected network directive or value");
+    };
+    read_plan_lines(file, "network plan", 256u * 1024u, parse);
     return plan;
 }
 
@@ -299,22 +265,6 @@ void build(const Plan& plan, const fs::path& root) {
         validate_config(load_config(root / name / "flayer.local.conf"));
 }
 
-// A plain rename can replace an empty directory created concurrently.
-void publish(const fs::path& from, const fs::path& to) {
-#if defined(__APPLE__)
-    const auto result = ::renamex_np(from.c_str(), to.c_str(), RENAME_EXCL);
-#elif defined(__linux__) && defined(SYS_renameat2)
-    const auto result =
-        ::syscall(SYS_renameat2, AT_FDCWD, from.c_str(), AT_FDCWD, to.c_str(), RENAME_NOREPLACE);
-#else
-    (void)from;
-    (void)to;
-    errno = ENOTSUP;
-    const auto result = -1;
-#endif
-    if (result != 0)
-        throw std::system_error(errno, std::generic_category(), "publish network");
-}
 } // namespace
 
 Config managed_overlay(ManagedLease lease, std::string_view body) {
@@ -329,8 +279,8 @@ Config managed_overlay(ManagedLease lease, std::string_view body) {
         return result;
     }
 
-    // Only typed host assignments are accepted from a controller. File paths,
-    // config directives, routes and the local key are never supplied by a peer.
+    // Signed grants describe authority only. Local files, sockets, routing
+    // opt-ins and the device key always remain under the node operator.
     Plan plan;
     std::istringstream lines{std::string(body)};
     std::string line, directive, v4, v6, mtu, extra;
@@ -351,7 +301,16 @@ Config managed_overlay(ManagedLease lease, std::string_view body) {
     while (std::getline(lines, line)) {
         std::istringstream fields(line);
         std::string name, slot, key;
-        if (!(fields >> directive >> name >> slot >> key) || directive != "node" ||
+        if (!(fields >> directive >> name >> slot))
+            throw Error("invalid membership entry");
+        if (directive == "route" || directive == "export") {
+            if (network->grants.size() >= max_network_routes || (fields >> extra) ||
+                !keys.contains(name) || keys.at(name) == "revoked")
+                throw Error("invalid membership route");
+            network->grants.push_back(parse_network_route(name, slot, directive == "export"));
+            continue;
+        }
+        if (!network->grants.empty() || !(fields >> key) || directive != "node" ||
             !overlay_node_name(name) || !keys.emplace(name, key).second || keys.size() > 32)
             throw Error("invalid membership node");
         if (key != "revoked") {
@@ -390,6 +349,7 @@ Config managed_overlay(ManagedLease lease, std::string_view body) {
         peer.tunnel.managed_gate = lease.gate;
         bind_overlay_peer(*network, peer);
     }
+    check_network_routes(*network, network->grants);
     network->managed = std::move(lease);
     return result;
 }
@@ -400,17 +360,6 @@ void init_overlay(const std::filesystem::path& plan, const std::filesystem::path
 #endif
     auto network = read_plan(plan);
     allocate(network);
-    const auto dest = output.has_filename() ? output : output.parent_path();
-    auto stage = (dest.parent_path() / ".flayer-network.XXXXXX").string();
-    if (!::mkdtemp(stage.data()))
-        throw std::system_error(errno, std::generic_category(), "stage network");
-    try {
-        build(network, stage);
-        publish(stage, dest);
-    } catch (...) {
-        std::error_code ignored;
-        fs::remove_all(stage, ignored);
-        throw;
-    }
+    stage_network_directory(output, [&](const fs::path& stage) { build(network, stage); });
 }
 } // namespace flayer

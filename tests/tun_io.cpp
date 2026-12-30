@@ -1,4 +1,5 @@
 #include "tun.hpp"
+#include "tun/routes.hpp"
 
 #include <fcntl.h>
 #include <sys/socket.h>
@@ -97,6 +98,93 @@ void route_updates() {
     reject({other});
 }
 
+void subnet_routes() {
+    Pair pair;
+    Loop loop;
+    const auto ip = [](auto literal) { return asio::ip::make_address(literal); };
+    TunSettings settings;
+    settings.local = {ip("100.80.0.1"), ip("fd01::1")};
+    settings.peers = {ip("100.80.0.2"), ip("fd01::2")};
+    settings.exit_v4 = settings.exit_v6 = true;
+    settings.prefixes = {parse_source("10.25.0.0/16"), parse_source("fd02:1234::/61"),
+                         parse_source("172.27.5.1/32"), parse_source("fd03::1/128")};
+    auto open = [&](const TunSettings& cfg) {
+        return open_tun(loop, cfg, pair.fd[0], [](Packet) {});
+    };
+    auto tun = open(settings);
+    for (auto literal : {"10.25.17.1", "fd02:1234:0:7::5", "172.27.5.1", "fd03::1"}) {
+        bool rejected = false;
+        try {
+            tun->add_peers({ip(literal)});
+        } catch (const std::invalid_argument&) {
+            rejected = true;
+        }
+        require(rejected, "live peer displaced a subnet");
+    }
+    tun->add_peers({ip("10.26.0.1"), ip("fd02:1234:0:8::5")});
+    auto reject = [&](const TunSettings& cfg) {
+        try {
+            open(cfg);
+        } catch (const std::invalid_argument&) {
+            return;
+        }
+        throw std::runtime_error("accepted ambiguous or invalid subnet");
+    };
+    for (auto subnet :
+         {"100.80.0.0/24", "fd01::/64", "10.25.0.0/28", "10.0.0.0/8", "fd02:1234:0:6::/80",
+          "192.168.0.0/14", "fc00::/6", "0.0.0.0/0", "::/0", "192.0.2.1/32", "2001:db8::/32"}) {
+        auto bad = settings;
+        bad.prefixes.push_back(parse_source(subnet));
+        reject(bad);
+    }
+    auto v4 = settings;
+    v4.local.pop_back();
+    v4.peers.pop_back();
+    v4.prefixes.clear();
+    reject(v4);
+    v4.exit_v6 = false;
+    v4.prefixes.push_back(parse_source("fd04::/64"));
+    reject(v4);
+    v4.prefixes = {{asio::ip::make_network_v4("10.1.2.3/16")}};
+    reject(v4);
+    auto two_sources = settings;
+    two_sources.local.push_back(ip("100.80.0.3"));
+    reject(two_sources);
+
+    // Exercise the shared route dump conflict policy without touching real
+    // addresses or requiring native TUN privileges.
+    require(tun_detail::mask_bits({}) == 0 && tun_detail::mask_bits(Bytes{0xff, 0xe0}) == 11 &&
+                tun_detail::mask_bits(Bytes{0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xf8}) ==
+                    61 &&
+                tun_detail::mask_bits(Bytes(16, 0xff)) == 128,
+            "incorrect route netmask length");
+    const auto targets = tun_detail::checked_settings(settings);
+    auto conflict = [&](const char* address, unsigned short bits, bool direct = false) {
+        try {
+            targets.check(ip(address), bits, direct);
+        } catch (const std::runtime_error&) {
+            return;
+        }
+        throw std::runtime_error("missed a conflicting system route");
+    };
+    conflict("100.80.0.2", 32);
+    conflict("fd01::1", 128);
+    conflict("10.25.0.0", 16);
+    conflict("10.25.31.1", 32);
+    conflict("10.0.0.0", 8, true);
+    conflict("10.24.1.3", 15, true);
+    conflict("fd02:1234::", 61);
+    conflict("fd02:1234:0:5::", 64);
+    conflict("fd02::", 16, true);
+    conflict("fd02:1234:0:9::1", 60, true);
+    targets.check(ip("0.0.0.0"), 0, true);
+    targets.check(ip("::"), 0, true);
+    targets.check(ip("10.0.0.0"), 8);
+    targets.check(ip("fd02::"), 16);
+    targets.check(ip("10.24.0.0"), 16, true);
+    targets.check(ip("fd02:1234:0:8::"), 64, true);
+}
+
 void packets() {
     Pair pair;
     Loop loop;
@@ -163,6 +251,7 @@ int main() {
     try {
         guards();
         route_updates();
+        subnet_routes();
         packets();
         backpressure();
     } catch (const std::exception& e) {

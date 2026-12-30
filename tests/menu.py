@@ -18,6 +18,45 @@ from integration import LOCAL, check
 from panel import Session
 
 
+def action_visibility():
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "panel"))
+    try:
+        from terminal_ui.operations import available_actions
+    finally:
+        sys.path.pop(0)
+
+    node = {
+        "role": "entry",
+        "status": "running",
+        "subscribed": False,
+        "paths": [{"id": 1}],
+        "ip_pool": True,
+        "replace_ip": True,
+        "quota_edit": True,
+    }
+    state = {"current": node, "sessions": None, "demo": False}
+    actions = available_actions(state, standalone=True)
+    check({"3", "6", "i", "a", "b"} <= actions.keys(), "missing live entry actions")
+    check({"8", "9", "s", "p", "u"}.isdisjoint(actions), "unavailable actions shown")
+    check(actions["0"] == "退出" and actions["7"] == "停止进程", "workspace controls")
+
+    node.update(subscribed=True, ip_pool=False, replace_ip=False)
+    actions = available_actions(state)
+    check("p" in actions and "u" not in actions, "updates without a source")
+    node["pool"] = {"sources": ["local"]}
+    check("u" in available_actions(state), "missing subscription update")
+    node["status"] = "stopped"
+    actions = available_actions(state)
+    check({"3", "6", "b", "p", "u"}.isdisjoint(actions), "live edits after stop")
+    check(actions["7"] == "启动进程", "missing restart")
+
+    state["sessions"] = {}
+    node.update(status="running", tunnel="demo", subscribed=False, ip_pool=True)
+    actions = available_actions(state)
+    check("s" in actions and "6" not in actions, "saved tunnel controls")
+    check(actions["0"] == "返回" and actions["7"] == "关闭会话", "session controls")
+
+
 def worker_interrupt():
     # Leave stdin open. Only a signal delivered to a non-main thread may
     # unblock the prompt. Exercise piped read-ahead before the final wait.
@@ -153,7 +192,10 @@ def direct(binary, root):
         ui.send(3, "r", 2, 4, 5, "w")
         ui.wait("进程已就绪")
         ui.wait("每 2 秒更新")
-        ui.send("", 7, "n")
+        ui.send("", 7, "q", "q")
+        ui.wait("已取消。")
+        ui.wait("管理运行中的进程")
+        ui.send(3, 7, "n")
         ui.wait("操作 [r]")
         backend.sendall(data)
         check(
@@ -671,6 +713,7 @@ def interactive(binary, root):
 
 if __name__ == "__main__":
     binary = Path(sys.argv[1]).resolve()
+    action_visibility()
     worker_interrupt()
     with tempfile.TemporaryDirectory(prefix="flayer-terminal-") as folder:
         base = Path(folder)

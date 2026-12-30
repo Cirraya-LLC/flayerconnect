@@ -26,6 +26,7 @@ class PunchClient {
 public:
     PunchClient(Udp::socket&, Receiver&, const Config&, const Link&);
     void set_server(const Udp::endpoint&);
+    void forget_route();
     void lost_probes();
     void maintain(Time now);
     void receive(std::span<const Byte> packet);
